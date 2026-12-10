@@ -14,7 +14,7 @@ name: deploy-app
 #
 # Required repository secrets: CLOUDFLARE_API_TOKEN (Workers Scripts: Edit), CLOUDFLARE_ACCOUNT_ID.
 # Optional repository variables: LIVE_CHECK_URL (the pipeline Worker URL, e.g. https://sfb-valuation.<acct>.workers.dev),
-# APP_URL (where the app is served; default https://sfb-value.forgetraining.workers.dev),
+# APP_URL (where the app is served; default https://sfb-barcode.forgetraining.workers.dev),
 # ANDROID_ASSET_LINKS (the Digital Asset Links JSON for the Google Play listing; written to /.well-known/assetlinks.json).
 
 on:
@@ -53,7 +53,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_URL: ${{ vars.APP_URL || 'https://sfb-value.forgetraining.workers.dev' }}
+  APP_URL: ${{ vars.APP_URL || 'https://sfb-barcode.forgetraining.workers.dev' }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
