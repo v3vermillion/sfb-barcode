@@ -495,22 +495,25 @@ class Finalize(StoreCase, unittest.TestCase):
         outage = self.store.read_json(self.qa.OUTAGE)
         self.assertEqual(outage["kind"], "credits"); self.assertEqual(outage["since"], outage["last"])
         since = outage["since"]
-        # a later attempt keeps the first date; 20 days in it still holds, 21 days in it publishes without the review
+        # a later attempt keeps the first date; 1 day in it still holds, 2 days in it publishes without the review
+        # (2 days since 2026-12-22: eight tries six hours apart; it was 21)
         self.verdict(status="error", error_kind="auth", reason="HTTP 401")
         self.assertEqual(self.qa.finalize(), "hold")
         self.assertEqual(self.store.read_json(self.qa.OUTAGE)["since"], since)
         self.assertEqual(self.store.read_json(self.qa.OUTAGE)["kind"], "auth")
         day = __import__("datetime").timedelta(days=1)
         t0 = __import__("datetime").datetime.fromisoformat(since)
-        self.store.write_json(self.qa.OUTAGE, dict(outage, since=(t0 - 20 * day).isoformat(timespec="seconds")))
+        self.store.write_json(self.qa.OUTAGE, dict(outage, since=(t0 - 1 * day).isoformat(timespec="seconds")))
         self.assertEqual(self.qa.finalize(), "hold")
-        self.store.write_json(self.qa.OUTAGE, dict(outage, since=(t0 - 21 * day).isoformat(timespec="seconds")))
+        self.store.write_json(self.qa.OUTAGE, dict(outage, since=(t0 - 2 * day).isoformat(timespec="seconds")))
         self.assertEqual(self.qa.finalize(), "ready")
         g = self.gates(); x = g["gates"]["sample_review"]
         self.assertTrue(x["pass"]); self.assertIsNone(x["value"]); self.assertIn("review unavailable since", x["detail"])
         self.assertIn("HTTP 401", x["detail"]); self.assertFalse(g["transient"])
-        self.assertEqual((g["review_grace"]["grace_days"], g["review_grace"]["kind"]), (21, "auth"))
-        self.assertGreaterEqual(g["review_grace"]["days"], 21)
+        self.assertEqual((g["review_grace"]["grace_days"], g["review_grace"]["kind"]), (2, "auth"))
+        self.assertGreaterEqual(g["review_grace"]["days"], 2)
+        self.assertEqual(self.qa.DEFAULTS["sample_review"]["unavailable_grace_days"], 2)
+        self.assertEqual(self.qa.gates_config()["sample_review"]["unavailable_grace_days"], 2, "data/gates.json says the same")
         self.assertEqual(self.state()["status"], "built")
         # a missing key counts as unavailable too; a verdict ends the outage and the grace
         self.verdict(status="skipped", reason="ANTHROPIC_API_KEY missing")

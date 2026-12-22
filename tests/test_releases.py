@@ -125,12 +125,46 @@ class Releases(PlanBase):
         self.assertIn("snapshot-archive", o["resolve"])
         self.assertIn("kept for rollback as release `snapshot-run-1`", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
 
-    def test_a_failed_archive_alerts_but_keeps_the_publish(self):
+    def test_a_failed_archive_keeps_the_publish_and_is_uploaded_again_by_a_later_run(self):
+        # 2026-12-22: it was a [snapshot-archive] issue at once, and "the next publish tries again" (a month later).
+        # Now a later run uploads it, six hours apart, and an issue opens only after four failed tries.
+        from datetime import timedelta
+        from crawler import health
+        from tests.test_ci import NOW, STORE_FRESH
+        self.write("store_prices/latest.json", STORE_FRESH)
         self.gh.fail_create = True
         o, _ = self.publish_through_ci("run-1")
-        self.assertEqual(o["alert"], "snapshot-archive"); self.assertEqual(o["next"], "continue")
-        self.assertIn("HTTP 403", self.body(o))
+        self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "continue")
         self.assertEqual(self.live()["version"], "run-1")
+        rec = self.read("state/health.json")["archive"]
+        self.assertEqual((rec["version"], rec["attempts"]), ("run-1", 1)); self.assertIn("HTTP 403", rec["error"])
+        self.assertIn("tried again in 6 hours", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+        # the next run, half an hour later, does not try yet; the one after six hours does, and it works
+        self.write("audit/latest.json", {"checked": iso(0)}); self.write("identify/latest.json", {"refreshed": iso(0)})
+        self.gh.fail_create = False
+        with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(minutes=30)):
+            self.run_plan("--plan", "continue")
+        self.assertEqual(self.gh.rel, {})
+        with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(hours=health.RETRY_HOURS, minutes=1)):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertIn("snapshot-run-1", self.gh.rel); self.assertIn("snapshot-archive", o["resolve"].split(","))
+        self.assertNotIn("archive", self.read("state/health.json") or {})
+
+    def test_an_archive_that_keeps_failing_opens_the_issue_after_four_tries(self):
+        from datetime import timedelta
+        from crawler import health
+        from tests.test_ci import NOW, STORE_FRESH
+        self.write("store_prices/latest.json", STORE_FRESH)
+        self.gh.fail_create = True
+        o, _ = self.publish_through_ci("run-1")
+        self.write("audit/latest.json", {"checked": iso(-9)}); self.write("identify/latest.json", {"refreshed": iso(-9)})
+        for n in range(2, health.ARCHIVE_ALERT_AFTER + 1):
+            self.assertEqual(o["alert"], "none")
+            with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(hours=(n - 1) * health.RETRY_HOURS, minutes=n)):
+                o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "snapshot-archive"); self.assertIn("HTTP 403", self.body(o))
+        self.assertIn("failed 4 times", self.body(o)); self.assertNotIn("On your phone", self.body(o))
+        self.assertEqual(self.live()["version"], "run-1", "the publish stands throughout")
 
     def test_rollback_to_previous_restores_the_snapshot_and_leaves_the_crawl_alone(self):
         for v in ("run-1", "run-2"):
