@@ -118,6 +118,30 @@ class T(unittest.TestCase):
         self.assertEqual(po("Del Monte Cut Green Beans, 14.5 oz Can"), [1])
         self.assertEqual(self.q("Klass Pineapple Drink, 0.26 Fl Oz, 36 Co"), (0.26, "fl oz", 36), "a count cut to 'Co'")
 
+    def test_a_size_is_never_offered_as_a_pack_count(self):
+        # 2026-12-22: "12 fl oz Bottles" was offered as 12 bottles and "8 fl oz Cartons" as 8 cartons, so pack resolution
+        # could turn a six-pack into twelve and a twelve-pack of BOOST into eight, or back into one
+        po = N.pack_options
+        self.assertEqual(po("Gatorade Lime Cucumber Thirst Quencher Sports Drink, 12 fl oz Bottles, 6 Pack"), [1, 6])
+        self.assertEqual(po("BOOST Glucose Control Nutritional Drink, Very Vanilla, 16g Protein, 12 - 8 fl oz Cartons"), [1, 12])
+        self.assertEqual(po("Capri Sun 10 - 6 fl oz Pouches"), [1, 10])
+        self.assertEqual(po("Pedialyte Electrolyte Solution, 1 Liter Bottles, 4 Count"), [1, 4])
+        self.assertEqual(po("Great Value Purified Water, 16.9 oz Bottles, 40 Count"), [1, 40])
+        # the counts that are counts still are
+        self.assertEqual(po("KIND Bars Variety Pack, 1.4 oz, 12 Snack Bars"), [1, 12])
+        self.assertEqual(po("Umpqua Oats, 2.47 oz each, 8 Cups"), [1, 8])
+        self.assertEqual(po("Can Liners, 7-10 Gallon, 500 Count"), [1, 500], "a capacity range is not seven of anything")
+        # nor is the low end of a weight range ten of anything
+        self.assertEqual(po("Packed Party Confetti Dog Harness, Pink, Small (10-20 lbs)"), [1])
+        self.assertEqual(po("Goodnites Small/Medium Pullon Diapers Girl 40-75 Pounds 68/CS"), [1, 68])
+
+    def test_a_count_written_after_the_size_is_a_pack_candidate(self):
+        # "3.03oz X 12" at $13.74 was one 3.03 oz bowl; the count is offered to pack resolution, never read by default
+        self.assertEqual(N.pack_options("Nongshim Bowl Noodle Hot & Spicy Ramen Noodle Soup Bowl, 3.03oz X 12, Shelf-Stable"), [1, 12])
+        self.assertEqual(N.pack_options("Ensure Plus Vanilla, 8 fl oz x 24"), [1, 24])
+        self.assertEqual(self.q("Nongshim Bowl Noodle Soup Bowl, 3.03oz X 12")[:2], (3.03, "oz"))
+        self.assertEqual(N.pack_options("Copy Paper, 8.5 x 11"), [1], "dimensions carry no unit before the x")
+
     def test_gtin(self):
         self.assertEqual(N.gtin14("078742054261")[0], "00078742054261")
         self.assertTrue(N.gtin14("078742054261")[2])

@@ -82,6 +82,48 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(p["per_min"], 6.0); self.assertEqual(p["cost_calls_per_day"], 0.0); self.assertTrue(p["fits"])
         self.assertIn("| Food |", C.markdown(p)); self.assertEqual(C.markdown(None), "")
 
+    def test_the_budget_is_a_share_of_walmarts_daily_call_limit_not_of_the_pace(self):
+        # 2026-12-22: the pace (8 calls a minute) allows 11,520 calls a day, Walmart's terms 5,000, of which the pipeline
+        # keeps to 4,500 (crawler/quota.py). The plan used to be made for the pace; then "fits" meant nothing.
+        depts = ["Food", "Home", "Toys"]
+        drift = C.drift_rates([], depts, self.c)
+        pages = {"Food": 1579, "Home": 4865, "Toys": 2560}; rows = {"Food": 293000, "Home": 753000, "Toys": 318000}
+        p = C.plan(depts, drift, pages, rows, 8, self.c, now=NOW, calls_per_day=4500)
+        self.assertEqual(p["calls_per_day"], 4500.0); self.assertEqual(p["budget_calls_per_day"], 2250.0)
+        self.assertLessEqual(p["cost_calls_per_day"], 2250.0); self.assertTrue(p["fits"])
+        self.assertGreater(min(p["departments"][d]["interval_days"] for d in depts), 6, "stretched to what the calls allow")
+        slow = C.plan(depts, drift, pages, rows, 1, self.c, now=NOW, calls_per_day=4500)
+        self.assertEqual(slow["calls_per_day"], 1440.0, "a pace that allows less than the limit is the bound")
+        for junk in (None, 0, -5, True, "4500"):
+            self.assertEqual(C.plan(depts, drift, pages, rows, 8, self.c, now=NOW, calls_per_day=junk)["budget_calls_per_day"], 5760.0)
+        from crawler import quota
+        self.assertEqual(quota.config()["limit"], 4500, "what refresh_plan passes")
+
+    def test_an_audit_below_the_bar_asks_for_the_departments_that_drifted(self):
+        by = {"Food": {"found": 40, "close": 30}, "Toys": {"found": 40, "close": 39}, "Pets": {"found": 5, "close": 0},
+              "Bad": {"found": "x"}, "": {"found": 40, "close": 0}}
+        self.assertEqual(C.recrawl_requests(by, None, "2026-12-22T00:00:00+00:00"), {}, "audit_match_min null: the audit only measures")
+        got = C.recrawl_requests(by, 0.9, "2026-12-22T00:00:00+00:00")
+        self.assertEqual(got, {"Food": {"since": "2026-12-22T00:00:00+00:00", "close_rate": 0.75, "found": 40}},
+                         "Pets has too few rows to be singled out; Toys is fine")
+        self.assertEqual(C.recrawl_requests({"Toys": {"found": 40, "close": 39}}, 0.9, "t", overall=0.95), {})
+        # the sample as a whole is below the bar and no department stands out: every sampled department is asked for
+        thin = {"Food": {"found": 10, "close": 7}, "Toys": {"found": 10, "close": 8}, "Empty": {"found": 0, "close": 0}}
+        self.assertEqual(sorted(C.recrawl_requests(thin, 0.9, "t", overall=0.75)), ["Food", "Toys"])
+        self.assertEqual(C.recrawl_requests("junk", 0.9, "t"), {})
+
+    def test_a_request_is_due_once_the_last_crawl_is_min_days_old_and_older_than_the_request(self):
+        plan = {"recrawl": {"Food": {"since": "2026-10-13T12:00:00+00:00"}}}
+        self.assertTrue(C.recrawl_due("Food", plan, "2026-10-04T12:00:00+00:00", 10, SCHED))
+        self.assertFalse(C.recrawl_due("Food", plan, "2026-10-11T12:00:00+00:00", 3, SCHED), "min_days (5) not reached")
+        self.assertFalse(C.recrawl_due("Food", plan, "2026-10-13T18:00:00+00:00", 6, SCHED), "crawled since the request")
+        self.assertFalse(C.recrawl_due("Toys", plan, "2026-10-04T12:00:00+00:00", 10, SCHED))
+        for junk in (None, {}, {"recrawl": "x"}, {"recrawl": {"Food": "x"}}, {"recrawl": {"Food": {"since": 5}}}):
+            self.assertFalse(C.recrawl_due("Food", junk, "2026-10-04T12:00:00+00:00", 10, SCHED))
+        self.assertFalse(C.recrawl_due("Food", plan, None, None, SCHED))
+        self.assertIn("Asked for again by this audit", C.markdown({**C.plan(["Food"], {}, {"Food": 1}, {"Food": 1}, 6, self.c, now=NOW),
+                                                                    "recrawl": {"Food": {"close_rate": 0.7, "found": 40}}}))
+
     def test_a_fixed_interval_applies_before_the_plan_is_rewritten(self):
         # the owner sets refresh.fixed_days while state/cadence.json still holds the measured 7-day plan: 30 at once
         stale_plan = {"departments": {"Food": {"interval_days": 7}}}
@@ -132,3 +174,8 @@ class Store(StoreCase, unittest.TestCase):
         self.assertEqual(p["per_min"], 7.0)
         self.assertEqual(p["departments"]["Food"]["rows"], 121); self.assertLess(p["departments"]["Food"]["interval_days"], 7)
         self.assertEqual(p["departments"]["Home"]["interval_days"], 30, "no evidence: the legacy floor")
+        # the budget is a share of Walmart's daily call limit (quota), and an audit's requests ride along in the plan
+        self.assertEqual(p["calls_per_day"], 4500.0); self.assertEqual(p["budget_calls_per_day"], 2250.0); self.assertNotIn("recrawl", p)
+        asked = {"Food": {"since": "2026-10-14T12:00:00+00:00", "close_rate": 0.6, "found": 100}}
+        p = self.C.refresh_plan(SCHED, NOW, recrawl=asked)
+        self.assertEqual(p["recrawl"], asked); self.assertEqual(self.store.read_json(self.store.ROOT / "state" / "cadence.json")["recrawl"], asked)

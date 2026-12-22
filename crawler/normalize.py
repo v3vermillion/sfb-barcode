@@ -326,12 +326,16 @@ PACK_HINTS = [
     re.compile(r"\bpack\s+of,?\s*(\d+)\b", re.I),
     # inner counts with a word or two between the number and the container: "12 Snack Bars", "25 Individual Snack
     # Packs", "18 Powder Packet", "10 Popcorn Bags", "6 Count Packets", and containers PACK_NOUNS leaves out
-    re.compile(r"(?<![\w.])(\d+)\s+(?:[a-z-]+\s+){0,2}(?:bars|cups|packs|packets?|packages|pouches|bags|sticks|stick\s?packs|"
+    # ... never the size itself: "12 fl oz Bottles, 6 Pack" and "8 fl oz Cartons" state no count of 12 or 8 (2026-12-22)
+    re.compile(r"(?<![\w.])(\d+)\s+(?!(?:fl\.?|fluid|oz\.?|ounces?|lbs?\.?|pounds?|g|grams?|kg|ml|l|liters?|litres?|gal|gallons?|"
+               r"qt|quarts?|pt|pints?)\s)(?:[a-z-]+\s+){0,2}(?:bars|cups|packs|packets?|packages|pouches|bags|sticks|stick\s?packs|"
                r"pods|bottles|cans|boxes|tubs|jars|cartons|envelopes|sleeves|servings|pieces|rolls|tins|bites|wraps)\b", re.I),
     re.compile(r"\b(?:carton|box|case|bag|tray|bundle|inner\s*pack|innerpack|set)\s+of\s+(\d+)\b", re.I),
     re.compile(r"(?<![\w.])(\d+)\s*-?\s*(?:pieces?|pcs?|count|ct)\s*/\s*(?:carton|case|box|bag|pack)\b", re.I),
     re.compile(r"(?<![\w.])(\d+)P\b"),                      # POS abbreviation: "BF MAYO GARLIC 72P 1.2Z"
 ]
+# the count after the size: "3.03oz X 12", "8 fl oz x 24" (a candidate only: "28.2ozx14" is a supplier's case code, REWRITES)
+SIZE_TIMES = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*-?\s*" + _UNIT_RX + r"\s*(?:x|×)\s*(\d+)(?![\w.])", re.I)
 # "(6x5 Ct)": six boxes of five, offered as both 5 and 30
 MULTI_COUNT = re.compile(r"(?<![\w.])(\d+)\s*x\s*(\d+)\s*(?:ct|count|pk|pack|pcs?)\b", re.I)
 PACK_MAX = 5000            # "2016/Pallet" is real
@@ -356,6 +360,15 @@ def pack_options(text: str):
     for m in MULTI_COUNT.finditer(t):
         a, b = int(m.group(1)), int(m.group(2))
         found |= {n for n in (a, b, a * b) if 1 < n <= PACK_MAX}
+    # "12 - 8 fl oz Cartons" and "3.03oz X 12" (2026-12-22): the count beside the size, in either order. The first is
+    # the default reading (parse_quantity, which knows a weight or capacity range, "(10-20 lbs)", from a count); both
+    # are candidates, so a reading undone or never made can be made again
+    default = parse_quantity(text)[2]
+    if default and 1 < default <= PACK_MAX:
+        found.add(default)
+    for m in SIZE_TIMES.finditer(t):
+        if 1 < int(m.group(2)) <= PACK_MAX:
+            found.add(int(m.group(2)))
     if DOZEN.search(t):
         found.add(12)
     opts = {1} | found

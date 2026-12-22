@@ -1,11 +1,12 @@
 // The pipeline Worker's public live-price route, exercised with a stubbed Walmart API and stubbed bindings.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { learnedBinding } from "./_do.mjs";
 import { generateKeyPairSync } from "node:crypto";
 
 const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "der" })).toString("base64")}\n-----END PRIVATE KEY-----`;
 
-function harness({ walmart, limits = { per: Infinity, all: Infinity }, bindings = true } = {}) {
+function harness({ walmart, limits = { per: Infinity, all: Infinity }, bindings = true, counter = true, reserve } = {}) {
   const store = new Map();
   globalThis.caches = { default: { async match(k) { const r = store.get(k.url); return r ? r.clone() : undefined; }, async put(k, r) { store.set(k.url, r); } } };
   const calls = [];
@@ -14,12 +15,15 @@ function harness({ walmart, limits = { per: Infinity, all: Infinity }, bindings 
   const env = {
     WM_PRIVATE_KEY: pem, WM_CONSUMER_ID: "cid", ADMIN_TOKEN: "secret",
     ...(bindings ? { PRICE_LIMITER: { async limit() { return { success: ++per <= limits.per }; } }, PRICE_GLOBAL_LIMITER: { async limit() { return { success: ++all <= limits.all }; } } } : {}),
+    ...(reserve !== undefined ? { WM_DAILY_RESERVE: reserve } : {}),
   };
   const ctx = { waitUntil: (p) => p };
+  let learned = null;      // the Durable Object that counts the Worker's Walmart calls (tests/_do.mjs)
   return {
-    calls, counts: () => ({ per, all }),
+    calls, counts: () => ({ per, all }), learned: () => learned, env,
     async hit(path, method = "GET") {
       const mod = await import("../../pipeline/src/index.js");
+      if (counter && !learned) { learned = learnedBinding(mod); env.LEARNED = learned.binding; }
       const r = await mod.default.fetch(new Request("https://w.example" + path, { method }), env, ctx);
       return { status: r.status, cors: r.headers.get("access-control-allow-origin"), cache: r.headers.get("x-cache"), cc: r.headers.get("cache-control"), retry: r.headers.get("retry-after"), body: r.status === 204 ? null : await r.json() };
     },
@@ -97,70 +101,83 @@ test("a plain listing comes before a \"(N pack)\" bundle listing of the same bar
   assert.deepEqual(a.body.listings.map((l) => l.itemId), [1, 3], "every listing is still returned, the bundle after the plain one");
 });
 
-// ---------------------------------------------------------------- shared remembered matches: /v1/learned
-// The Durable Object is run for real against a tiny SQL shim (the subset of exec() the class uses), so the vote rules are
-// tested; the route is tested with the binding stubbed the way Cloudflare presents it (idFromName/get -> stub.fetch).
-function sqlShim() {
-  const rows = new Map();   // gtin -> row
-  const sorted = () => [...rows.values()].sort((a, b) => b.at - a.at);
-  return { exec(q, ...a) {
-    const arr = (() => {
-      if (q.startsWith("CREATE")) return [];
-      if (q.startsWith("SELECT gtin, upc, title, n, at FROM learned WHERE")) { const r = rows.get(a[0]); return r ? [{ ...r }] : []; }
-      if (q.startsWith("SELECT gtin, upc, title, n, at FROM learned ORDER")) return sorted().map((r) => ({ ...r }));
-      if (q.startsWith("SELECT upc, n")) { const r = rows.get(a[0]); return r ? [{ upc: r.upc, n: r.n }] : []; }
-      if (q.startsWith("INSERT")) { rows.set(a[0], { gtin: a[0], upc: a[1], title: a[2], n: 1, at: a[3] }); return []; }
-      if (q.startsWith("UPDATE learned SET n = n + 1")) { const r = rows.get(a[2]); r.n += 1; r.title = a[0]; r.at = a[1]; return []; }
-      if (q.startsWith("UPDATE learned SET upc")) { const r = rows.get(a[3]); Object.assign(r, { upc: a[0], title: a[1], n: 1, at: a[2] }); return []; }
-      if (q.startsWith("UPDATE learned SET n = n - 1")) { rows.get(a[0]).n -= 1; return []; }
-      if (q.startsWith("DELETE FROM learned WHERE gtin = ?")) { rows.delete(a[0]); return []; }
-      if (q.startsWith("DELETE FROM learned WHERE gtin IN")) { for (const r of sorted().slice(5000)) rows.delete(r.gtin); return []; }
-      throw new Error("unexpected SQL in test: " + q);
-    })();
-    return { toArray: () => arr };
-  } };
-}
-async function learnedHarness({ binding = true, limit = Infinity } = {}) {
-  const mod = await import("../../pipeline/src/index.js");
-  const obj = new mod.Learned({ storage: { sql: sqlShim() } }, {});
-  let per = 0;
-  const env = { ADMIN_TOKEN: "secret", PRICE_LIMITER: { async limit() { return { success: ++per <= limit }; } },
-    ...(binding ? { LEARNED: { idFromName: (n) => n, get: () => ({ fetch: (r) => obj.fetch(r) }) } } : {}) };
-  return async (method, body) => {
-    const r = await mod.default.fetch(new Request("https://w.example/v1/learned", { method, ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) }), env, { waitUntil: (p) => p });
-    return { status: r.status, cors: r.headers.get("access-control-allow-origin"), methods: r.headers.get("access-control-allow-methods"), body: r.status === 204 ? null : await r.json() };
-  };
-}
+// The unknown-barcode and shared-match routes (/v1/unknown, /v1/learned) are tested in unknown-route.test.mjs.
 
-test("a remembered match is shared, votes strengthen or replace it, Undo takes a vote back", async () => {
-  const hit = await learnedHarness();
-  assert.deepEqual((await hit("GET")).body, { ok: true, count: 0, learned: [] });
-  const a = await hit("POST", { gtin: "096619261574", upc: "0078742054261", title: "  Great Value   Corn ", n: 99 });
-  assert.equal(a.status, 200); assert.equal(a.body.gtin, "00096619261574");
-  assert.equal(a.body.learned.upc, "0078742054261"); assert.equal(a.body.learned.title, "Great Value Corn"); assert.equal(a.body.learned.n, 1);
-  assert.equal((await hit("POST", { gtin: "00096619261574", upc: "0078742054261", title: "Great Value Corn" })).body.learned.n, 2, "the same match again: a second vote");
-  const other = await hit("POST", { gtin: "00096619261574", upc: "0078742054278", title: "Other" });
-  assert.equal(other.body.learned.upc, "0078742054261"); assert.equal(other.body.learned.n, 1, "a different match weakens the standing one");
-  const replaced = await hit("POST", { gtin: "00096619261574", upc: "0078742054278", title: "Other" });
-  assert.equal(replaced.body.learned.upc, "0078742054278"); assert.equal(replaced.body.learned.n, 1, "outvoted: the newer match stands");
-  assert.equal((await hit("POST", { gtin: "00096619261574", upc: "0078742054261", forget: true })).body.learned.upc, "0078742054278", "Undo of a match that no longer stands changes nothing");
-  assert.equal((await hit("POST", { gtin: "00096619261574", upc: "0078742054278", forget: true })).body.learned, null, "Undo of the standing match removes it");
-  await hit("POST", { gtin: "00096619261574", upc: "0078742054261", title: "x".repeat(300) });
-  const list = (await hit("GET")).body;
-  assert.equal(list.count, 1); assert.equal(list.learned[0].title.length, 120); assert.equal(list.learned[0].gtin, "00096619261574");
+// ---------------------------------------------------------------- the Worker's own share of Walmart's daily call limit
+test("every Walmart call the live check makes is counted per UTC hour; a cache hit is not a call", async () => {
+  const h = harness({ walmart: async () => ok([corn]) });
+  assert.equal((await h.hit("/v1/price/078742054261")).cache, "miss");
+  assert.equal((await h.hit("/v1/price/078742054261")).cache, "hit");
+  assert.equal((await h.hit("/v1/price/078742054261")).cache, "hit");
+  await h.hit("/v1/price/096619261574");
+  await h.hit("/v1/price/123");                                        // not a barcode: no call
+  assert.equal(h.calls.length, 2);
+  const hour = new Date().toISOString().slice(0, 13);
+  const rows = h.learned().storage.db.prepare("SELECT * FROM calls").all().map((r) => ({ ...r }));
+  assert.ok(rows.length >= 1 && rows.length <= 2 && rows.reduce((a, r) => a + r.n, 0) === 2, JSON.stringify(rows));
+  assert.ok(rows.every((r) => /^\d{4}-\d\d-\d\dT\d\d$/.test(r.hour) && r.hour <= hour));
+  assert.equal(h.learned().requests(), 2, "one Durable Object request per Walmart call, none for a cache hit or a refused barcode");
+  const c = await h.hit("/v1/calls");
+  assert.equal(c.status, 200); assert.equal(c.cors, "*"); assert.equal(c.cc, "no-store");
+  assert.deepEqual(Object.keys(c.body).sort(), ["days", "last24h"], "exactly the shape the weekly check reads: calls per UTC day, and the last 24 hours");
+  assert.equal(c.body.last24h, 2);
+  assert.deepEqual(Object.values(c.body.days).reduce((a, n) => a + n, 0), 2);
+  assert.ok(Object.keys(c.body.days).every((d) => /^\d{4}-\d\d-\d\d$/.test(d)) && Object.values(c.body.days).every(Number.isInteger));
+  assert.equal((await h.hit("/health?token=secret")).body.WM_DAILY_RESERVE, 500, "the limit is on /health");
+  assert.equal((await h.hit("/v1/calls", "POST")).status, 405);
+  assert.equal((await h.hit("/v1/calls", "OPTIONS")).status, 204);
 });
 
-test("/v1/learned validates, rate-limits, answers preflight, and fails closed without its binding", async () => {
-  const hit = await learnedHarness({ limit: 0 });
-  assert.equal((await hit("POST", { gtin: "123", upc: "0078742054261" })).status, 400);
-  assert.equal((await hit("POST", { gtin: "00096619261574", upc: "abc" })).status, 400);
-  assert.equal((await hit("POST", { gtin: "00096619261574", upc: "00096619261574" })).status, 400, "a barcode is never remembered as itself");
-  const limited = await hit("POST", { gtin: "00096619261574", upc: "0078742054261" });
-  assert.equal(limited.status, 429, "the limit is charged for a valid write, not for the rejected ones");
-  const pre = await hit("OPTIONS");
-  assert.equal(pre.status, 204); assert.equal(pre.cors, "*"); assert.match(pre.methods, /POST/);
-  assert.equal((await hit("PUT")).status, 405);
-  const none = await learnedHarness({ binding: false });
-  assert.equal((await none("GET")).status, 503);
-  assert.equal((await none("POST", { gtin: "00096619261574", upc: "0078742054261" })).status, 503);
+test("at the reserve the live check makes no new Walmart call: a rate-limited answer, cached answers still served", async () => {
+  const h = harness({ walmart: async () => ok([corn]), reserve: "2" });
+  assert.equal((await h.hit("/v1/price/078742054261")).status, 200);
+  assert.equal((await h.hit("/v1/price/096619261574")).status, 200);
+  const stopped = await h.hit("/v1/price/4099100012347");
+  assert.equal(stopped.status, 429); assert.equal(stopped.body.ok, false); assert.equal(stopped.body.reason, "rate limited");
+  assert.equal(stopped.retry, "3600"); assert.equal(stopped.cache, null, "the stop is not cached: the check works again when calls age out");
+  assert.equal(h.calls.length, 2, "no third Walmart call");
+  assert.equal((await h.hit("/v1/price/078742054261")).cache, "hit", "an answer already cached still goes out");
+  assert.equal((await h.hit("/v1/calls")).body.last24h, 2);
+  // the token-gated test routes are counted against the same share and stop with it
+  const t = await h.hit("/search?q=corn&token=secret");
+  assert.equal(t.status, 502); assert.equal(t.body.walmart_status, 429); assert.match(t.body.response, /daily call limit/);
+  assert.equal(h.calls.length, 2);
+});
+
+test("the count is a rolling 24 hours: calls age out by the hour, and old hours are dropped after 45 days", async () => {
+  const mod = await import("../../pipeline/src/index.js");
+  const { obj, storage } = learnedBinding(mod);
+  const T = Date.parse("2026-12-22T14:30:00Z"), H = 3600000;
+  for (let i = 0; i < 3; i++) assert.equal(obj.spend({ limit: 99, now: T - 26 * H }).ok, true);     // 26 hours ago: outside
+  for (let i = 0; i < 4; i++) assert.equal(obj.spend({ limit: 99, now: T - 24 * H }).ok, true);     // the hour 24 back: inside
+  assert.deepEqual(obj.spend({ limit: 5, now: T }), { ok: true, used: 5, limit: 5 });
+  assert.deepEqual(obj.spend({ limit: 5, now: T }), { ok: false, reason: "daily limit", used: 5, limit: 5 });
+  assert.equal(obj.spend({ limit: 5, now: T + H }).ok, true, "an hour later the oldest hour has left the window");
+  assert.equal(obj.spend({ limit: 0, now: T + 40 * H }).ok, false, "a reserve of 0 switches the Worker's Walmart calls off");
+  const j = JSON.parse(obj.callsJson(T + H));
+  assert.deepEqual(j, { days: { "2026-12-21": 7, "2026-12-22": 2 }, last24h: 2 });
+  storage.db.prepare("INSERT INTO calls (hour, n) VALUES ('2026-10-01T00', 9)").run();
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  await obj.sync("https://raw.example/lookup", T);
+  assert.equal(storage.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE hour < '2026-11-01'").get().n, 0);
+  assert.equal(storage.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 4);
+});
+
+test("without the counter no Walmart call is made (it fails closed); the reserve setting is read strictly", async () => {
+  const h = harness({ walmart: async () => ok([corn]), counter: false });
+  const r = await h.hit("/v1/price/078742054261");
+  assert.equal(r.status, 503); assert.equal(r.body.reason, "not configured"); assert.equal(h.calls.length, 0);
+  assert.equal((await h.hit("/v1/calls")).status, 503);
+  const broken = harness({ walmart: async () => ok([corn]), counter: false });
+  broken.env.LEARNED = { idFromName: (n) => n, get: () => ({ fetch: async () => { throw new Error("Durable Object unavailable"); } }) };
+  const b = await broken.hit("/v1/price/078742054261");
+  assert.equal(b.status, 429); assert.equal(broken.calls.length, 0, "a count that cannot be made is a call that is not made");
+  const { callReserve } = await import("../../pipeline/src/index.js");
+  assert.equal(callReserve({}), 500); assert.equal(callReserve({ WM_DAILY_RESERVE: "250" }), 250); assert.equal(callReserve({ WM_DAILY_RESERVE: "0" }), 0);
+  for (const bad of ["many", "-1", "1.5", "99999", "5001", ""]) assert.equal(callReserve({ WM_DAILY_RESERVE: bad }), 500, bad);
+  const { readFileSync } = await import("node:fs");
+  const toml = readFileSync(new URL("../../pipeline/wrangler.toml", import.meta.url), "utf8");
+  const sched = JSON.parse(readFileSync(new URL("../../data/schedule.json", import.meta.url), "utf8"));
+  assert.equal(Number(/^WM_DAILY_RESERVE = "(\d+)"$/m.exec(toml)[1]), sched.walmart_calls.reserve, "the Worker's share is the pipeline's reserve");
+  assert.ok(sched.walmart_calls.per_day <= 5000);
 });

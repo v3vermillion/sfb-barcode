@@ -3,8 +3,10 @@ name: pipeline
 # One Walmart budget, one queue: every job that talks to Walmart runs here, one kind of work per run
 # (crawler/ci.py decide(): sizing > crawl resume > build/gates/publish > weekly audit > identify).
 # Every 30 minutes a run peeks at the data-store branch through the API (a few small JSON files) and
-# stops before checking anything out when there is nothing to do. Problems open GitHub issues labelled
-# pipeline-alert (.github/actions/alert) and close them when the condition clears; nobody has to watch.
+# stops before checking anything out when there is nothing to do. The pipeline gets around its own trouble
+# (crawler/health.py: a job that crashes twice is stepped over and tried again every 6 hours; a failed run is run
+# again once by retry.yml). Only what it cannot get around opens a GitHub issue labelled pipeline-alert
+# (.github/actions/alert; crawler/alerts.py KINDS is the whole list), closed again when the condition clears.
 # Manual runs (workflow_dispatch) always run the chosen plan.
 
 on:
@@ -15,7 +17,7 @@ on:
         required: true
         default: continue
         type: choice
-        options: [continue, full, core, approve, identify, audit, size, status, rollback, store]
+        options: [continue, full, core, approve, identify, audit, size, status, rollback, store, lookup]
       rollback_to:
         description: "plan=rollback only: previous, or a kept snapshot version (see the repo's snapshot-* releases)"
         required: false
@@ -45,6 +47,10 @@ jobs:
       WM_CONSUMER_ID: ${{ secrets.WM_CONSUMER_ID }}
       WM_PRIVATE_KEY: ${{ secrets.WM_PRIVATE_KEY }}
       WM_KEY_VERSION: ${{ vars.WM_KEY_VERSION || '1' }}
+      # the daily barcode lookup (crawler/lookup.py): the pipeline Worker's address (the variable the app is built with),
+      # and the optional USDA FoodData Central API key (without it USDA is read from the monthly file only)
+      LIVE_CHECK_URL: ${{ vars.LIVE_CHECK_URL }}
+      FDC_API_KEY: ${{ secrets.FDC_API_KEY }}
       SFB_STORE: store
       PLAN: ${{ inputs.plan || 'continue' }}
       ROLLBACK_TO: ${{ inputs.rollback_to || 'previous' }}
@@ -76,7 +82,7 @@ jobs:
           }
           for p in state/run.json build/published/manifest.json sizing.json audit/latest.json \
                    build/candidate/gates.json identify/latest.json store_prices/latest.json state/cadence.json \
-                   state/calls.json; do
+                   state/calls.json state/health.json lookup/latest.json; do
             fetch "$p"
           done
           SFB_STORE=store-peek python -m crawler.ci --plan peek
@@ -99,12 +105,13 @@ jobs:
           git -C store config user.email "sfb-pipeline@users.noreply.github.com"
 
       - name: Check secrets
+        # never fails the run: without the Walmart secrets the jobs that call Walmart wait and crawler/ci.py opens
+        # [walmart-key] (the published price list stays live); jobs that need no Walmart call go on
         if: (steps.peek.outputs.work != 'none' || github.event_name == 'workflow_dispatch') && env.PLAN != 'status' && env.PLAN != 'rollback'
         run: |
           set -u
           if [ -z "${WM_CONSUMER_ID:-}" ] || [ -z "${WM_PRIVATE_KEY:-}" ]; then
-            echo "::error::Add repository secrets WM_CONSUMER_ID and WM_PRIVATE_KEY (Settings > Secrets and variables > Actions)"
-            exit 1
+            echo "::warning::Repository secrets WM_CONSUMER_ID and WM_PRIVATE_KEY are not set (Settings > Secrets and variables > Actions): Walmart jobs wait"
           fi
 
       - name: Run
@@ -165,8 +172,9 @@ jobs:
           [ "$FIN_OUTCOME" = success ] && pick "$FIN_ALERT" "$FIN_TITLE" "$FIN_BODY"
           [ "$CI_OUTCOME" = success ] && pick "$CI_ALERT" "$CI_TITLE" "$CI_BODY"
           pick "$PEEK_ALERT" "$PEEK_TITLE" "$PEEK_BODY"
+          # pipeline-failed is cleared by crawler/ci.py itself (a run that ends well with no job left that keeps crashing):
+          # a run that only stepped over a broken job ends well too, and must not close the issue about that job
           keys="$PEEK_RESOLVE,$CI_RESOLVE,$FIN_RESOLVE"
-          [ "$CI_OUTCOME" = success ] && keys="$keys,pipeline-failed"
           resolve="$(printf '%s' "$keys" | tr ',' '\n' | sed '/^[[:space:]]*$/d' | sort -u | paste -sd, -)"
           case ",$resolve," in *",$alert,"*) alert=none ;; esac   # raised and cleared in one run: cleared
           # next run to chain: a named plan from Run (e.g. a manually started full crawl) beats a plain continue
@@ -210,12 +218,18 @@ jobs:
         run: gh workflow run pipeline.yml -f plan="$NEXT"
 
       - name: Alert on failure
-        if: failure()
+        # only when the automatic second attempt failed as well (retry.yml runs a failed run again once): one failed
+        # run is the pipeline's to repeat, not a person's to read. A job that keeps crashing is stepped over by
+        # crawler/ci.py, which then says so under the same key with the job and its error.
+        if: failure() && github.run_attempt > 1
         uses: ./.github/actions/alert
         with:
           key: pipeline-failed
-          title: pipeline run failed
+          title: pipeline run failed twice
           body: |
-            A pipeline run failed (plan `${{ env.PLAN }}`, event `${{ github.event_name }}`).
-            Open the run below, read the failing step, and fix the cause; the next successful run closes this issue.
-            The 30-minute schedule keeps retrying meanwhile and the published snapshot stays live.
+            _Nobody is asked to act on this by hand: it is not one of the things that need the owner personally (money, a credential, a Walmart decision)._
+
+            A pipeline run failed and so did its automatic second attempt (plan `${{ env.PLAN }}`, event `${{ github.event_name }}`).
+            The failing step is in the run linked below. Meanwhile the published price list stays live, a job that fails
+            twice in a row is stepped over and tried again every 6 hours, and the other jobs go on. This issue closes by
+            itself after a run that ends well with no job left failing.

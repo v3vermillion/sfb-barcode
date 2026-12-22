@@ -7,18 +7,26 @@ towards a prior while evidence is thin. The plan then picks each department's re
 
   - a department's cycle-average accuracy is 1 - rate x interval / 2 (prices drift linearly with age, which the
     ledger keeps checking); the ideal interval is the longest that keeps that average at the target;
-  - a crawl costs pages x calls_per_page Walmart calls, and the refresh crawls may use crawl_share of the day's quota
-    (the per-minute cap the last crawl inferred, times 1440); while the plan costs more than that, the interval that
+  - a crawl costs pages x calls_per_page Walmart calls, and the refresh crawls may use crawl_share of the day's calls:
+    Walmart's daily call limit as the pipeline keeps it (crawler/quota.py, `limit`), or what the per-minute cap the
+    last crawl inferred allows in a day when that is less; while the plan costs more than that, the interval that
     loses the least accuracy per call saved is stretched by a day, up to max_days;
   - the result is written to state/cadence.json; ci.decide() refreshes a department when its last crawl is older than
-    its interval. `fits` is false when the quota cannot hold every department at the target: the owner then raises
-    crawl_share or lowers the target (an [accuracy-budget] issue says which departments and by how much).
+    its interval. `fits` is false when the calls cannot hold every department at the target: the plan is then the best
+    the calls allow (the stretched intervals), and the audit summary and `plan=status` say so. Nobody is asked: more
+    accuracy needs more calls (`walmart_calls`, Walmart's terms) or a lower target, both the owner's to change when
+    they wish (it was an [accuracy-budget] issue until 2026-12-22).
+  - an audit that finds a department's prices below the audit bar (data/gates.json audit_match_min, when it is set)
+    asks for that department again (`recrawl` in the plan); ci.due_departments() honours it once the department's
+    last crawl is min_days old, so drifted prices lead to a crawl, inside the call limit, not to an issue.
 Everything here is pure arithmetic over the inputs; the pipeline supplies them.
 """
 import math
 from datetime import datetime, timezone
 
 from . import store
+
+RECRAWL_MIN_ROWS = 20     # a department with fewer compared rows in an audit is never singled out (qa.LIVE_BLAME_MIN_ROWS)
 
 DEFAULTS = {
     "fixed_days": 0,                 # > 0: every department on this one interval, the measured plan bypassed (owner, 2026-10-19)
@@ -124,13 +132,19 @@ def pages_by_department(sizing, departments_cfg):
     return out
 
 
-def plan(departments, drift, pages, rows, per_min, c, now=None, floors=None):
+def plan(departments, drift, pages, rows, per_min, c, now=None, floors=None, calls_per_day=None):
     """The refresh interval per department under the call budget. departments: names in scope; drift: drift_rates();
     pages: {name: pages}; rows: {name: kept rows}; per_min: the inferred per-minute cap; floors: {name: days} the
     interval may not go under while a department's evidence is thinner than the prior (the legacy cadence: nothing
-    is crawled more often than before on the strength of a guess)."""
+    is crawled more often than before on the strength of a guess); calls_per_day: Walmart's daily call limit as the
+    pipeline keeps it (quota.config()["limit"]): the budget is a share of that, or of what the per-minute pace allows
+    in a day when that is less (until 2026-12-22 the pace alone, about 11,500 calls a day, which Walmart's terms do
+    not allow)."""
     per_min = float(per_min) if isinstance(per_min, (int, float)) and not isinstance(per_min, bool) and per_min > 0 else 6.0
-    budget = per_min * 60 * 24 * float(c["crawl_share"])
+    day = per_min * 60 * 24
+    if isinstance(calls_per_day, (int, float)) and not isinstance(calls_per_day, bool) and calls_per_day > 0:
+        day = min(day, float(calls_per_day))
+    budget = day * float(c["crawl_share"])
     cost = {d: float(pages.get(d) or 0) * float(c["calls_per_page"]) for d in departments}
     rate = {d: float((drift.get(d) or {}).get("drift_per_day", c["default_drift_per_day"])) for d in departments}
     weight = {d: float(rows.get(d) or 0) for d in departments}
@@ -163,6 +177,7 @@ def plan(departments, drift, pages, rows, per_min, c, now=None, floors=None):
     stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     return {
         "computed": stamp, "target_close_rate": c["target_close_rate"], "per_min": per_min, "fixed_days": fixed or None,
+        "calls_per_day": round(day, 1),
         "budget_calls_per_day": round(budget, 1), "cost_calls_per_day": round(daily(), 1),
         "expected_close_rate": round(expected, 4), "fits": bool(fits),
         "expected_close_rate_measured": round(expected_measured, 4) if expected_measured is not None else None,
@@ -173,9 +188,44 @@ def plan(departments, drift, pages, rows, per_min, c, now=None, floors=None):
     }
 
 
-def refresh_plan(schedule, now=None):
+def recrawl_requests(by_dept, min_rate, stamp, overall=None, min_rows=RECRAWL_MIN_ROWS):
+    """{department: {"since", "close_rate", "found"}}: the departments an audit asks to be crawled again because their
+    sampled prices fell below the audit bar. by_dept: audit._by_department(); min_rate: data/gates.json
+    audit_match_min (None = the audit only measures: nothing is ever asked for, the owner's choice since 2026-10-19);
+    overall: the random sample's own rate. When that is below the bar and no department can be singled out, every
+    department that was sampled is asked for."""
+    if not isinstance(min_rate, (int, float)) or isinstance(min_rate, bool) or not isinstance(by_dept, dict):
+        return {}
+    ok = lambda d: isinstance(d, dict) and isinstance(d.get("found"), int) and d["found"] > 0
+    low = {n: d for n, d in by_dept.items() if n and ok(d) and d["found"] >= min_rows and (d.get("close") or 0) / d["found"] < min_rate}
+    if not low and isinstance(overall, (int, float)) and not isinstance(overall, bool) and overall < min_rate:
+        low = {n: d for n, d in by_dept.items() if n and ok(d)}
+    return {n: {"since": stamp, "close_rate": round((d.get("close") or 0) / d["found"], 4), "found": d["found"]}
+            for n, d in sorted(low.items())}
+
+
+def recrawl_due(name, cadence, crawled, age, schedule):
+    """True when the last audit asked for this department again (plan `recrawl`), the request is newer than the
+    department's last crawl (`crawled`, an ISO stamp; `age` its age in days) and that crawl is at least refresh.min_days
+    old: prices an audit found drifted are crawled again by the pipeline itself, never more often than min_days."""
+    req = ((cadence or {}).get("recrawl") or {}).get(name) if isinstance(cadence, dict) and isinstance((cadence or {}).get("recrawl"), dict) else None
+    if not isinstance(req, dict) or not isinstance(age, (int, float)) or age < config(schedule)["min_days"]:
+        return False
+    return isinstance(req.get("since"), str) and isinstance(crawled, str) and _stamp(req["since"]) > _stamp(crawled)
+
+
+def _stamp(s):
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def refresh_plan(schedule, now=None, recrawl=None):
     """Read the ledger, sizing, the published stats, the inferred pace and the scope, write state/cadence.json and
-    return the plan (None when there is no published snapshot to plan for)."""
+    return the plan (None when there is no published snapshot to plan for). recrawl: recrawl_requests() of the audit
+    that asks for the plan."""
     cfg = store.config()
     depts_cfg = cfg.get("departments") or []
     names = [d["name"] for d in depts_cfg]
@@ -189,7 +239,10 @@ def refresh_plan(schedule, now=None):
     pace = ((store.read_json(store.ROOT / "state" / "run.json") or {}).get("pace") or {}).get("per_min")
     sch = schedule or {}
     floors = {d["name"]: (sch.get("core_every_days", 7) if d.get("consumable") else sch.get("full_every_days", 30)) for d in depts_cfg}
-    p = plan(names, drift, pages, rows, pace, c, now, floors=floors)
+    from . import quota
+    p = plan(names, drift, pages, rows, pace, c, now, floors=floors, calls_per_day=quota.config()["limit"])
+    if recrawl:
+        p["recrawl"] = recrawl
     store.write_json(plan_path(), p)
     return p
 
@@ -211,9 +264,13 @@ def markdown(p):
         return ""
     L = [f"Refresh plan ({p['computed'][:10]}): expected within-tolerance share {p['expected_close_rate']:.1%} against a "
          f"{p['target_close_rate']:.0%} target, {p['cost_calls_per_day']:.0f} of {p['budget_calls_per_day']:.0f} calls a day"
-         + (f" (fixed {p['fixed_days']}-day interval, owner's choice)" if p.get("fixed_days") else " (fits)" if p["fits"] else " (DOES NOT FIT)"), "",
+         + (f" (fixed {p['fixed_days']}-day interval, owner's choice)" if p.get("fixed_days") else " (fits)" if p["fits"]
+            else " (the target is out of reach inside the call limit: intervals are stretched to what the calls allow)"), "",
          "| department | drift/day | interval | ideal | pages | rows | calls/day | evidence (row-days) |", "|---|---|---|---|---|---|---|---|"]
     for name, d in sorted(p["departments"].items(), key=lambda kv: -kv[1]["rows"]):
         L.append(f"| {name} | {d['drift_per_day']:.2%} | {d['interval_days']} d | {d['ideal_days']} d | {d['pages']} | {d['rows']} | "
                  f"{d['calls_per_day']:.0f} | {d['evidence_row_days']:.0f} |")
+    if p.get("recrawl"):
+        L += ["", "Asked for again by this audit (prices below the audit bar; crawled once the last crawl is min_days old): "
+              + ", ".join(f"{n} ({r.get('close_rate', 0):.1%} of {r.get('found')})" for n, r in sorted(p["recrawl"].items()))]
     return "\n".join(L)

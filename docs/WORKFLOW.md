@@ -39,7 +39,11 @@ this order of priority:
 7. **Identify** barcodes Walmart does not sell (`crawler/identify.py`, monthly) from USDA FoodData Central's Branded Foods
    (the other chains' brands in `data/brands.json`: label data from the barcode registry) and Open Food, Beauty and Products
    Facts (everything else), matched to the closest Walmart item for an equivalent value with a confidence level; what both
-   miss, volunteers teach the app by a search by name, shared between phones through the Worker (`/v1/learned`).
+   miss, volunteers teach the app by a search by name. A barcode the app finds nowhere is sent to the Worker (the number
+   only) and looked up once a day (`crawler/lookup.py`: the price list, Walmart by barcode, USDA, Open Food Facts); what
+   is found reaches every phone through the Worker (`/v1/learned`) within about a day. A volunteer's match spreads to
+   the other phones only when it agrees with the product name a source gives for the barcode, or, when no source knows
+   the barcode, once a second phone makes the same match (docs/DECISIONS.md 2026-12-22).
 8. **Store prices** (`crawler/storeprice.py`): the Strongsville Supercenter's own shelf price and stock for consumable
    rows, on the tiers in `data/store.json`.
 

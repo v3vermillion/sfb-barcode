@@ -72,7 +72,44 @@ class SizeWatch(unittest.TestCase):
         o = self.ci._outputs
         self.assertEqual(o["alert"], "data-store-size")
         body = Path(o["alert_body_file"]).read_text()
-        self.assertIn("raw 0 MB", body); self.assertIn("Cloudflare R2", body); self.assertIn("needs your decision", body)
+        self.assertIn("raw 0 MB", body); self.assertIn("Cloudflare R2", body); self.assertIn("needs the owner's yes", body)
+        self.assertIn("Nothing stops", body); self.assertNotIn("On your phone", body)
+
+    def published(self, run_id="run-1", candidate_of=None):
+        """A published snapshot whose candidate copy and raw pages are still on the branch (what every publish before
+        2026-12-22 left behind: two thirds of the 476 MB the branch held that day)."""
+        pub, cand = self.tmp / "build" / "published", self.tmp / "build" / "candidate"
+        self.store.write_jsonl_gz(pub / "items.jsonl.gz", [{"id": i} for i in range(50)])
+        self.store.write_json(pub / "manifest.json", {"version": run_id, "items": 50})
+        self.store.write_jsonl_gz(cand / "items.jsonl.gz", ({"id": i, "name": f"item {i} " + "x" * (i % 97), "price": i / 7} for i in range(30000)),
+                                  shard_bytes=64 * 1024)
+        self.store.write_json(cand / "stats.json", {"run_id": candidate_of or run_id})
+        (cand / "report.md").write_text("# report\n")
+        (self.tmp / "raw" / run_id / "1").mkdir(parents=True); (self.tmp / "raw" / run_id / "1" / "part-0001.jsonl.gz").write_bytes(b"0" * 5000)
+        return pub, cand
+
+    def test_past_the_limit_the_pipeline_removes_what_the_published_snapshot_holds_before_it_asks_anyone(self):
+        pub, cand = self.published()
+        (self.tmp / "raw" / "a.bin").unlink(); (self.tmp / "build" / "b.bin").unlink()
+        before = self.store.tree_bytes()
+        self.assertGreater(len(self.store.shards(cand / "items.jsonl.gz")), 1)
+        with mock.patch.object(self.store, "STORE_ALERT_BYTES", before - 1000), mock.patch.object(self.ci, "compact_store", lambda: None):
+            self.ci._size_watch()
+        self.assertEqual(self.ci._outputs["alert"], "none"); self.assertIn("data-store-size", self.ci._outputs["resolve"])
+        self.assertFalse(self.store.jsonl_exists(cand / "items.jsonl.gz")); self.assertFalse((self.tmp / "raw" / "run-1").exists())
+        self.assertTrue((cand / "report.md").exists(), "the small files of the candidate stay")
+        self.assertEqual(sum(1 for _ in self.store.iter_jsonl_gz(pub / "items.jsonl.gz")), 50, "the published list is never touched")
+        self.assertLess(self.store.tree_bytes(), before / 2)
+
+    def test_a_held_candidate_and_its_raw_pages_are_never_removed(self):
+        # the candidate on the branch belongs to a newer run that the gates hold: plan=approve and a re-check still need it
+        pub, cand = self.published(run_id="run-1", candidate_of="run-2")
+        (self.tmp / "raw" / "run-2").mkdir(); (self.tmp / "raw" / "run-2" / "p").write_bytes(b"0" * 100)
+        self.assertEqual(self.ci._prune_published("run-2"), 0, "run-2 is not the published run")
+        freed = self.ci._prune_published("run-1")
+        self.assertEqual(freed, 5000, "only run-1's raw pages")
+        self.assertTrue(self.store.jsonl_exists(cand / "items.jsonl.gz")); self.assertTrue((self.tmp / "raw" / "run-2" / "p").exists())
+        self.assertEqual(self.ci._prune_published(None), 0)
 
     def test_resolves_under_the_limit(self):
         self.ci._size_watch()

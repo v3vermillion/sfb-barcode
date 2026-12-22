@@ -331,6 +331,71 @@ class Gates(StoreCase, unittest.TestCase):
         self.assertEqual(out, [])
         self.assertEqual(self.qa.unit_outlier_stats([], 50), (0.0, 0, []))
 
+    # ---- 2026-12-22: three kinds of listing error the build corrects and counts
+    def oddity_stats(self):
+        stats = make_stats(self.rows)
+        stats["line_outliers"] = {"judged": 150, "rows": 3, "withheld": 1, "left": {"current": 1, "several_units": 0, "unconfirmed": 1}, "examples": [
+            {"id": 663086260, "name": "Great Value Fruit Cocktail, 30 oz", "dept": "Food", "price": 21.55, "pack": 1, "line": 2.78, "action": "withheld"}]}
+        stats["aisle_units"] = {"rows": 1, "flagged": 2, "size_field_rows": 40, "examples": []}
+        stats["carried_rejudged"] = {"carried": 100, "changed": 5, "reasons": {"consumable_over_cap": 4, "placeholder": 1}}
+        return stats
+
+    def test_oddity_gates_measure_and_hold_only_once_a_threshold_is_set(self):
+        self.write_candidate(self.rows, stats=self.oddity_stats())
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review", "data/gates.json ships all three as null")
+        g = self.gates()
+        self.assertEqual({n: (g["gates"][n]["pass"], g["gates"][n]["value"], g["gates"][n]["threshold"]) for n in ("line_outliers", "aisle_units", "carried_rejudged")},
+                         {"line_outliers": (True, 0.02, None), "aisle_units": (True, 0.05, None), "carried_rejudged": (True, 0.05, None)})
+        for n in ("line_outliers", "aisle_units", "carried_rejudged"):
+            self.assertIn(n, self.qa.DETERMINISTIC); self.assertTrue(g["gates"][n]["detail"].startswith("measure-only: "), n)
+        self.assertIn("3 of 150 judged rows far above the other listings of their line: 1 withheld (not sold today, one unit, far above single units of the same "
+                      "product); left as they are: 1 sold today, 0 multipacks or named as several units, 1 not far above three single units of the same product",
+                      g["gates"]["line_outliers"]["detail"])
+        self.assertIn("consumable_over_cap 4, placeholder 1", g["gates"]["carried_rejudged"]["detail"])
+        self.assertIn("2 of 40 size-field sizes in fl oz in aisles sold by weight, relabelled oz (1 by this build)", g["gates"]["aisle_units"]["detail"])
+        report = (self.qa.CAND / "report.md").read_text()
+        self.assertIn("PASS line_outliers", report); self.assertIn("Far above the other listings of their own line", report)
+        self.assertIn("663086260 Great Value Fruit Cocktail, 30 oz: $21.55 as pack 1 vs $2.78 on its line -> withheld", report)
+        real = json.loads((self.qa.DATA / "gates.json").read_text())
+        self.assertEqual([real[k] for k in ("line_outliers_max", "aisle_units_max", "carried_rejudged_max")], [None, None, None],
+                         "a threshold that can hold a snapshot is the owner's decision")
+        # each holds on its own once the owner sets a value, and passes at or under it
+        for name, low, ok in (("line_outliers", 0.01, 0.02), ("aisle_units", 0.04, 0.05), ("carried_rejudged", 0.049, 0.05)):
+            self.write_gates(**{name + "_max": low})
+            self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "hold", name)
+            x = self.gates()["gates"][name]
+            self.assertEqual((x["pass"], x["threshold"]), (False, low)); self.assertFalse(x["detail"].startswith("measure-only"))
+            self.write_gates(**{name + "_max": ok})
+            self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review", name)
+
+    def test_oddity_gates_read_a_record_that_lacks_a_number(self):
+        # a stats.json written by another version of the build (the record of 2026-12-22 had other keys): measured from
+        # what is there, "?" where a number is missing, never an exception in the check
+        stats = self.oddity_stats()
+        stats["line_outliers"] = {"judged": 150, "rows": 3, "pack_resolved": 1, "suspect": 0, "current_left": 1, "examples": [{"id": 1}, "not a row"]}
+        stats["aisle_units"] = {"flagged": 2, "size_field_rows": 40}
+        stats["carried_rejudged"] = {"carried": 100, "changed": 5}
+        self.write_candidate(self.rows, stats=stats)
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review")
+        g = self.gates()["gates"]
+        self.assertEqual([g[n]["value"] for n in ("line_outliers", "aisle_units", "carried_rejudged")], [0.02, 0.05, 0.05])
+        self.assertIn("? withheld", g["line_outliers"]["detail"]); self.assertIn("? sold today", g["line_outliers"]["detail"])
+        self.assertIn("(? by this build)", g["aisle_units"]["detail"]); self.assertIn("rules: none", g["carried_rejudged"]["detail"])
+        for broken in ("a string", {"judged": "many", "rows": 3}, {"judged": 150}, {"judged": 0, "rows": 0}, []):
+            stats["line_outliers"] = broken
+            self.write_candidate(self.rows, stats=stats)
+            self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review", broken)
+            self.assertIn("not measured", self.gates()["gates"]["line_outliers"]["detail"])
+
+    def test_oddity_gates_without_a_record_pass_and_say_so(self):
+        # a candidate built before the rules, or a build with nothing to judge: never a hold, even with a threshold
+        self.write_gates(line_outliers_max=0.0, aisle_units_max=0.0, carried_rejudged_max=0.0)
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review")
+        g = self.gates()["gates"]
+        for n in ("line_outliers", "aisle_units", "carried_rejudged"):
+            self.assertEqual((g[n]["pass"], g[n]["value"], g[n]["threshold"]), (True, None, 0.0)); self.assertIn("not measured", g[n]["detail"])
+        self.assertNotIn("Far above their own line", (self.qa.CAND / "report.md").read_text())
+
     # ---- departments complete
     def test_department_with_nothing_kept_holds(self):
         rows = [r for r in self.rows if r["dept"] != "Pets"]
@@ -495,7 +560,8 @@ class Finalize(StoreCase, unittest.TestCase):
         outage = self.store.read_json(self.qa.OUTAGE)
         self.assertEqual(outage["kind"], "credits"); self.assertEqual(outage["since"], outage["last"])
         since = outage["since"]
-        # a later attempt keeps the first date; 20 days in it still holds, 21 days in it publishes without the review
+        # a later attempt keeps the first date; 1 day in it still holds, 2 days in it publishes without the review
+        # (2 days since 2026-12-22: eight tries six hours apart; it was 21)
         self.verdict(status="error", error_kind="auth", reason="HTTP 401")
         self.assertEqual(self.qa.finalize(), "hold")
         self.assertEqual(self.store.read_json(self.qa.OUTAGE)["since"], since)
@@ -511,6 +577,8 @@ class Finalize(StoreCase, unittest.TestCase):
         self.assertIn("HTTP 401", x["detail"]); self.assertFalse(g["transient"])
         self.assertEqual((g["review_grace"]["grace_days"], g["review_grace"]["kind"]), (21, "auth"))
         self.assertGreaterEqual(g["review_grace"]["days"], 21)
+        self.assertEqual(self.qa.DEFAULTS["sample_review"]["unavailable_grace_days"], 21)
+        self.assertEqual(self.qa.gates_config()["sample_review"]["unavailable_grace_days"], 21, "data/gates.json says the same")
         self.assertEqual(self.state()["status"], "built")
         # a missing key counts as unavailable too; a verdict ends the outage and the grace
         self.verdict(status="skipped", reason="ANTHROPIC_API_KEY missing")

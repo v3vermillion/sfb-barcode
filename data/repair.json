@@ -1,0 +1,76 @@
+{
+  "note": "The automatic repair (crawler/repair.py, .github/workflows/repair.yml, docs/DECISIONS.md 2026-12-22). It costs no money: GitHub Actions is free for this repository and Claude Code runs as a session on the owner's Claude plan, started through the scheduled task `routine_id` with the CLAUDE_ROUTINE_TOKEN secret (while the secret is missing the owner is given the steps once). enabled=false: no session is started and nobody is told; alerts stay open issues. These limits and paths are the owner's to change, never the repair's.",
+  "enabled": true,
+  "routine_id": "trig_01AZQA2P6u8pTjtfSMTRRLhg",
+  "max_attempts": 2,
+  "runs_per_month": 20,
+  "stale_hours": 6,
+  "check_after_hours": 48,
+  "check_after_hours_max": 336,
+  "revert_window_hours": 72,
+  "worse_kinds": [
+    "tests-failed",
+    "pipeline-failed",
+    "deploy-failed",
+    "deploy-mismatch",
+    "search-gold"
+  ],
+  "max_files": 25,
+  "max_lines": 600,
+  "owner_paths": [
+    "crawler/qa.py",
+    "crawler/review.py",
+    "crawler/quota.py",
+    "crawler/repair.py",
+    "crawler/alerts.py",
+    "crawler/wm.py"
+  ],
+  "owner_json_keys": {
+    "data/schedule.json": [
+      "walmart_calls",
+      "alerts"
+    ]
+  },
+  "test_paths": [
+    "tests/**",
+    "app/tests/**"
+  ],
+  "code_paths": [
+    "crawler/**",
+    "app/public/js/**"
+  ],
+  "watch": {
+    "calls_per_day": 5000,
+    "days": 8,
+    "stopped_hours": 6,
+    "worker_calls_url": ""
+  },
+  "slow_kinds": {
+    "gates-hold": 240,
+    "crawl-truncated": 240,
+    "calls-over-limit": 192,
+    "pipeline-stopped": 192,
+    "stale-prices": 72
+  },
+  "auto_paths": [
+    "crawler/*.py",
+    "app/public/js/*.js",
+    "tests/test_*.py",
+    "app/tests/*.test.mjs",
+    "docs/*.md",
+    "data/schedule.json"
+  ],
+  "test_banned": [
+    "(?i)skip",
+    "load_tests",
+    "exit\\s*\\(",
+    "sys\\.modules",
+    "\\.only\\b",
+    "TestCase\\.\\w+\\s*=",
+    "setattr\\s*\\(",
+    "\\bmock\\.patch\\.object\\(\\s*unittest",
+    "process\\.on\\(",
+    "__import__",
+    "importlib"
+  ]
+}

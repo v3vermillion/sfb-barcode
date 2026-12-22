@@ -1,0 +1,54 @@
+name: retry
+
+# A failed run of the pipeline, the tests on main or the app deploy is run again once, by itself (only its failed jobs).
+# The workflow that failed opens its alert issue only when that second attempt fails too (each gates its failure alert
+# on github.run_attempt > 1), so a dropped download, a slow runner or a Cloudflare hiccup never asks a person anything
+# (owner, 2026-12-22: nobody should have to answer alerts). A cancelled run is not a failed one and is left alone.
+# If the second attempt cannot be started at all, the alert is opened from here, so a failure is never lost.
+# No schedule: this file has no cron line and needs no account behind one. Runs of pull requests are not touched.
+
+on:
+  workflow_run:
+    workflows: [pipeline, tests, deploy-app]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write      # run a failed run again
+  issues: write       # only for the alert when that cannot be done
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+      && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run the failed jobs again
+        id: rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -u
+          started=false
+          for i in 1 2 3; do
+            if gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"; then started=true; break; fi
+            [ "$i" -lt 3 ] && sleep 20
+          done
+          echo "started=${started}" >> "$GITHUB_OUTPUT"
+          echo "second attempt of run ${RUN_ID} started: ${started}"
+      - uses: actions/checkout@v5
+        if: steps.rerun.outputs.started != 'true'
+      - name: Alert when the second attempt could not be started
+        if: steps.rerun.outputs.started != 'true'
+        uses: ./.github/actions/alert
+        with:
+          key: ${{ github.event.workflow_run.name == 'pipeline' && 'pipeline-failed' || github.event.workflow_run.name == 'tests' && 'tests-failed' || 'deploy-failed' }}
+          title: ${{ github.event.workflow_run.name }} run failed and could not be run again
+          body: |
+            _Nobody is asked to act on this by hand: it is not one of the things that need the owner personally (money, a credential, a Walmart decision)._
+
+            The `${{ github.event.workflow_run.name }}` run ${{ github.event.workflow_run.html_url }} failed, and the automatic
+            second attempt could not be started. The published price list and the live app are as they were.

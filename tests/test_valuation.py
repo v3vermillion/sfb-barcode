@@ -218,6 +218,203 @@ class Apply(unittest.TestCase):
         V.apply(rows, CFG)
         self.assertGreater(rows[2100]["equiv"]["price"], 90, "never valued like a bottle of pain reliever")
 
+    # ---- 2026-12-22: far above the other listings of the same product
+    WHY = "far above the other listings of the same product"
+
+    @staticmethod
+    def can(i, name, price, size=30.0, stock="Not available", **kw):
+        return dict(row(i, name, price, qty=size, unit="oz"), _kind="fruit cocktail", stock=stock, variants=[], **kw)
+
+    def cans(self):
+        # the owner's line as the list stands on 2026-12-22: every Great Value fruit cocktail out of stock online
+        return [self.can(10315436, "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", 2.78), self.can(10315492, "Great Value Fruit Cocktail in Heavy Syrup, 15.25 oz", 1.08, 15.25),
+                self.can(10451003, "Great Value Fruit Cocktail in Juice, 15 oz", 1.78, 15.0)]
+
+    def test_a_case_price_under_one_can_s_name_is_withheld(self):
+        # owner's case: "Great Value Fruit Cocktail, 30 oz" at $21.55, no longer sold, beside the same can at $2.78
+        cans = self.cans()
+        odd = self.can(663086260, "Great Value Fruit Cocktail, 30 oz", 21.55)
+        stale = self.can(10, "Great Value Fruit Cocktail in Juice, 30 oz", 5.98)          # 2x the line: not this rule's
+        res = V.apply_line_outliers(cans + [odd, stale], {"Food"})
+        self.assertTrue(odd.get("price_withheld")); self.assertIn("price_withheld", odd["flags"]); self.assertEqual(odd["_why"], self.WHY)
+        self.assertEqual(odd["price"], 21.55, "Walmart's price stays on the row"); self.assertIsNone(odd["unit_price"])
+        self.assertFalse(stale.get("price_withheld")); self.assertEqual(stale["flags"], [])
+        self.assertEqual((res["rows"], res["withheld"], res["left"]), (1, 1, {"current": 0, "several_units": 0, "unconfirmed": 0}))
+        self.assertEqual(res["judged"], 5, "the rows that had three references"); self.assertEqual(res["examples"][0]["action"], "withheld")
+        for r in cans:
+            self.assertFalse(r.get("price_withheld")); self.assertEqual(r["flags"], [])
+
+    def test_one_threshold_six_times_the_median_and_three_times_the_dearest(self):
+        def found(rows, i):
+            return [r["id"] for r, _, _ in V.line_outliers(rows, {"Food"})[1]] == [i]
+        self.assertTrue(found(self.cans() + [self.can(1, "Great Value Fruit Cocktail, 30 oz", 21.55)], 1))
+        for price, why in ((16.50, "5.9x the median"), (9.99, "under both")):
+            self.assertEqual(V.line_outliers(self.cans() + [self.can(1, "Great Value Fruit Cocktail, 30 oz", price)], {"Food"})[1], [], why)
+        wide = self.cans() + [self.can(2, "Great Value Fruit Cocktail Gift Tin, 30 oz", 9.60)]             # the line's dearest: $0.32/oz
+        self.assertEqual(V.line_outliers(wide + [self.can(3, "Great Value Fruit Cocktail, 30 oz", 21.55)], {"Food"})[1], [],
+                         "2.2x the line's dearest listing: a line holds real differences")
+        # the same threshold whether Walmart sells the references today or not (the old rule asked less of current ones)
+        fresh = [dict(c, stock="Available") for c in self.cans()]
+        self.assertEqual(V.line_outliers(fresh + [self.can(4, "Great Value Fruit Cocktail, 30 oz", 16.50)], {"Food"})[1], [])
+        # two other listings are no line
+        self.assertEqual(V.line_outliers(self.cans()[:2] + [self.can(5, "Great Value Fruit Cocktail, 30 oz", 21.55)], {"Food"}), (0, []))
+
+    def test_the_same_size_decides_when_it_has_three_references(self):
+        # three 30 oz cans at $2.78-$3.10 and three small ones that are cheap per ounce: against the 30 oz cans alone a
+        # $17 can is 5.8x their median, so it is not found; the nearby sizes are asked only when the same size has fewer
+        same = [self.can(i, f"Great Value Fruit Cocktail in Heavy Syrup {i}, 30 oz", p) for i, p in ((1, 2.78), (2, 2.94), (3, 3.10))]
+        small = [self.can(10 + i, f"Great Value Fruit Cocktail in Heavy Syrup {i}, 16 oz", 0.60, 16.0) for i in range(3)]
+        odd = self.can(9, "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", 17.00)
+        self.assertEqual(V.line_outliers(same + small + [odd], {"Food"})[1], [])
+        self.assertEqual([r["id"] for r, _, _ in V.line_outliers(same[:2] + small + [self.can(9, "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", 17.00)], {"Food"})[1]], [9],
+                         "two 30 oz references: the five within twice the size decide")
+
+    def test_only_references_that_are_the_same_product_may_withhold(self):
+        def shampoo(i, name, price, size=8.5):
+            return dict(row(i, name, price, cat="30", dept="Beauty", qty=size, unit="fl oz", brand="Paul Mitchell"), _kind="shampoo", stock="Not available", variants=[])
+        others = [shampoo(1, "Paul Mitchell Tea Tree Special Shampoo, 8.5 Fl Oz", 5.10), shampoo(2, "Paul Mitchell Shampoo Two, Clarifying, 8.5 fl. oz.", 4.80),
+                  shampoo(3, "Paul Mitchell Extra Body Daily Shampoo, 8.5 fl oz", 5.40), shampoo(4, "Paul Mitchell Forever Blonde Shampoo, 8.5 Fl Oz", 5.90)]
+        marula = shampoo(9, "Paul Mitchell Marula Oil Rare Oil Replenishing Shampoo, 8.5 Fl Oz", 42.82)
+        res = V.apply_line_outliers(others + [marula], {"Beauty"})
+        self.assertFalse(marula.get("price_withheld"), "far above the brand's other shampoos, which are other products")
+        self.assertEqual((res["rows"], res["withheld"], res["left"]["unconfirmed"]), (1, 0, 1)); self.assertEqual(res["examples"][0]["action"], "left: unconfirmed")
+        # the same product at a seventh of the price, three times: half the product words of each pair are shared
+        twins = [shampoo(20 + i, f"Paul Mitchell Marula Oil Rare Oil Replenishing Shampoo {n}, 8.5 Fl Oz", 6.10) for i, n in enumerate(("Travel", "Mini", "Duo"))]
+        marula = shampoo(10, "Paul Mitchell Marula Oil Rare Oil Replenishing Shampoo, 8.5 Fl Oz", 42.82)
+        res = V.apply_line_outliers(others + twins + [marula], {"Beauty"})
+        self.assertTrue(marula.get("price_withheld")); self.assertEqual(res["withheld"], 1)
+
+    def test_same_product_is_a_majority_of_shared_words_or_one_name_inside_the_other(self):
+        def same(a, b, brand):
+            return V._same_product(V.name_tokens(a, brand), V.name_tokens(b, brand))
+        self.assertTrue(same("Great Value Fruit Cocktail, 30 oz", "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", "Great Value"), "one name only says more")
+        self.assertTrue(same("Mahatma Ready-to-Heat White Jasmine Rice, 8.8 oz Bag", "Mahatma Ready-to-Heat Chipotle Jasmine Rice, 8.8 oz Bag", "Mahatma"))
+        # half the words shared and each name with a word of its own: the word that differs is the product
+        self.assertFalse(same("Source Vital Frankincense Essential Oil, 0.23 Fl Oz", "Source Vital Lavender Essential Oil, 0.4 Fl Oz", "Source Vital"))
+        self.assertFalse(same("Paul Mitchell Marula Oil Rare Oil Replenishing Shampoo, 7.5 Fl Oz", "Paul Mitchell Tea Tree Special Shampoo, 8.5 Fl Oz", "Paul Mitchell"))
+        self.assertFalse(V._same_product(set(), {"soup"})); self.assertFalse(V._same_product(set(), set()))
+
+    def test_one_unit_is_judged_against_single_units_only(self):
+        # a pack read from a name can be wrong, and a single costs more per ounce than its multipack: real rows of the
+        # 2026-10-21 list, three listings named "12 Pack" at $1.22 (one pouch's price) beside the real 12-pack at $16.85
+        def pouch(i, price, pack, name="Wellness CORE Tiny Tasters Pate Adult Wet Cat Food, Natural, Protein-Rich, Grain Free, 1.75 Ounce Pouch, 12 Pack, Chicken"):
+            return dict(row(i, name, price, cat="19", dept="Pets", qty=1.75, unit="oz", pack=pack, brand="Wellness"), _kind="wet cat food", stock="Not available", variants=[])
+        def refs():
+            return [pouch(i, 1.22, 12) for i in (221381188, 258680202, 611026695)]
+        real = pouch(528392072, 16.85, 12)
+        single = pouch(1, 1.40, 1, name="Wellness CORE Tiny Tasters Pate Adult Wet Cat Food, Natural, Protein-Rich, Grain Free, 1.75 Ounce Pouch, Chicken")
+        for odd, reason in ((real, "several_units"), (single, "unconfirmed")):
+            before = dict(odd, flags=list(odd["flags"]))
+            res = V.apply_line_outliers(refs() + [odd], {"Pets"})
+            self.assertEqual(odd, before); self.assertEqual((res["rows"], res["withheld"], res["left"][reason]), (1, 0, 1), reason)
+        # the same single beside three single units at a sixth of its price is what the rule is for
+        singles = [pouch(10 + i, 0.20, 1, name=single["name"]) for i in range(3)]
+        dear = pouch(2, 1.40, 1, name=single["name"])
+        self.assertEqual(V.apply_line_outliers(singles + [dear], {"Pets"})["withheld"], 1); self.assertTrue(dear["price_withheld"])
+
+    def test_a_row_is_judged_only_with_a_real_brand_and_a_size_the_build_trusts(self):
+        refs = self.cans()
+        for change, why in (({"flags": ["size_conflict"]}, "Walmart's size field contradicts the name"), ({"flags": ["unit_price_suspect"], "unit_price": None}, "per-unit price dropped"),
+                            ({"unit_price": None}, "no per-unit price: the build did not trust the size"), ({"flags": ["placeholder"]}, "placeholder"),
+                            ({"_durable": True}, "a durable good"), ({"base_unit": "ct"}, "a count"), ({"dept": "Home"}, "not a consumable department")):
+            odd = dict(self.can(9, "Great Value Fruit Cocktail, 30 oz", 21.55), **change)
+            res = V.apply_line_outliers([dict(r, flags=[]) for r in refs] + [odd], {"Food"})
+            self.assertFalse(odd.get("price_withheld"), why); self.assertEqual((res["rows"], res["withheld"]), (0, 0), why)
+        for brand in ("ONLINE", "Unbranded", "Generic", " unbranded "):
+            rows = [dict(r, brand=brand, flags=[]) for r in refs + [self.can(9, "Great Value Fruit Cocktail, 30 oz", 21.55)]]
+            self.assertEqual(V.apply_line_outliers(rows, {"Food"})["judged"], 0, f"'{brand}' is no brand: its rows are no line")
+        # and a reference whose size is not trusted is no reference: two are left, too few to judge
+        rows = [dict(refs[0], flags=["size_conflict"])] + refs[1:] + [self.can(9, "Great Value Fruit Cocktail, 30 oz", 21.55)]
+        self.assertEqual(V.line_outliers(rows, {"Food"}), (0, []))
+
+    def test_a_listing_sold_today_or_named_as_several_units_is_counted_and_left(self):
+        today = self.can(9, "Great Value Fruit Cocktail, 30 oz", 21.25, stock="Available")
+        shelf = self.can(10, "Great Value Fruit Cocktail, 30 oz", 21.25, flags=["store_price"])
+        case = self.can(11, "Great Value Fruit Cocktail, 30 oz, Case of 6", 21.55)                 # a count the build did not read
+        bundle = self.can(12, "Great Value Fruit Cocktail Variety Bundle, 30 oz", 21.55)
+        pack = dict(self.can(13, "Great Value Fruit Cocktail, 30 oz, 6 Pack", 21.55, pack=6), unit_price=round(21.55 / 180, 4))
+        pack["price"] = 150.0                      # a multipack far above its line: the build's own pack reading is not this rule's to judge
+        cut = self.can(14, "Great Value Fruit Cocktail, 30 oz, (p", 21.55)                        # the name ends where its count began
+        comma = self.can(15, "Great Value Fruit Cocktail, 30 Oz, ", 21.55)
+        for odd, reason in ((today, "current"), (shelf, "current"), (case, "several_units"), (bundle, "several_units"), (pack, "several_units"),
+                            (cut, "several_units"), (comma, "several_units")):
+            before = dict(odd, flags=list(odd["flags"]))
+            res = V.apply_line_outliers(self.cans() + [odd], {"Food"})
+            self.assertEqual(odd, before, "counted, never changed")
+            self.assertEqual((res["rows"], res["withheld"], res["left"][reason]), (1, 0, 1), reason)
+        # the rule never reads a pack count: the case keeps pack 1 and is not flagged (normalize and resolve_packs read packs)
+        self.assertEqual((case["pack"], case["flags"]), (1, []))
+
+    def test_the_next_build_gives_the_same_answer(self):
+        def snap(rows):
+            return [dict(r, flags=list(r["flags"])) for r in rows]
+        # a $60 can and an $18 can on the owner's line: the first is far above everything, the second is not 3x the first
+        rows = self.cans() + [self.can(9, "Great Value Fruit Cocktail, 30 oz", 60.00), self.can(13, "Great Value Fruit Cocktail in Juice, 30 oz", 18.00)]
+        first = V.apply_line_outliers(rows, {"Food"})
+        self.assertEqual((first["rows"], first["withheld"]), (1, 1)); self.assertTrue(rows[3]["price_withheld"]); self.assertFalse(rows[4].get("price_withheld"))
+        after = snap(rows)
+        second = V.apply_line_outliers(rows, {"Food"})
+        self.assertEqual(rows, after, "running the rule on its own output changes nothing")
+        self.assertEqual((second["rows"], second["withheld"]), (0, 0))
+        self.assertEqual(second["judged"], first["judged"] - 1, "the row withheld before is a reference at its own price, not judged again")
+        # were a withheld row dropped from the references, the $18 can would be found on the next build: against the
+        # three cheap cans alone it is 6.5x their median and 5x the dearest
+        self.assertEqual([r["id"] for r, _, _ in V.line_outliers([r for r in rows if r["id"] != 9], {"Food"})[1]], [13])
+        # and a row left alone is found again, and left again, on every build
+        rows = self.cans() + [self.can(11, "Great Value Fruit Cocktail, 30 oz", 21.25, stock="Available")]
+        before = snap(rows)
+        for _ in range(2):
+            res = V.apply_line_outliers(rows, {"Food"})
+            self.assertEqual((res["rows"], res["withheld"], res["left"]["current"]), (1, 0, 1)); self.assertEqual(rows, before)
+
+    def test_the_rows_of_the_review_with_their_real_references(self):
+        # tests/fixtures/line-rows.json: twelve rows of the 2026-12-22 review, each with every listing of its line within
+        # twice its size, as the unchanged code's candidate had them (real names, prices, packs, flags and stock)
+        import json, pathlib
+        lines = json.loads((pathlib.Path(__file__).parent / "fixtures" / "line-rows.json").read_text())
+        real = {22790216: ("Sprite Lemon-Lime Caffeine Free Soda Pop Glass Bottle, 355 mL", 2.57), 47520206: ("Paul Mitchell Marula Oil Rare Oil Replenishing Shampoo, 7.5 Fl Oz", 42.82),
+                792551120: ("Fruitables Whole Jerky Roasted Chicken Breast Dog Treats, 12oz Dry Jerky Treats", 28.60),
+                17235747: ("Resolve Easy Clean Pro Carpet Cleaner Gadget + Foam Spray Refill, 22oz", 26.26), 38435972: ("M&M's Storybook & Puzzles Milk Chocolate Candy, 4 Oz.", 10.51),
+                46480207: ("Pure Balance Grain Free Salmon Freeze Dried Cat Treats, 0.7 Oz", 5.23), 132833916: ("Meow Mix Brushing Bites Cat Dental Treats Made with Real Tuna - 2.25-Ounce", 2.80),
+                491589683: ("Great Value Collagen Drink Mix, Strawberry Lemonade, 2.2 oz", 5.28), 13281917: ("Six Star Pro 100% Whey Protein Plus, 32g Ultra-Pure Whey Protein Powder, Vanilla, 2lbs", 17.96),
+                47236010: ("Quaker Instant Oatmeal Express Cup, Apples & Cinnamon, 1.51 Oz", 1.24),
+                # found by reading every withheld row of the first rebuild: a real 12-pack beside three "12 Pack" listings
+                # at one pouch's price; an oil that costs more than the brand's other oils; two cases whose names are cut
+                528392072: ("Wellness CORE Tiny Tasters Pate Adult Wet Cat Food, Natural, Protein-Rich, Grain Free, 1.75 Ounce Pouch, 12 Pack (Chicken & Turkey)", 16.85),
+                904837157: ("Source Vital Frankincense Essential Oil, 0.23 Fl Oz", 42.94),
+                19475534: ("Goya Small Red Beans, 15.5 Oz (pack Of 2", 30.88), 37181955: ("Generic Hapi Snacks Hot Wasabi Peas, 4.23 Oz, (p", 26.40),
+                # open, not a result to keep: the owner's single can at $3.82 is likely a stale price, but its line's
+                # 12 fl oz listings reach $0.21 a fluid ounce (the Coca-Cola Coffee four-packs), so $0.32 is 1.5x the
+                # dearest, not 3x; the rule does not find it and it is left alone, not guessed at (DECISIONS 2026-12-22)
+                10535208: ("Coca-Cola Soda Pop Can, 12 fl oz", 3.82)}
+        for i, (name, price) in real.items():
+            rows = lines[str(i)]
+            r = next(x for x in rows if x["id"] == i)
+            self.assertEqual((r["name"], r["price"], r["stock"]), (name, price, "Not available"))
+            before = [dict(x, flags=list(x["flags"])) for x in rows]
+            res = V.apply_line_outliers(rows, {r["dept"]})
+            self.assertFalse(r.get("price_withheld"), name); self.assertEqual(res["withheld"], 0, f"nor any other row within reach of {name}")
+            self.assertEqual(rows, before, "no price withheld, no pack re-read, no flag added")
+        # the owner's row is still withheld, beside the same can at $2.78
+        rows = lines["663086260"]
+        res = V.apply_line_outliers(rows, {"Food"})
+        by = {x["id"]: x for x in rows}
+        self.assertEqual((by[663086260]["name"], by[663086260]["price"], by[10315436]["price"]), ("Great Value Fruit Cocktail, 30 oz", 21.55, 2.78))
+        self.assertTrue(by[663086260].get("price_withheld")); self.assertEqual(by[663086260]["_why"], self.WHY)
+        self.assertEqual(res["withheld"], 1); self.assertFalse(by[10315436].get("price_withheld"))
+
+    def test_other_variants_kinds_and_sizes_are_other_lines(self):
+        def soup(i, price, **kw):
+            return {**row(i, f"Campbell's Tomato Soup {i}, 10.75 oz", price, qty=10.75, unit="oz", brand="Campbell's"),
+                    "_kind": "soup", "stock": "Not available", "variants": [], **kw}
+        refs = [soup(i, 1.26) for i in range(1, 5)]
+        others = [soup(20, 25.00, variants=["low sodium"]), soup(21, 25.00, _kind="chili"), soup(26, 7.40)]     # 5.9x: under LINE_FACTOR
+        self.assertEqual(V.line_outliers(refs + others, {"Food", "Pets"})[1], [])
+        self.assertEqual([r["id"] for r, _, _ in V.line_outliers(refs + others + [soup(27, 25.00)], {"Food"})[1]], [27])
+        # a 5 oz tin is no reference for a 10.75 oz can: more than LINE_SIZE_BAND apart
+        tins = [dict(soup(30 + i, 1.0), base_qty=5.0, unit_price=0.2) for i in range(4)]
+        self.assertEqual(V.line_outliers(tins + [soup(40, 9.0)], {"Food"}), (4, []), "the tins judge each other; the can is outside their 2x size band")
+
     def test_plausible_prices_are_untouched(self):
         rows = snapshot([])
         before = {i: dict(r) for i, r in rows.items()}
