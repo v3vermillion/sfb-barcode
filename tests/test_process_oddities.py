@@ -169,6 +169,15 @@ class AisleUnits(Base):
         before = [dict(r) for r in (named, sauce, metric, home)]
         self.assertEqual(self.process.relabel_aisle_units(rows, {"Food"})["rows"], 0)
         self.assertEqual([named, sauce, metric, home], before)
+        # liquids the review found relabelled as weights (2026-12-22): each stays in fluid ounces
+        liquids = [self.field(20 + i, name, size=size) for i, (name, size) in enumerate((
+            ("HIGH BREW COLD-BREW COFFEE, MEXICAN VANILLA, 4 EACH", 8.0), ("Dr. Woods Baby Mild Castile Soap with Fair Trade Shea Butter-Unscented", 32.0),
+            ("Out! Litter Box Cleaner", 32.0), ("SmartMouth Clinical DDS Oral Rinse and Premium Toothpaste", 16.0), ("Memmi Noodle Soup Base", 20.0),
+            ("Mio Green Thunder (Pack of 6)", 1.62), ("nutpods Non Dairy Coffee Creamer", 25.4), ("Sour Skittles Drink 6pk", 14.0)))]
+        solids = [self.field(40 + i, name) for i, name in enumerate(("Great Value Lemonade Drink Mix", "Dial Gold Bar Soap", "Folgers Classic Roast Ground Coffee"))]
+        res = self.process.relabel_aisle_units(self.aisle() + liquids + solids, {"Food"})
+        self.assertEqual([r["unit"] for r in liquids], ["fl oz"] * len(liquids)); self.assertEqual([r["flags"] for r in liquids], [[]] * len(liquids))
+        self.assertEqual([r["unit"] for r in solids], ["oz"] * 3, "a drink mix, a bar of soap and ground coffee are weights"); self.assertEqual(res["rows"], 3)
         # an aisle where more than 5% of the names state a volume does not say "weight" (soup, sauces, canned milk)
         beans = self.field(5, "Libby's Whole Green Beans")
         self.assertEqual(self.process.relabel_aisle_units(self.aisle(60, volume=6) + [beans], {"Food"})["rows"], 0)

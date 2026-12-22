@@ -320,7 +320,13 @@ AISLE_VOLUME_MAX = 0.05    # ... by weight, when no more than this share of them
 # crusts, lemon juice among Indian foods); "Drink Mix" and "Tea Bags" are powders and leaves
 LIQUID_RX = re.compile(r"\b(?:fl|fluid|liquid|juices?|shampoos?|conditioners?|lotions?|body\s+wash|dressings?|vinaigrettes?|"
                        r"vinegars?|syrups?|sauces?|salsas?|marinades?|broths?|sprays?|mists?|serums?|waters?|sodas?|"
-                       r"cold\s+brew|(?:energy|sports)\s+drinks?)\b", re.I)
+                       r"cold[\s-]*brew(?:ed)?|drinks?(?!\s+mix)|shakes?|creamers?|concentrates?|soup\s+base|enhancers?|mio|"
+                       r"mouthwash|rinses?|cleaners?|(?:vegetable|cooking|essential|lip)\s+oils?|polish|drops)\b", re.I)
+SOAP_RX, BAR_RX = re.compile(r"\bsoaps?\b", re.I), re.compile(r"\bbars?\b", re.I)      # a soap that is not a bar is a liquid
+
+
+def _liquid(name):
+    return bool(LIQUID_RX.search(name) or (SOAP_RX.search(name) and not BAR_RX.search(name)))
 
 
 def _aisle_levels(r):
@@ -330,13 +336,13 @@ def _aisle_levels(r):
 
 def relabel_aisle_units(rows, consumable_depts=None):
     """Walmart's size field labels weight goods in fluid ounces ("Libby's Whole Green Beans" with size "14.5 fl oz",
-    Pop-Tarts at "28.2 fl oz", oatmeal, crackers): 934 rows in aisles sold by weight on the 2026-10-21 list, 770 of them Food. A size
+    Pop-Tarts at "28.2 fl oz", oatmeal, crackers): about 900 rows in aisles sold by weight on the 2026-10-21 list, most of them Food. A size
     in fl oz that came from the size field, never from the name, on a row whose aisle sells by weight is that many
     ounces: the aisle is the most specific Walmart path level with at least AISLE_MIN rows sized by their NAME in oz or
     fl oz, and it sells by weight when at most AISLE_VOLUME_MAX of those state a volume. The number stays (a can
     labelled 14.5 is 14.5 oz net weight), the unit becomes oz, the row is flagged `unit_by_aisle`. A name that says
-    "fl oz" is never changed, nor a name that calls the item a liquid (LIQUID_RX), nor millilitres, litres or gallons:
-    nobody writes those for a weight. Rows of `consumable_depts` only (elsewhere no per-unit price depends on it).
+    "fl oz" is never changed, nor a name that calls the item a liquid (_liquid: juice, sauce, a cold brew, a cleaner, a
+    rinse, a soap that is no bar), nor millilitres, litres or gallons: nobody writes those for a weight. Rows of `consumable_depts` only (elsewhere no per-unit price depends on it).
     Returns {"rows" (relabelled now), "flagged" (rows carrying the flag, carried-over ones included), "size_field_rows",
     "examples"}."""
     rows = [r for r in rows if consumable_depts is None or r.get("dept") in consumable_depts]
@@ -350,7 +356,7 @@ def relabel_aisle_units(rows, consumable_depts=None):
     for r in rows:
         from_field += r.get("size_src") == "size_field" and r.get("size") is not None
         flagged += "unit_by_aisle" in (r.get("flags") or ())               # relabelled by an earlier build, carried over
-        if r.get("unit") != "fl oz" or r.get("size_src") != "size_field" or LIQUID_RX.search(r.get("name") or ""):
+        if r.get("unit") != "fl oz" or r.get("size_src") != "size_field" or _liquid(r.get("name") or ""):
             continue
         for lvl in _aisle_levels(r):
             n, vol = named.get((r.get("dept"), lvl), (0, 0))
