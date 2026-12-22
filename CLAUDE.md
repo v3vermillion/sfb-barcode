@@ -17,7 +17,7 @@ Nothing waits for a human. `.github/workflows/pipeline.yml` is scheduled every 3
 a cheap peek reads `state/run.json`, the published manifest, `sizing.json`, `audit/latest.json` and the candidate `gates.json`
 through the GitHub API and stops when nothing is due. Otherwise `crawler/ci.py` picks ONE Walmart job per run, in priority order:
 sizing pass (once per 30 days) > crawl resume > build + gates + publish > weekly live audit > identify refresh >
-Strongsville store prices (tiers in data/store.json: consumable departments on 28/56-day cycles; only Walmart's own in-stock offer counts). Every department is re-crawled 30 days after its last crawl (`refresh.fixed_days` in data/schedule.json, docs/DECISIONS.md 2026-10-19; the measured per-department planner of crawler/cadence.py is bypassed while it is set). Cadence lives in
+Strongsville store prices (tiers in data/store.json: consumable departments on 28/56-day cycles; only Walmart's own in-stock offer counts) > the daily lookup of barcodes the app found nowhere (`lookup` in data/schedule.json; it also takes the turn of a job that waits for Walmart's call limit; docs/DECISIONS.md 2026-12-22). Every department is re-crawled 30 days after its last crawl (`refresh.fixed_days` in data/schedule.json, docs/DECISIONS.md 2026-10-19; the measured per-department planner of crawler/cadence.py is bypassed while it is set). Cadence lives in
 `data/schedule.json` (also `volunteer_hours`: the pipeline's pace while volunteers may be using the live check; not applied yet, docs/DECISIONS.md 2026-10-21); gate thresholds in `data/gates.json`; the sample review (up to 600 rows in batches of 300, drawn from the rows the last reviewed snapshot did not have, judged on evidence: docs/DECISIONS.md 2026-10-13 and 2026-10-14) uses the `ANTHROPIC_API_KEY` secret.
 A snapshot publishes only when every gate passes; otherwise it holds and an issue is opened. A hold stops nothing else (docs/DECISIONS.md 2026-12-22): other departments, the audit and store prices go on, the held run's departments are left alone for `hold_recrawl_days` (7) and then crawled afresh when due; a hold only some departments cause sets those aside (`manifest.held`) and publishes the rest. An alert issue open for a week gets a weekly reminder comment mentioning the owner (crawler/alerts.py, `alerts` in data/schedule.json). A review that cannot run at all (key, credits, model) for `sample_review.unavailable_grace_days` (21) stops holding a candidate the deterministic gates pass; the issue stays open. Walmart's terms allow 5,000 calls a day: the pipeline counts every call in `state/calls.json` on the data-store branch and stops before 4,500 in any 24 hours (`walmart_calls` in data/schedule.json, crawler/quota.py, docs/DECISIONS.md 2026-12-22; raising it is the owner's decision), then goes on by itself when there is room. GitHub's cron is unreliable, so the pipeline Worker's cron watchdog dispatches `continue` whenever the pipeline sits idle 40 minutes (needs its `GH_DISPATCH_TOKEN` secret).
 
@@ -32,12 +32,12 @@ A snapshot publishes only when every gate passes; otherwise it holds and an issu
   never re-evaluates a candidate).
 - When Claude Code is asked to look: read the open alert issues and `data-store:build/candidate/report.md`, diagnose, propose fixes
   (never edit published data by hand; change rules, rebuild, re-check). Manual plans still work from the Actions tab:
-  continue | full | core | approve | identify | audit | size | status | rollback (rollback_to: previous or a kept
+  continue | full | core | approve | identify | audit | size | status | store | lookup | rollback (rollback_to: previous or a kept
   `snapshot-*` release; the newest three publishes are kept as GitHub Releases). The anthropic-key-check workflow
   tests the ANTHROPIC_API_KEY secret (HTTP status and pass/fail only).
 
 ## Commands (also runnable locally with WM_CONSUMER_ID / WM_PRIVATE_KEY set and SFB_STORE pointing at a data-store checkout)
-- `python -m crawler.ci --plan continue|core|full|approve|identify|audit|size|status|peek|finish|rollback|store`
+- `python -m crawler.ci --plan continue|core|full|approve|identify|audit|size|status|peek|finish|rollback|store|lookup`
 - `python -m unittest discover tests` (`tests/fixtures/run-live.json` is the live crawl state the pipeline must resume from; `python tests/later_clock.py 400` runs the same suite with the clock moved ahead, so no test depends on today's date)
 - `cd app && node --test tests/*.test.mjs`
 
@@ -46,7 +46,7 @@ A snapshot publishes only when every gate passes; otherwise it holds and an issu
   qa.py (gates/publish), releases.py (kept snapshots, rollback), classify.py (store categories, exclusions, placeholders),
   valuation.py (price sanity, equivalent values), audit.py (weekly live audit), history.py (price history), review.py (sample review),
   sizing.py (department sizes), throttle.py (429 analysis, pace cap), identify.py (non-Walmart barcodes → equivalents; USDA FoodData Central Branded Foods for the chains in data/brands.json, Open Facts for the rest),
-  storeprice.py (Strongsville store prices: refresh, apply, probe), alerts.py (weekly reminders on open alert issues), quota.py (Walmart's daily call limit: ledger and stop), cadence.py (per-department refresh intervals from measured drift), ci.py (orchestrator + decide())
+  storeprice.py (Strongsville store prices: refresh, apply, probe), alerts.py (weekly reminders on open alert issues), quota.py (Walmart's daily call limit: ledger and stop), lookup.py (the daily lookup of barcodes the app found nowhere: price list, Walmart by barcode, USDA and Open Facts; verdicts on volunteers' matches; the public answer log the Worker reads), cadence.py (per-department refresh intervals from measured drift), ci.py (orchestrator + decide())
 - data/categories.json — scope (departments, consumable or not, `split` child nodes for Home and Home Improvement; edits apply to the crawl in progress), category ids and path hints; docs/CATEGORIES.md — how every item is labelled
 - data/sentinels.json — items that must always be found and priced; data/store.json — the store whose shelf prices are shown
 - data/brands.json — other chains' store brands and their barcode company prefixes (identify.py matches them to Walmart's own brands; the app ranks Walmart's own brand first for a typed one and names the store of a scanned one); data/categories.json `consumable_rules`/`durable_rules` `max_price` — the price ceilings ($150 / $100), nothing above them is in the list
@@ -54,6 +54,6 @@ A snapshot publishes only when every gate passes; otherwise it holds and an issu
 - data/gates.json — acceptance thresholds (null = measure only); data/schedule.json — cadence; data/review-criteria.md — sample review rules
 - .github/workflows/ — pipeline.yml (30-min continue, manual plans), deploy-app.yml, tests.yml, keepalive.yml,
   app-browsers.yml (manual: app perf + screenshots in Chromium and WebKit, comparison in the run summary); actions/alert (issue alerts)
-- pipeline/ — Cloudflare Worker (public /v1/price/<gtin> live check, token-gated test routes)
+- pipeline/ — Cloudflare Worker (public /v1/price/<gtin> live check, /v1/unknown and /v1/learned: barcodes found nowhere and confirmed matches, /v1/calls: its own Walmart calls, held to 500 in 24 hours; cron: schedule watchdog and the lookup's answers; token-gated test routes)
 - app/ — PWA (public/ shell + workers, tools/ fixture + pack builder + measure, tests/); deploy-app.yml deploys it
 - docs/ — PLAN, DECISIONS, SCHEMA, RUNBOOK, WORKFLOW, OTHER-FOOD-BANKS
