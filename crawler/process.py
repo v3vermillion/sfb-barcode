@@ -9,12 +9,12 @@
 - Picks one primary row per UPC for barcode lookups.
 Output: store/build/candidate/{items.jsonl.gz, stats.json}
 """
-import json, math, statistics, sys
+import hashlib, json, math, statistics, sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from . import classify, store, valuation
-from .normalize import normalize, pack_listing, parse_quantity, to_base
+from .normalize import junk_reason, normalize, pack_listing, parse_quantity, to_base
 
 BUILD = store.ROOT / "build"
 
@@ -66,6 +66,7 @@ def build():
 
     rows, rejected = {}, set()        # item ids kept (rows) or rejected: a second listing of either is a duplicate
     rejects = defaultdict(Counter)
+    rejudged = Counter()              # carried-over rows today's rules no longer keep, by reason
     raw_counts = Counter()
     for dept_id in crawled_depts:
         dept = depts.get(dept_id)
@@ -114,9 +115,23 @@ def build():
 
     del prev_rows
     carried = 0
+    dept_by_name = {d["name"]: d for d in cfg["departments"]}
+    # a row carried over is judged by today's listing rules like a row crawled today (2026-12-22): a rule adopted after
+    # its department's last crawl otherwise never reached it until the next one. Skipped while the rules are the ones
+    # the published snapshot was built under (its stats.json `rules_hash`): every row in it was judged by them already
+    rules = rules_hash()
+    rejudge = (store.read_json(BUILD / "published" / "stats.json") or {}).get("rules_hash") != rules
     for iid, r in carry.items():
         if iid not in rows:
-            r.setdefault("flags", []).append("carried_over")
+            was_placeholder = "placeholder" in (r.get("flags") or ())
+            why = rejudge_carried(r, dept_by_name.get(r.get("dept")), cfg) if rejudge else None
+            if why:
+                rejects[r.get("dept")][why] += 1
+                rejudged[why] += 1
+                continue
+            rejudged["placeholder"] += not was_placeholder and "placeholder" in (r.get("flags") or ())
+            if "carried_over" not in r.setdefault("flags", []):
+                r["flags"].append("carried_over")          # once, however many builds carry the row
             rows[iid] = r; carried += 1
     del carry
 
@@ -220,6 +235,9 @@ def build():
         "store_prices": {"rows": store_priced, "store": (storeprice.config() or {}).get("name")},
         "family_prices": {"rows": family_rows, "lines": family_lines,
                           "rule": "an out-of-stock variant takes the price at least 3 in-stock variants of its line agree on"},
+        "rules_hash": rules,
+        "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k != "placeholder"), "judged": rejudge,
+                             "changed": sum(rejudged.values()), "reasons": {k: v for k, v in sorted(rejudged.items()) if v}},
         "placeholders": {"count": sum(1 for r in rows.values() if "placeholder" in r["flags"]), "names_filled": names_filled,
                          "examples": [{"id": r["id"], "upc": r.get("upc"), "name": r["name"], "listed_name": r.get("listed_name"),
                                        "name_src": r.get("name_src"), "dept": r["dept"],
@@ -230,6 +248,55 @@ def build():
     store.write_json(store.ROOT / "state" / "run.json", state)
     print(f"candidate: {n} items, {len(by_upc)} UPCs, {carried} carried over")
     return stats
+
+
+REJUDGE_VERSION = 1        # raise when rejudge_carried itself changes what it decides
+
+
+def rules_hash():
+    """What a listing is judged by: the rule code (classify.py, normalize.py) and the scope file (data/categories.json:
+    exclusions, excluded paths, price ceilings). A snapshot records it in stats.json; while it is unchanged the rows
+    carried over from that snapshot need no second judgement (about ten minutes of a build over 2.2 million rows)."""
+    h = hashlib.sha256(str(REJUDGE_VERSION).encode())
+    for path in (classify.__file__, normalize.__code__.co_filename, store.CONFIG):
+        with open(path, "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()[:16]
+
+
+def rejudge_carried(r, dept, cfg):
+    """Judge a row carried over from the published snapshot by today's listing rules, as normalize() would judge the
+    listing it came from: the reason it is no longer carried (an exclusion, a price ceiling, a test listing or store
+    display, a placeholder without a usable barcode), else None. A name that today's rules read as identifying no
+    product ("RAGU'" by RAGÚ, carried since the first crawl as a product at $19.49 with no size) is flagged
+    `placeholder` in place, so fill_placeholder_names() names it and it leaves typed search. Until 2026-12-22 a rule
+    reached a department only at its next crawl, and a row Walmart no longer returned kept the old verdict for good.
+    Rows already flagged, and rows of a department no longer in data/categories.json, are left as they are."""
+    fl = r.get("flags") or []
+    if not dept or not isinstance(r.get("price"), (int, float)) or r["price"] <= 0:
+        return None
+    # the price normalize() judged: one unit at Walmart.com's price (the shelf price replaces it later, storeprice.apply)
+    unit = r["online_price"] if "store_price" in fl and isinstance(r.get("online_price"), (int, float)) and r["online_price"] > 0 else r["price"]
+    # the listing's size field is not carried, so "food_without_upc_or_size" is never re-judged ("size": True)
+    name = r.get("listed_name") or r.get("name")       # what Walmart called it, not the name a placeholder was given
+    item = {"name": name, "brandName": r.get("brand"), "categoryPath": r.get("path"), "upc": r.get("upc"),
+            "salePrice": unit, "size": True}
+    why = junk_reason(item, dept["name"], cfg, dept.get("consumable", True), price=unit)
+    if why:
+        return why
+    if "placeholder" in fl:
+        return None
+    kind = classify.placeholder_kind(name, r.get("brand"), unit)
+    if kind and r.get("upc") and r["upc"][1:3] == "04":
+        kind = "test"
+    if kind in classify.DROPPED_PLACEHOLDERS:
+        return classify.DROPPED_PLACEHOLDERS[kind]
+    if kind == "generic":
+        if not r.get("upc") or "upc_check_digit" in fl or "retired_upc" in fl:
+            return "placeholder_no_barcode"
+        r["flags"] = list(fl) + ["placeholder"]
+        r["unit_price"] = None                 # a placeholder has no per-unit price (normalize)
+    return None
 
 
 def derive_pack_listing(r):
