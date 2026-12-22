@@ -19,6 +19,11 @@ WATCHDOG_GAP_MIN = "40"
 # (Until 2026-10-20 this line sat under [triggers], where wrangler ignores it, so the live check answered with
 # Walmart.com's price and priceSource "online"; /health shows STORE_ID.)
 STORE_ID = "2266"
+# This Worker's share of Walmart's daily call limit (5,000 a day in the terms): the pipeline stops at 4,500 in any 24
+# hours and leaves 500 to the live check and the test routes (data/schedule.json walmart_calls.reserve; keep the two
+# equal). Every Walmart request here is counted per UTC hour in the Durable Object; at this many in the last 24 hours
+# the live check makes no new call (answers from its cache still go out) until calls age out. GET /v1/calls shows the count.
+WM_DAILY_RESERVE = "500"
 
 [triggers]
 crons = ["*/20 * * * *"]

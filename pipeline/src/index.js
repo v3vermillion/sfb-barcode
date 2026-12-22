@@ -54,6 +54,26 @@ export async function walmartGet(env, pathOrUrl) {
   return { status: res.status, body };
 }
 
+// Every Walmart request this Worker makes is counted first, and refused once its share of Walmart's daily limit is used.
+// Walmart's terms allow 5,000 calls a day on the key; the pipeline keeps to 4,500 in any 24 hours and leaves 500 to this
+// Worker (crawler/quota.py, data/schedule.json walmart_calls.reserve). WM_DAILY_RESERVE (wrangler.toml, default 500) is
+// that share: the calls of the current UTC hour and the 24 before it never pass it (the pipeline counts the same way).
+// One Durable Object request per Walmart call (class Learned, table `calls`: a count per UTC hour, kept 45 days); an
+// answer from the edge cache is not a call and is not counted. Without the binding, or when the count cannot be made,
+// no call is made (it fails closed). GET /v1/calls shows the counts.
+export const callReserve = (env) => { const v = String(env.WM_DAILY_RESERVE ?? ""); return /^\d{1,4}$/.test(v) && Number(v) <= 5000 ? Number(v) : 500; };
+export async function spendCall(env) {
+  if (!env.LEARNED) return { ok: false, reason: "not configured" };
+  try { return await (await learnedCall(env, "/spend", { method: "POST", body: JSON.stringify({ limit: callReserve(env) }) })).json(); }
+  catch (e) { return { ok: false, reason: "count unavailable" }; }
+}
+// The token-gated routes' Walmart call: counted like the live check's; at the limit they get a 429 of this Worker's own.
+async function walmartCounted(env, pathOrUrl) {
+  const spent = await spendCall(env);
+  if (!spent.ok) return { status: 429, body: JSON.stringify({ error: "this Worker's share of Walmart's daily call limit is used, or its count is unavailable; no call was made", ...spent }) };
+  return walmartGet(env, pathOrUrl);
+}
+
 // Compact view of one item: every field we might need for the schema, nothing else.
 function summarizeItem(it) {
   return {
@@ -158,6 +178,11 @@ async function livePrice(req, env, ctx, gtinRaw) {
     const store = /^\d{1,6}$/.test(String(env.STORE_ID || "")) ? String(env.STORE_ID) : null;
     const path = (upcA.length === 12 && (raw.length === 12 || raw.length === 13) ? `/items?upc=${upcA}` : `/items?gtin=${gtin}`)
       + (store ? `&storeId=${store}` : "");
+    // counted, and not made once this Worker's share of Walmart's daily limit is used: the app then shows its saved price
+    // ("Live price check unavailable"), exactly as for the per-minute limits; nothing is cached, so the check works
+    // again by itself as the day's calls age out
+    const spent = await spendCall(env);
+    if (!spent.ok) return spent.reason === "not configured" ? pub({ ok: false, reason: "not configured" }, 503, { "retry-after": "300" }) : pub({ ok: false, reason: "rate limited", daily: true }, 429, { "retry-after": "3600" });
     const r = await walmartGet(env, path);
     // Walmart says "no such barcode" as HTTP 400 with error 4023 "UPC not found" / 4037 "GTIN not found" (probed
     // 2026-10-23), not 404: a barcode it does not list (another chain's store brand) is a plain "not found", never an outage
@@ -229,6 +254,9 @@ const APPLY_PER_SYNC = 60;       // answers taken from the pipeline's log in one
 const PAGE_MAX = 500;            // the most records a page of the log may hold
 const GRACE_MS = 3 * 86400000;   // no answer from the pipeline for this long: two phones agreeing is enough
 const SYNC_FETCH_MS = 8000;
+const CALLS_KEEP_DAYS = 45;      // hours of Walmart call counts kept (one row an hour: 1,080 rows at most)
+const CALLS_WINDOW_HOURS = 24;   // "a day" for the call limit: the current UTC hour and the 24 before it
+const hourKey = (ms) => new Date(ms).toISOString().slice(0, 13);     // "2026-12-22T14"
 const ANSWER_KINDS = ["item", "equiv", "name", "none"];
 
 const clip = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -289,6 +317,7 @@ export class Learned {
     x("CREATE TABLE IF NOT EXISTS answers (gtin TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, gen INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID");
     x("CREATE TABLE IF NOT EXISTS spread (gtin TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID");
     x("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID");
+    x("CREATE TABLE IF NOT EXISTS calls (hour TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
     // The table of the first version (2026-10-20: one standing match per barcode, shared at once). Its rows become one
     // vote each from an unnamed phone, so none of them spreads before a source or a second phone confirms it.
     if (this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'learned'").toArray().length) {
@@ -349,6 +378,27 @@ export class Learned {
     else this.sql.exec("DELETE FROM spread WHERE gtin = ?", gtin);
     this.changed();
     return true;
+  }
+
+  // ---- the Worker's own Walmart calls (spendCall above)
+  callsUsed(now) { return this.rows("SELECT COALESCE(SUM(n), 0) AS n FROM calls WHERE hour >= ?", hourKey(now - CALLS_WINDOW_HOURS * 3600000))[0].n; }
+  // Count one call, unless the window already holds `limit`: {ok, used, limit}. Checked and counted in one step, so two
+  // requests at once cannot both take the last call.
+  spend({ limit, now = Date.now() }) {
+    const used = this.callsUsed(now);
+    if (!(used < limit)) return { ok: false, reason: "daily limit", used, limit };
+    this.sql.exec("INSERT INTO calls (hour, n) VALUES (?, 1) ON CONFLICT(hour) DO UPDATE SET n = n + 1", hourKey(now));
+    this.cache.calls = null;
+    return { ok: true, used: used + 1, limit };
+  }
+  // {ok, last24, days: {"YYYY-MM-DD": calls}, hours: {"YYYY-MM-DDTHH": calls}} for the kept days, as JSON text (kept a minute)
+  callsJson(now = Date.now()) {
+    if (!this.cache.calls || now - this.cache.calls.at > 60000) {
+      const hours = {}, days = {};
+      for (const r of this.rows("SELECT hour, n FROM calls WHERE hour >= ? ORDER BY hour", hourKey(now - CALLS_KEEP_DAYS * 86400000))) { hours[r.hour] = r.n; days[r.hour.slice(0, 10)] = (days[r.hour.slice(0, 10)] || 0) + r.n; }
+      this.cache.calls = { at: now, json: JSON.stringify({ ok: true, at: new Date(now).toISOString(), window_hours: CALLS_WINDOW_HOURS, last24: this.callsUsed(now), keep_days: CALLS_KEEP_DAYS, days, hours }) };
+    }
+    return this.cache.calls.json;
   }
 
   // ---- phones
@@ -480,7 +530,11 @@ export class Learned {
     }
     // once a day (UTC): every table back under its cap (unknown and votes are also held to theirs on every write)
     const day = new Date(now).toISOString().slice(0, 10);
-    if (this.meta("pruned", "") !== day) { this.counts = null; this.prune(true); this.setMeta("pruned", day); }
+    if (this.meta("pruned", "") !== day) {
+      this.counts = null; this.prune(true);
+      this.sql.exec("DELETE FROM calls WHERE hour < ?", hourKey(now - CALLS_KEEP_DAYS * 86400000));
+      this.setMeta("pruned", day);
+    }
     this.setMeta("synced", JSON.stringify({ at: new Date(now).toISOString(), ...out }));
     return out;
   }
@@ -488,7 +542,7 @@ export class Learned {
     const n = (t) => this.rows(`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
     let synced = null; try { synced = JSON.parse(this.meta("synced", "null")); } catch { /* never synced */ }
     return { unknown: n("unknown"), waiting: this.rows("SELECT COUNT(*) AS n FROM unknown WHERE state = 'waiting'")[0].n, votes: n("votes"), answers: n("answers"), spread: n("spread"),
-      version: this.version(), gen: Number(this.meta("gen", "0")), seq: Number(this.meta("seq", "0")), synced,
+      calls_24h: this.callsUsed(Date.now()), version: this.version(), gen: Number(this.meta("gen", "0")), seq: Number(this.meta("seq", "0")), synced,
       max: { unknown: UNKNOWN_MAX, votes: VOTES_MAX, answers: ANSWERS_MAX, spread: SPREAD_MAX } };
   }
 
@@ -499,10 +553,12 @@ export class Learned {
     const text = (s) => new Response(s, { headers: { "content-type": "application/json" } });
     if (req.method === "GET") {
       if (url.pathname === "/unknown") return text(this.unknownJson());
+      if (url.pathname === "/calls") return text(this.callsJson());
       if (url.pathname === "/stats") return Response.json(this.stats());
       return text(this.listJson(url.searchParams.get("v")));
     }
     const b = await req.json();
+    if (url.pathname === "/spend") return Response.json(this.spend(b));
     if (url.pathname === "/report") return Response.json(this.report(b));
     if (url.pathname === "/sync") return Response.json(await this.sync(b.base, b.now));
     return Response.json(this.vote(b));
@@ -561,6 +617,16 @@ async function unknownRoute(req, env) {
   }
   const r = await learnedCall(env, "/report", { method: "POST", body: JSON.stringify({ gtins, at: Date.now() }) });
   return pub({ ok: true, ...(await r.json()) });
+}
+
+// GET /v1/calls: the Walmart calls this Worker made, per UTC day and hour for the kept days, and in the last 24 hours,
+// with its limit. Numbers only, no credential: the weekly check adds them to the pipeline's own ledger.
+async function callsRoute(req, env) {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (req.method !== "GET") return pub({ ok: false, reason: "method" }, 405);
+  if (!env.LEARNED) return pub({ ok: false, reason: "not configured" }, 503, { "retry-after": "300" });
+  const d = await (await learnedCall(env, "/calls", { method: "GET" })).json();
+  return pub({ ...d, limit: callReserve(env) });
 }
 
 // Where the pipeline publishes its answers: the lookup folder of the public data-store branch (ANSWERS_URL replaces it).
@@ -647,6 +713,7 @@ export default {
     if (mp) return livePrice(req, env, ctx, mp[1]);
     if (url.pathname === "/v1/learned") return learnedRoute(req, env, url);
     if (url.pathname === "/v1/unknown") return unknownRoute(req, env);
+    if (url.pathname === "/v1/calls") return callsRoute(req, env);
 
     if (!env.ADMIN_TOKEN || url.searchParams.get("token") !== env.ADMIN_TOKEN) {
       return json({ error: "unauthorized" }, 401);
@@ -664,6 +731,7 @@ export default {
         GH_DISPATCH_TOKEN: Boolean(env.GH_DISPATCH_TOKEN),
         GH_REPO: env.GH_REPO || null,
         ANSWERS: answersBase(env),
+        WM_DAILY_RESERVE: callReserve(env),
       });
     }
 
@@ -682,7 +750,7 @@ export default {
 
     if (url.pathname === "/taxonomy") {
       try {
-        const { status, body } = await walmartGet(env, "/taxonomy");
+        const { status, body } = await walmartCounted(env, "/taxonomy");
         let parsed;
         try { parsed = JSON.parse(body); } catch { parsed = body.slice(0, 2000); }
         if (status !== 200) return json({ walmart_status: status, response: parsed }, 502);
@@ -697,7 +765,7 @@ export default {
     const m = url.pathname.match(/^\/taxonomy\/([\w-]+)$/);
     if (m) {
       try {
-        const { status, body } = await walmartGet(env, "/taxonomy");
+        const { status, body } = await walmartCounted(env, "/taxonomy");
         if (status !== 200) return json({ walmart_status: status, response: body.slice(0, 2000) }, 502);
         const find = (nodes) => {
           for (const n of nodes || []) {
@@ -732,7 +800,7 @@ export default {
       for (let i = 0; i < pages && next; i++) {
         if (i > 0 && delay) await new Promise(r => setTimeout(r, delay));
         const t0 = Date.now();
-        const { status, body } = await walmartGet(env, next);
+        const { status, body } = await walmartCounted(env, next);
         if (status !== 200) { pageLog.push({ page: i + 1, status, error: body.slice(0, 500) }); break; }
         const d = JSON.parse(body);
         if (!meta) meta = { totalPages: d.totalPages ?? null, category: d.category ?? null, keys: Object.keys(d) };
@@ -769,12 +837,12 @@ export default {
       if (!q) return json({ error: "missing q" }, 400);
       const cat = url.searchParams.get("category");
       const path = `/search?query=${encodeURIComponent(q)}&numItems=25` + (cat ? `&categoryId=${encodeURIComponent(cat)}` : "");
-      const { status, body } = await walmartGet(env, path);
+      const { status, body } = await walmartCounted(env, path);
       if (status !== 200) return json({ walmart_status: status, response: body.slice(0, 1000) }, 502);
       const d = JSON.parse(body);
       return json({ query: q, totalResults: d.totalResults ?? null, items: (d.items || []).map(summarizeItem) });
     }
 
-    return json({ error: "not found", routes: ["/health", "/watchdog?dry=1", "/lookup?sync=1", "/taxonomy", "/taxonomy/<id>", "/items/<id>?pages=N", "/search?q=", "public: /v1/price/<gtin>", "public: /v1/learned", "public: /v1/unknown"] }, 404);
+    return json({ error: "not found", routes: ["/health", "/watchdog?dry=1", "/lookup?sync=1", "/taxonomy", "/taxonomy/<id>", "/items/<id>?pages=N", "/search?q=", "public: /v1/price/<gtin>", "public: /v1/learned", "public: /v1/unknown", "public: /v1/calls"] }, 404);
   },
 };

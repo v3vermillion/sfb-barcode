@@ -5,13 +5,9 @@
 // stub that serves the log.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { sqlStorage } from "./_do.mjs";
 
 const mod = () => import("../../pipeline/src/index.js");
-function sqlStorage() {
-  const db = new DatabaseSync(":memory:");
-  return { db, sql: { exec(q, ...a) { const rows = db.prepare(q).all(...a); return { toArray: () => rows.map((r) => ({ ...r })) }; } } };
-}
 const BASE = "https://raw.example/o/r/data-store/lookup";
 async function harness({ binding = true, per = Infinity, all = Infinity, files = {}, storage = sqlStorage() } = {}) {
   const m = await mod();
