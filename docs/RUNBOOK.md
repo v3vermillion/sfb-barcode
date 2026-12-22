@@ -132,6 +132,12 @@ limit, edit `walmart_calls.per_day` or `reserve` (the owner's decision). The Wor
 no daily cap of its own; Cloudflare's dashboard (Workers, sfb-valuation, Metrics, Subrequests by hostname) shows its calls.
 
 
+Publishing what is finished first: while the published prices are older than `stale_days`, a crawl that is paused at the limit
+between two departments (no unfinished department has a page or a cursor) ends there. `state/run.json` then lists only the
+finished departments (`deferred` names the others, `plan_was` the plan it began as), the next run builds, checks and publishes
+them, and the deferred departments are crawled as the next refresh. A department is not begun on less than `min_run_calls`
+of the day's calls, so the pause usually falls between departments.
+
 ### Holds and retries
 A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/categories.json` changes (the candidate's
 `gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else

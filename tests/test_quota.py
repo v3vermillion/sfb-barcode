@@ -162,7 +162,9 @@ class CrawlStops(Base):
 
     def test_a_crawl_pauses_at_the_limit_with_its_pages_and_cursor_saved_and_goes_on_later(self):
         base = "/api-proxy/service/affil/product/v2/paginated/items"
-        meter = self.meter({"per_day": 4, "reserve": 1})                 # room for three calls
+        # room for three calls; min_run_calls 1: a department is begun on whatever room there is (the rule that it is
+        # not begun on the day's last crumbs has its own test below)
+        meter = self.meter({"per_day": 4, "reserve": 1, "min_run_calls": 1})
 
         class Paged:
             def __init__(self):
@@ -193,6 +195,35 @@ class CrawlStops(Base):
             self.assertEqual((st["departments"][0]["status"], st["departments"][0]["pages"]), ("done", 5))
             self.assertEqual(st["departments"][1]["pages"], 1)
             self.assertEqual(len(set(w.paths)), len(w.paths), "no page is fetched twice")
+
+    def test_a_department_is_not_begun_on_the_last_crumbs_of_the_days_calls(self):
+        # the pause then falls between departments, where the finished ones can be published first
+        meter = self.meter({"per_day": 12, "reserve": 2, "min_run_calls": 6})   # room for ten; Food takes five
+
+        class Paged:
+            def __init__(self):
+                self.calls = 0; self.throttle_waited = 0; self.meter = meter
+
+            def get(self, path):
+                self.meter.spend()
+                self.calls += 1
+                n = int(path.split("page=")[1]) if "page=" in path else 1
+                cat = path.split("category=")[1].split("&")[0]
+                return {"items": [{"itemId": int(cat) * 1000 + n, "name": f"Item {n}, 10 oz", "salePrice": 1.0}], "totalPages": 5,
+                        "nextPage": None if n >= 5 else f"/api-proxy/service/affil/product/v2/paginated/items?category={cat}&soldByWmt=true&page={n + 1}",
+                        "nextPageExist": n < 5}
+
+        with mock.patch.object(self.store, "config", lambda: self.CFG), mock.patch.object(self.crawl, "_tolerance", lambda: 0.3):
+            self.crawl.start("full")
+            w = Paged()
+            self.assertEqual(self.crawl.run(5, wm=w), "quota")
+            st = self.store.read_json(self.crawl.STATE)
+            self.assertEqual([(d["name"], d["status"], d["pages"]) for d in st["departments"]], [("Food", "done", 5), ("Toys", "pending", 0)])
+            self.assertEqual(self.crawl.can_close(st), ["Toys"])
+            self.assertEqual(self.crawl.close_done(), ["Toys"])
+            st = self.store.read_json(self.crawl.STATE)
+            self.assertEqual((st["status"], st["plan"], [d["name"] for d in st["departments"]], st["deferred"]), ("crawled", "refresh", ["Food"], ["Toys"]))
+            self.assertEqual(self.crawl.close_done(), [], "a finished run is left alone")
 
 
 if __name__ == "__main__":
