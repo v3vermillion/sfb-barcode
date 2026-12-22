@@ -964,6 +964,7 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
             summary(f"Crawl paused at Walmart's daily call limit ({c['limit']} calls in any {c['window_hours']} hours; "
                     f"{c['per_day']} a day allowed, {c['reserve']} kept for the app's live check). Every page fetched is saved; "
                     f"it goes on at about {when.strftime('%Y-%m-%d %H:%M') if when else '?'} UTC.")
+            _finished_first(inp, utcnow())
     store.checkpoint(f"{state.get('run_id')} {outcome}")
     return outcome
 
@@ -1495,7 +1496,12 @@ def _peek(inp, now):
     # makes it wait. Then old prices are being dealt with and nobody is told, up to twice the limit.
     under_way = first in FRESHENING and work == first
     if wait:
-        work = "none"
+        # one case needs the run although no call can be made: a paused crawl whose finished departments can be
+        # published first (the full run ends the crawl there; it makes no Walmart call)
+        if work == "crawl" and finished_first(inp["state"], inp["manifest"], inp["cfg"], now):
+            print("work=crawl: the finished departments can be published first")
+        else:
+            work = "none"
     if work == "none" and left:
         # nothing else is due, but the crash of the run that was killed must be written down by a run (the peek writes
         # nothing): otherwise every peek would count it afresh, as of now, and the job would never be tried again
@@ -1561,6 +1567,28 @@ def _store(budget_min, wm=None):
     return res.get("status")
 
 
+def finished_first(state, manifest, cfg, now):
+    """Under Walmart's daily call limit a crawl of every department takes days. While the published prices are older
+    than `stale_days`, a crawl that is paused at the limit between two departments ends there, so what it has finished
+    is built, checked and published now and the rest is crawled as the next refresh. Returns the departments left for
+    later ([] = the run goes on as it is). Pure: crawl.can_close() decides whether anything would be lost."""
+    age = age_days(manifest.get("published"), now) if isinstance(manifest, dict) else None
+    if age is not None and age <= cfg.get("stale_days", 45):
+        return []
+    return crawl.can_close(state)
+
+
+def _finished_first(inp, now):
+    later = finished_first(_read_state(), inp.get("manifest"), inp["cfg"], now)
+    if not later or not crawl.close_done():
+        return []
+    summary(f"**Publishing what is finished first.** The published prices are older than {inp['cfg'].get('stale_days', 45):g} days and the "
+            "crawl is paused at Walmart's daily call limit between two departments, so this run ends with the departments "
+            "it has finished: they are built, checked and published next. Crawled after that, as the next refresh: "
+            + ", ".join(later) + ".")
+    return later
+
+
 def _continue(budget_min):
     inp = inputs()
     now = utcnow()
@@ -1585,6 +1613,8 @@ def _continue(budget_min):
         # the next peek can read it without a checkout
         _RUN["work"] = None
         summary(wait)
+        if work == "crawl":
+            _finished_first(inp, now)
         _meter().save()
         store.checkpoint("walmart call ledger")
         return work

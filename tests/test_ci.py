@@ -1675,6 +1675,47 @@ class CallLimit(PlanBase):
             o, _ = self.run_plan("--plan", "continue")
             self.assertEqual(ran, [1]); self.assertEqual(o["next"], "continue")
 
+    def paused(self, *depts):
+        return state("crawling", calls=4500, plan="full", departments=[
+            {"id": str(i), "name": n, "status": st, "pages": pg, "items": pg * 10, "next": nx, "parts": 0, "total_pages": None}
+            for i, (n, st, pg, nx) in enumerate(depts, 1)])
+
+    def test_stale_prices_and_a_crawl_paused_between_departments_the_finished_ones_are_published_first(self):
+        # 2026-12-22: prices 62 days old, seven departments crawled, eight not begun, and four more days of crawling
+        # under the limit before anything would have been published
+        self.write("build/published/manifest.json", manifest(days_ago=62))
+        self.write("state/run.json", self.paused(("Food", "done", 1593, None), ("Baby", "done", 899, None),
+                                                 ("Pets", "pending", 0, None), ("Toys", "pending", 0, None)))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "crawl", "the peek asks for the run although no call can be made")
+        ran = []
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: ran.append(1) or "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(ran, [], "no Walmart call is made")
+        st = json.loads((self.store.ROOT / "state/run.json").read_text())
+        self.assertEqual((st["status"], st["plan"], st["plan_was"]), ("crawled", "refresh", "full"))
+        self.assertEqual([d["name"] for d in st["departments"]], ["Food", "Baby"])
+        self.assertEqual(st["deferred"], ["Pets", "Toys"])
+        self.assertIn("Publishing what is finished first", (self.tmp / "summary.md").read_text())
+        o, text = self.run_plan("--plan", "peek")                       # next: the build, which waits for its own room
+        self.assertEqual(o["work"], "none"); self.assertIn("work=build waits", text)
+
+    def test_a_department_in_progress_or_fresh_prices_keep_the_crawl_whole(self):
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        for days, depts in ((62, (("Food", "done", 1593, None), ("Pets", "crawling", 40, "cursor"))),   # pages would be lost
+                            (62, (("Food", "pending", 0, None), ("Pets", "pending", 0, None))),          # nothing finished
+                            (20, (("Food", "done", 1593, None), ("Pets", "pending", 0, None)))):          # prices not stale
+            self.write("build/published/manifest.json", manifest(days_ago=days))
+            self.write("state/run.json", self.paused(*depts))
+            o, _ = self.run_plan("--plan", "peek")
+            self.assertEqual(o["work"], "none", (days, depts))
+            self.run_plan("--plan", "continue")
+            st = json.loads((self.store.ROOT / "state/run.json").read_text())
+            self.assertEqual((st["status"], len(st["departments"])), ("crawling", 2), (days, depts))
+
     def test_the_peek_stops_at_the_limit_without_a_checkout_and_says_when_there_is_room(self):
         self.write("state/run.json", state("crawling", calls=4500))
         self.write("sizing.json", sizing(1, depts=self.sized))
