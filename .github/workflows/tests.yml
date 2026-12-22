@@ -133,6 +133,12 @@ jobs:
       - name: Keyboard checks (WebKit)
         if: ${{ !cancelled() }}
         run: node tools/keyboard-check.mjs --browser webkit
+      - name: Unknown-barcode checks (the Worker is faked in the browser; nothing leaves the runner)
+        # last: it rebuilds the sample site with a Worker address, which the checks above must not have
+        if: ${{ !cancelled() }}
+        run: |
+          node tools/build-site.mjs --live https://worker.invalid
+          node tools/unknown-check.mjs
 
   report:
     # only on main: open or close the tests-failed alert
