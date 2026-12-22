@@ -102,7 +102,7 @@ list of 2026-10-13 (2.57M items, 2.45M barcodes, 118k equivalents) is 152 MB ove
 
 | file | contents |
 |---|---|
-| `<version>/manifest.json` | snapshot facts + `shards[]`: id, name, tier (`core` = consumable departments, `more` = durables), departments, item and token counts, and the path, size and gzip size of each shard file |
+| `<version>/manifest.json` | snapshot facts + `shards[]`: id, name, tier (`core` = consumable departments, `more` = durables), departments, item and token counts, and the path, size and gzip size of each shard file; `priceDate` is the list's date, and a shard whose rows were carried over from an earlier list (their department was not crawled for this one) states `carried: { date, items, depts }`, the day those rows were last priced (the published manifest's `departments[name].crawled`, else `full_published`) |
 | shard `cols` | per-item columns in the shard's rank order: price (u32 cents: what the app shows), size (f32), pack (u16), unit, basis, flags, category (u8), Walmart id (f64), GTIN-14 (f64), flags2 (u8: placeholder, price withheld, discontinued, value confidence, store price, unit suspect, pack listing), value basis and Walmart's own price of a withheld item (or, for one unit of a "(N pack)" bundle listing, the bundle's own price). Placeholders are in the UPC index but never in the token index |
 | shard `strings` | `brand\x1Fname` blobs with offset tables, split so no file exceeds Cloudflare's 25 MiB limit |
 | shard `upc` | sorted GTIN-14 keys → rank, primary listing first for each barcode |
@@ -117,8 +117,9 @@ candidates first and can stop early. Each posting list decodes into a `Uint32Arr
 prefixes are warmed after load and the rest live in a small LRU.
 
 **On the device** — `db-client.js` downloads the *core* shards first and opens the app on them (ready in under a
-second on the fixture), then fetches the *more* shards in the background and adds them to the open database
-("more" event). Shard files go into one Cache Storage bucket, `sfb-db-files`, shared across versions; each version's
+second on the fixture). The *more* shards follow the volunteer's download choice (`moreDecision()`, see "Offline and
+updates"): when it allows them they are fetched in the background and added to the open database ("more" event);
+otherwise they are `held` and the app says which departments are not on the phone. Shard files go into one Cache Storage bucket, `sfb-db-files`, shared across versions; each version's
 manifest and per-version files go into `sfb-db-<version>`. Downloads run three at a time with three retries and
 back-off; a network failure stops the queue and the app says "No connection — prices will download when it's back"
 and retries every 30 s. Opening a shard means: read its files from Cache Storage, inflate with `DecompressionStream`,
@@ -188,8 +189,18 @@ WebKit ignoring the viewport's `interactive-widget` key (kept for Chrome on Andr
 
 ## Offline and updates
 
-- First open online: shell precached (~1.2 MB), the core tier downloaded (69 MB for the real list, 32 MB on the test
-  fixture) with a progress bar, the rest in the background; "Add to Home Screen" keeps iOS from evicting storage.
+- First open online: shell precached (~1.2 MB), then the core tier (food and essentials: 56 MB of the 135 MB list of
+  2026-10-21, as the app counts megabytes) with a progress bar; the card says that size, the size of the other
+  departments (79 MB) and what happens to them. "Add to Home Screen" keeps iOS from evicting storage.
+- The other departments follow the download choice in Settings (`sfb.download` in localStorage, `docs/DECISIONS.md`
+  2026-12-22): **All departments, on any connection**; the default, **on Wi-Fi only** where the browser reports the
+  connection (Chrome on Android: `navigator.connection.type` is `wifi` or `ethernet` and Data Saver is off) and
+  **when I say** where it does not (Safari on an iPhone, desktop browsers), in both cases with a "Download now (79 MB)"
+  card on the home screen and in Settings whose go-ahead holds for that price list; or **Food and essentials only**.
+  Choosing never removes anything; "Remove them from this phone" is its own confirmed step. A phone that already held
+  other departments when the choice arrived is recorded as "all departments". A new price list follows the same
+  choice: its core always downloads, its other departments only when the choice allows. The browser tools emulate a
+  phone on Wi-Fi (`tools/connection.mjs`) unless a check says otherwise.
 - Every later open: shell from the service worker, pack from Cache Storage, no network needed. The core departments
   (consumables, 45% of the real list) open first and the app is ready on them; the other departments on the phone open
   right behind, three shards at a time, and join the search ("Adding more departments" meanwhile; a barcode they hold

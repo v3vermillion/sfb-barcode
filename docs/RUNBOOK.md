@@ -241,7 +241,7 @@ Manual run: Actions → deploy-app → Run workflow → data = auto | fixture | 
 
 After the first deploy the app is at `https://sfb-value.<account>.workers.dev` (rename or add a custom domain in the
 Cloudflare dashboard). Volunteers open it once online and "Add to Home Screen"; everything then works offline.
-The app checks `db/current.json` on each launch and downloads a new snapshot in the background. It shows the price date,
+The app checks `db/current.json` on each launch and downloads a new snapshot in the background: food and essentials always, the other departments as the volunteer's download choice allows (Settings › Prices; by default only on a reported Wi-Fi or after "Download now", docs/DECISIONS.md 2026-12-22). It shows the price date,
 turns the banner amber after 40 days without new prices and red after 60 (the list is rebuilt monthly), with an "Update now" button; it asks the browser for
 persistent storage on every platform. There is no Web Push (iOS cannot refresh data in the background from a push).
 

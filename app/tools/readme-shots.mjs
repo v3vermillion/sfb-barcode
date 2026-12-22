@@ -4,6 +4,7 @@
 // CHROMIUM_EXECUTABLE points at a preinstalled Chromium; HTTPS_PROXY, when set, is used for the page's requests.
 import { chromium } from "playwright";
 import fs from "node:fs";
+import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 const argv = process.argv.slice(2);
 const urlAt = argv.indexOf("--url");
 const URL_ = urlAt >= 0 ? argv[urlAt + 1] : "https://sfb-value.forgetraining.workers.dev/";
@@ -13,6 +14,7 @@ const proxy = process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PRO
 const exe = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
 const b = await chromium.launch({ args: ["--no-sandbox"], ...exe, ...proxy });
 const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: "dark" });
+await emulateConnection(ctx);
 const page = await ctx.newPage();
 page.on("pageerror", (e) => console.log("pageerror", e.message));
 const t0 = Date.now();

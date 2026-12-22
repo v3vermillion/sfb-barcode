@@ -8,6 +8,7 @@
 import { chromium, devices } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
+import { emulateConnection, ON_WIFI } from "./connection.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BASE = new URL(args.url || "http://127.0.0.1:8787/");
@@ -28,11 +29,14 @@ const PORTRAIT_SAFE = { top: 47, bottom: 34, left: 0, right: 0 };
 const LANDSCAPE_SAFE = { top: 0, bottom: 21, left: 47, right: 47 };
 const DAY = 86_400_000;
 
-/** A fresh context and page (empty storage, so the pack downloads), with optional safe areas, screen size, clock and routes. */
-async function open({ w = 390, h = 844, safe = undefined, scheme = "light", query = "tour=0", init = null, routes = null, wait = true, clock = null, ios = false, android = false, screen = null, offline = false } = {}) {
+/** A fresh context and page (empty storage, so the pack downloads), with optional safe areas, screen size, clock and routes.
+ *  conn: what the page is told about its connection (tools/connection.mjs): a phone on Wi-Fi unless a check says
+ *  otherwise, so every department downloads by itself; null is a browser that reports nothing (Safari on an iPhone). */
+async function open({ w = 390, h = 844, safe = undefined, scheme = "light", query = "tour=0", init = null, routes = null, wait = true, clock = null, ios = false, android = false, screen = null, offline = false, conn = ON_WIFI } = {}) {
   const phone = Math.min(w, h) < 600;
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, isMobile: phone, hasTouch: true, colorScheme: scheme, ...(ios ? { userAgent: IPHONE_UA } : android ? { userAgent: ANDROID_UA } : {}) });
   await ctx.addInitScript(() => addEventListener("unhandledrejection", (e) => console.error(`Unhandled promise rejection: ${e.reason?.message || e.reason}`)));
+  await emulateConnection(ctx, conn);
   if (init) await ctx.addInitScript(init.fn, init.arg);
   const page = await ctx.newPage();
   const errors = [];
@@ -1194,6 +1198,236 @@ await scenario(["D3", "D16"], "result sheet in phone landscape", async (set) => 
   const add = await rect(page, "#sheet [data-act=add]"), v = await vp(page);
   check("D3", "Add to tally is on screen without scrolling the sheet", inside(add, v), `add ${fmt(add)}`);
   check("D16", "a price under $1 is one size (no small cents)", await page.evaluate(() => !document.querySelector("#sheet .price-big .cents")));
+});
+
+// ---------------------------------------------------------------- the date of a price (2026-12-22)
+// A department that was not crawled for the price list is carried over from an earlier one. Its items say which day
+// their price was last updated, in the note and in the line under the price; an older pack that states no such date
+// keeps the undated sentence. The fixture carries one department over (tools/make_fixture.py CARRIED_DEPT).
+const longDate = (page, iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }), iso);
+const midDate = (page, iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }), iso);
+/** The first shard with carried-over rows, once it is open: { si, id, name, date, list } (null when the pack has none). */
+const carriedShard = async (page) => {
+  await page.waitForFunction(() => { const db = window.__sfb.db, sh = db.manifest?.shards?.find((s) => s.carried); return !sh || db.stats?.shards?.includes(sh.id); }, null, { timeout: 30000 });
+  return page.evaluate(() => { const m = window.__sfb.db.manifest, si = m.shards.findIndex((s) => s.carried); return si < 0 ? null : { si, id: m.shards[si].id, name: m.shards[si].name, date: m.shards[si].carried.date, list: m.priceDate }; });
+};
+const sheetDates = (page) => page.evaluate(() => ({ line: document.getElementById("sheetPriceNote")?.innerText.replace(/\s+/g, " ").trim() || "", notes: document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "" }));
+await scenario(["PD1"], "a carried-over item says which day its price was last updated", async (set) => {
+  const env = set(await open());
+  const { page } = env;
+  const sh = await carriedShard(page);
+  check("PD1", "the fixture carries one department over, dated before the price list", !!sh && sh.date < sh.list, JSON.stringify(sh));
+  if (!sh) return;
+  const [dLong, dMid, listLong, listMid] = [await longDate(page, sh.date), await midDate(page, sh.date), await longDate(page, sh.list), await midDate(page, sh.list)];
+  await page.evaluate((r) => window.__sfb.openRank(r), sh.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const old = await sheetDates(page);
+  check("PD1", "the note names the update the department was not part of and the day its price was last updated", old.notes.includes(`was not part of the ${listLong} update. Its price was last updated on ${dLong}.`) && !/previous price list/.test(old.notes), old.notes.slice(0, 200));
+  check("PD1", "the line under the price carries that day, not the price list's", old.line.includes(`Updated ${dMid}`) && !old.line.includes(listMid), old.line);
+  const v = await vp(page), add = await rect(page, "#sheet [data-act=add]");
+  check("PD1", "with the note the primary action is still on screen", inside(add, v), `add ${fmt(add)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // an item of a department that was crawled for this list keeps the list's date and has no such note
+  await page.evaluate(() => window.__sfb.openRank(0)); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const fresh = await sheetDates(page);
+  check("PD1", "an item crawled for this list shows the list's date and no carried-over note", fresh.line.includes(`Updated ${listMid}`) && !/last updated on|previous price list/.test(fresh.notes), `${fresh.line} | ${fresh.notes.slice(0, 80)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // Settings and the tally state the older date beside the list's own
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const note = await visibleText(page, "#settings [data-note=carried]");
+  check("PD1", "Settings names the departments that were not part of the update and their date", note.includes(sh.name) && note.includes(`last updated on ${dLong}`) && note.includes(`Not part of the ${listLong} update`), note);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 500);
+  const fine = await visibleText(page, "#tallySheet .fine");
+  check("PD1", "the tally says which date the other departments' prices are from", fine.includes(`price list updated ${listLong}.`) && fine.includes(`Departments not in that update use prices from ${dLong}.`), fine);
+});
+await scenario(["PD2"], "a pack that states no date for its carried-over rows keeps the undated wording", async (set) => {
+  // the manifest as a pack built before 2026-12-22 has it: no `carried` on any shard
+  const strip = async (route) => { const res = await route.fetch(); const m = await res.json(); for (const sh of m.shards || []) delete sh.carried; await route.fulfill({ response: res, json: m }); };
+  const env = set(await open({ routes: [["**/db/*/manifest.json", strip]] }));
+  const { page } = env;
+  await page.waitForFunction(() => window.__sfb.db.stats?.shards?.includes("office-supplies"), null, { timeout: 30000 });
+  const at = await page.evaluate(() => { const m = window.__sfb.db.manifest; return { si: m.shards.findIndex((s) => s.id === "office-supplies"), list: m.priceDate, dated: m.shards.some((s) => s.carried) }; });
+  const listMid = await midDate(page, at.list);
+  await page.evaluate((r) => window.__sfb.openRank(r), at.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const got = await sheetDates(page);
+  check("PD2", "the sheet still opens, with the undated sentence and the price list's date", !at.dated && /so its price is from the previous price list\./.test(got.notes) && got.line.includes(`Updated ${listMid}`), `${got.line} | ${got.notes.slice(0, 160)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  check("PD2", "Settings says nothing about dates the pack does not state", !(await page.evaluate(() => !!document.querySelector("#settings [data-note=carried]"))));
+});
+
+// ---------------------------------------------------------------- the first download and the download choice (2026-12-22)
+// Food and essentials always download; the other departments download by themselves only when the browser reports
+// Wi-Fi, and otherwise wait for "Download now" (the card on the home screen, or Settings). Every other scenario in this
+// file runs as a phone on Wi-Fi (open()'s conn); these say what the page is told instead.
+const IPHONE = null;                                            // Safari on an iPhone reports nothing about the connection
+const ON_CELL = { type: "cellular", saveData: false };          // Chrome on Android on mobile data
+const dlText = (b) => (b < 52429 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(b >= 10 * 1048576 ? 0 : 1)} MB`);
+/** The list as the page has it: sizes, the other departments' files and names, and the choice on record. */
+const dlState = (page) => page.evaluate(() => {
+  const db = window.__sfb.db, m = db.manifest, more = m.shards.filter((s) => s.tier === "more");
+  return { version: db.version, bytes: db.listBytes(), held: db.held, more: db.more, choice: JSON.parse(localStorage.getItem("sfb.download") || "null"),
+    open: db.stats.shards, moreIds: more.map((s) => s.id), names: [...new Set(more.map((s) => s.name))],
+    files: more.flatMap((s) => [s.files.cols, s.files.upc, s.files.tokens, ...s.files.strings].map((f) => f.path.split("/").pop())), rest: db.restShards() };
+});
+/** The pack files of the other departments the page has asked the server for. */
+const watchFiles = (page) => { const got = []; page.on("request", (r) => { const m = /\/db\/files\/([^/?]+)/.exec(r.url()); if (m) got.push(m[1]); }); return got; };
+const restOpen = (page) => page.waitForFunction(() => { const db = window.__sfb.db; return !db.more && !db.held && db.restShards().every((s) => s.state === "open"); }, null, { timeout: 30000 });
+/** A barcode from a department outside food and essentials (asked of a phone that has every department). */
+let moreItemP = null;
+const moreItem = () => (moreItemP ||= (async () => {
+  const { ctx, page } = await open();
+  try {
+    await restOpen(page);
+    return await page.evaluate(async () => { const db = window.__sfb.db, si = db.manifest.shards.findIndex((s) => s.id === "toys"); const it = await db.item(si * 16777216); return { upc: String(it.upc).padStart(12, "0"), dept: db.manifest.shards[si].name }; });
+  } finally { await ctx.close(); }
+})());
+const slowFiles = [["**/db/files/**", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue().catch(() => {}); }]];
+
+await scenario(["DL1"], "first download: the card says the real totals and what happens to the other departments", async (set) => {
+  // a browser that reports nothing (an iPhone): the card says what is downloading, and that the rest waits
+  const env = set(await open({ wait: false, conn: IPHONE, routes: slowFiles }));
+  const { page } = env;
+  await page.waitForFunction(() => /Food and essentials: /.test(document.querySelector("#readyCard")?.innerText || ""), null, { timeout: 20000 });
+  const card = await visibleText(page, "#readyCard");
+  await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await settle(page, 400);
+  const st = await dlState(page);
+  check("DL1", "the download card names what is downloading and its size", card.includes("Downloading prices") && new RegExp(`Food and essentials: [\\d.]+ of ${dlText(st.bytes.core).replace(".", "\\.")} \\(\\d+%\\)\\.`).test(card), card);
+  check("DL1", "it says how large the other departments are and that they wait for a go-ahead", card.includes(`The other departments (${dlText(st.bytes.more)}) wait for your go-ahead.`), card);
+  // the same download on a phone that reports Wi-Fi: everything follows, and the card says the total
+  const wifi = await open({ wait: false, routes: slowFiles });
+  try {
+    await wifi.page.waitForFunction(() => /Food and essentials: /.test(document.querySelector("#readyCard")?.innerText || ""), null, { timeout: 20000 });
+    const c2 = await visibleText(wifi.page, "#readyCard");
+    check("DL1", "on Wi-Fi the card says the other departments follow and the total of the whole list", c2.includes(`Then the other departments (${dlText(st.bytes.more)}): ${dlText(st.bytes.total)} in all.`), c2);
+  } finally { await wifi.ctx.close(); }
+});
+
+await scenario(["DL2"], "the other departments wait for a go-ahead where the browser cannot report Wi-Fi", async (set) => {
+  const item = await moreItem();
+  const env = set(await open({ conn: IPHONE }));
+  const { page } = env;
+  const got = watchFiles(page);
+  await settle(page, 800);
+  const st = await dlState(page);
+  const fetched = await page.evaluate((files) => performance.getEntriesByType("resource").filter((r) => files.some((f) => r.name.endsWith("/" + f))).length, st.files);
+  check("DL2", "food and essentials are open and nothing of the other departments was downloaded", st.open.length > 0 && !st.open.some((id) => st.moreIds.includes(id)) && fetched === 0 && st.held?.why === "ask", `open ${st.open.join(",")} · ${fetched} files of the rest fetched · held ${JSON.stringify(st.held?.why)}`);
+  check("DL2", "the default choice is on record: ask first", st.choice?.choice === "ask" && st.choice.ok == null, JSON.stringify(st.choice));
+  const card = await visibleText(page, "#restCard");
+  check("DL2", "a card says food and essentials are ready, which departments are not on the phone, and how large they are", card.includes("Food and essentials are ready") && card.includes(st.names[0]) && card.includes(`not on this phone yet (${dlText(st.held.bytes)})`), card);
+  check("DL2", "it says why in words that are true for this browser", card.includes("This browser cannot tell Wi-Fi from mobile data"), card);
+  const btns = await page.evaluate(() => [...document.querySelectorAll("#restCard button")].map((b) => ({ t: b.innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })));
+  check("DL2", "with two answers, each a full-size button: Download now (with the size) and Food and essentials only", btns.length === 2 && btns[0].t === `Download now (${dlText(st.held.bytes)})` && btns[1].t === "Food and essentials only" && btns.every((b) => b.h >= 44), JSON.stringify(btns));
+  check("DL2", "the status card itself stays out of the way", !(await visibleText(page, "#readyCard")));
+
+  // a barcode from a department that is not on the phone: the sheet says why it was not found
+  await page.evaluate((c) => window.__sfb.openCode(c), item.upc); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const notes = await page.evaluate(() => document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "");
+  check("DL2", "a barcode from one of them says those departments are not on this phone yet", /not in the price list/.test(notes) && notes.includes(item.dept) && /not on this phone yet, so an item from there is not found here\./.test(notes) && /Settings has the download\./.test(notes), notes);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  await page.fill("#q", "zzqqxxjj"); await page.waitForSelector("#list .empty", { timeout: 10000 }); await settle(page, 300);
+  const empty = await visibleText(page, "#list .empty");
+  check("DL2", "a search that finds nothing says so too", empty.includes("No results") && empty.includes("not on this phone yet. Settings has the download."), empty);
+  await page.fill("#q", ""); await settle(page, 400);
+
+  // Settings: the three choices, the sizes, and Download now
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const rows = await page.evaluate(() => [...document.querySelectorAll("#settings .dl-opt")].map((b) => ({ k: b.dataset.dl, on: b.getAttribute("aria-pressed"), t: b.querySelector("b").innerText.trim(), sub: b.querySelector("small").innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })));
+  check("DL2", "Settings offers three choices, the default pressed", rows.map((r) => `${r.k}:${r.on}`).join(" ") === "auto:false ask:true core:false" && rows.every((r) => r.h >= 44), JSON.stringify(rows.map((r) => [r.k, r.on, r.h])));
+  check("DL2", "the middle choice is worded for a browser that cannot report Wi-Fi: no promise of Wi-Fi only", rows[1].t === "All departments, when I say" && /cannot tell Wi-Fi from mobile data/.test(rows[1].sub) && !rows.some((r) => /Wi-Fi only/.test(r.t)), `${rows[1].t} | ${rows[1].sub}`);
+  const sizes = await visibleText(page, "#settings [data-note=rest-sizes]");
+  check("DL2", "Settings states the real sizes: the core, the other departments, and the whole list", sizes.includes(`Food and essentials (${dlText(st.bytes.core)}) always download`) && sizes.includes(`are ${dlText(st.bytes.more)} more: ${dlText(st.bytes.total)} in all.`) && st.names.every((n) => sizes.includes(n)), sizes);
+  const waiting = await visibleText(page, "#settings [data-note=rest-waiting]");
+  check("DL2", "and what is not on the phone yet", waiting.includes(`Not on this phone yet: the other departments (${dlText(st.held.bytes)})`), waiting);
+  check("DL2", "nothing has been downloaded by looking", !got.some((f) => st.files.includes(f)), got.filter((f) => st.files.includes(f)).join(","));
+
+  // Download now: the go-ahead for this price list
+  await page.click("#settings [data-act=rest-now]");
+  await restOpen(page); await settle(page, 500);
+  const after = await dlState(page);
+  check("DL2", "Download now fetches the other departments and adds them to the search", st.files.every((f) => got.includes(f)) && after.moreIds.every((id) => after.open.includes(id)), `${got.filter((f) => st.files.includes(f)).length}/${st.files.length} files · open ${after.open.length}`);
+  check("DL2", "the go-ahead is remembered for this price list", after.choice?.choice === "ask" && after.choice.ok === after.version, JSON.stringify(after.choice));
+  check("DL2", "Settings no longer offers the download", !(await page.evaluate(() => !!document.querySelector("#settings [data-act=rest-now], #settings [data-note=rest-waiting]"))));
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  check("DL2", "the card is gone from the home screen", !(await visibleText(page, "#restCard")) && !(await visibleText(page, "#readyCard")), `${await visibleText(page, "#restCard")} | ${await visibleText(page, "#readyCard")}`);
+  await page.evaluate((c) => window.__sfb.openCode(c), item.upc); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  check("DL2", "and the barcode is now found", /^exact item$/i.test(await page.evaluate(() => document.getElementById("sheetKind")?.innerText.trim())), await page.evaluate(() => document.getElementById("sheetKind")?.innerText.trim()));
+  await page.click("#sheet .x-btn"); await settle(page, 400);
+
+  // a phone that held every department before the choice existed (no choice on record): it keeps receiving them
+  await page.evaluate(() => localStorage.removeItem("sfb.download"));
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await restOpen(page); await settle(page, 400);
+  const old = await dlState(page);
+  check("DL2", "a phone that already had every department is recorded as 'all departments' and is not asked", old.choice?.choice === "auto" && !old.held && !(await visibleText(page, "#restCard")), JSON.stringify(old.choice));
+});
+
+await scenario(["DL3"], "Chrome on Android: mobile data and Data Saver wait, Wi-Fi downloads by itself", async (set) => {
+  const env = set(await open({ conn: ON_CELL, android: true }));
+  const { page } = env;
+  const got = watchFiles(page);
+  await settle(page, 800);
+  const st = await dlState(page);
+  const card = await visibleText(page, "#restCard");
+  check("DL3", "on mobile data the other departments wait, and the card says Wi-Fi downloads them", st.held?.why === "ask" && card.includes("They download by themselves on Wi-Fi; on mobile data they wait for your go-ahead."), card);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const mid = await page.evaluate(() => { const b = document.querySelector("#settings .dl-opt[data-dl=ask]"); return `${b.querySelector("b").innerText.trim()} | ${b.querySelector("small").innerText.trim()}`; });
+  check("DL3", "where the browser reports the connection the middle choice is Wi-Fi only", mid.startsWith("All departments, on Wi-Fi only") && /Data Saver/.test(mid), mid);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  // Data Saver on Wi-Fi still waits
+  await page.evaluate(() => window.__conn.set({ type: "wifi", saveData: true })); await settle(page, 600);
+  const saver = await visibleText(page, "#restCard");
+  check("DL3", "with Data Saver on, Wi-Fi does not start the download", saver.includes("Data Saver is on, so they wait for your go-ahead.") && !got.some((f) => st.files.includes(f)), saver);
+  // the phone joins Wi-Fi with Data Saver off: the download starts by itself
+  await page.evaluate(() => window.__conn.set({ type: "wifi", saveData: false }));
+  await restOpen(page); await settle(page, 400);
+  check("DL3", "joining Wi-Fi downloads the other departments without a tap", st.files.every((f) => got.includes(f)) && !(await visibleText(page, "#restCard")), `${got.filter((f) => st.files.includes(f)).length}/${st.files.length} files`);
+  check("DL3", "no go-ahead was recorded: the choice is still Wi-Fi only", (await dlState(page)).choice?.ok == null);
+});
+
+await scenario(["DL4"], "choosing 'Food and essentials only': nothing is removed by choosing, and removing asks first", async (set) => {
+  const item = await moreItem();
+  const env = set(await open());                                // a phone on Wi-Fi: every department is on it
+  const { page } = env;
+  const got = watchFiles(page);
+  await restOpen(page); await settle(page, 300);
+  const st = await dlState(page);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const before = await page.evaluate(() => window.__sfb.db.installedBytes());
+  await page.click("#settings .dl-opt[data-dl=core]"); await settle(page, 500);
+  const pressed = await page.evaluate(() => [...document.querySelectorAll("#settings .dl-opt")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.dl).join(","));
+  const kept = await visibleText(page, "#settings [data-note=rest-kept]");
+  const focus = await page.evaluate(() => document.activeElement?.dataset.dl || "");
+  check("DL4", "the choice is pressed and keeps the focus", pressed === "core" && focus === "core", `pressed ${pressed}, focus ${focus}`);
+  check("DL4", "the departments stay on the phone, and Settings says for how long", kept.includes("Still on this phone: the other departments") && kept.includes("They stay until a new price list replaces them, or until you remove them.") && (await dlState(page)).rest.every((r) => r.state === "open"), kept);
+  await page.click("#settings [data-act=rest-remove]"); await settle(page, 400);
+  const q = await visibleText(page, "#settings #restQ");
+  const onKeep = await page.evaluate(() => document.activeElement?.dataset.act || "");
+  check("DL4", "removing asks first, names the departments and their size, and rests on Keep", st.names.every((n) => q.includes(n)) && q.includes(`(${dlText(st.bytes.more)})`) && /Food and essentials stay/.test(q) && onKeep === "rest-remove-no", `${q} | focus ${onKeep}`);
+  await page.click("#settings [data-act=rest-remove-no]"); await settle(page, 400);
+  check("DL4", "Keep removes nothing", (await dlState(page)).rest.every((r) => r.state === "open") && !!(await visibleText(page, "#settings [data-act=rest-remove]")));
+  await page.click("#settings [data-act=rest-remove]"); await settle(page, 300);
+  await page.click("#settings [data-act=rest-remove-yes]");
+  await page.waitForFunction(() => window.__sfb.db.held?.why === "choice", null, { timeout: 20000 }); await settle(page, 600);
+  const gone = await dlState(page);
+  const cached = await page.evaluate(async (files) => { const c = await caches.open("sfb-db-files"); const keys = (await c.keys()).map((r) => r.url.split("/").pop()); return files.filter((f) => keys.includes(f)).length; }, st.files);
+  const after = await page.evaluate(() => window.__sfb.db.installedBytes()), off = await visibleText(page, "#settings [data-note=rest-off]");
+  check("DL4", "Remove deletes their files and reopens the search on food and essentials", cached === 0 && !gone.open.some((id) => gone.moreIds.includes(id)) && gone.open.length > 0, `${cached} files left · open ${gone.open.join(",")}`);
+  check("DL4", "Settings says they are not on this phone, and the saved size went down", off.includes("Not on this phone: the other departments") && before - after === st.bytes.more && /saved on this phone/.test(await visibleText(page, "#settings .data-sub")), `${before} -> ${after} bytes (the other departments: ${st.bytes.more}) | ${off}`);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  check("DL4", "the home screen does not ask about a download the volunteer turned off", !(await visibleText(page, "#restCard")));
+  await page.evaluate((c) => window.__sfb.openCode(c), item.upc); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const notes = await page.evaluate(() => document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "");
+  check("DL4", "a barcode from them says the departments are not kept on this phone", notes.includes(item.dept) && /not kept on this phone, so an item from there is not found here\./.test(notes), notes);
+  await page.click("#sheet .x-btn"); await settle(page, 400);
+  // the next launch keeps it that way: on Wi-Fi too, nothing of the other departments is fetched
+  got.length = 0;
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await settle(page, 1200);
+  check("DL4", "the next launch downloads nothing of them, on Wi-Fi too", !got.some((f) => st.files.includes(f)) && (await dlState(page)).held?.why === "choice", got.filter((f) => st.files.includes(f)).join(","));
+  // and the choice can be changed back: all departments download again
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  await page.click("#settings .dl-opt[data-dl=auto]");
+  await restOpen(page); await settle(page, 400);
+  check("DL4", "choosing all departments again downloads them", st.files.every((f) => got.includes(f)) && !(await page.evaluate(() => !!document.querySelector("#settings [data-note=rest-off]"))), `${got.filter((f) => st.files.includes(f)).length}/${st.files.length} files`);
 });
 
 await scenario(["D7", "A1", "D6"], "tally sheet", async (set) => {

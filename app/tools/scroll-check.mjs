@@ -5,6 +5,7 @@
 // Exit code 1 when any check fails. --browser webkit runs the same checks in iPhone's engine.
 //   node tools/scroll-check.mjs [--browser chromium|webkit] [--url http://127.0.0.1:8787/]
 import { chromium, webkit } from "playwright";
+import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BROWSER = String(args.browser || "chromium").toLowerCase();
@@ -20,6 +21,7 @@ const settle = (page, ms = 250) => page.waitForTimeout(ms);
 
 async function open(width, height, { touch = false, tour = "0" } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+  await emulateConnection(ctx);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => check("no page errors", false, e.message));
   const u = new URL(URL_.href); u.searchParams.set("tour", tour);

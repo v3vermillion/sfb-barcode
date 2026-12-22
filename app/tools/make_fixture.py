@@ -20,12 +20,14 @@ data/sentinels.json is present verbatim (sentinel_items.py) so the pipeline's ow
 """
 import argparse, gzip, hashlib, json, math, os, random, sys, time
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from multiprocessing import Pool
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+CARRIED_DEPT = "Office Supplies"   # the department the fixture carries over from an earlier list (see main)
+CARRIED_DAYS = 8                   # how much older its prices are than the fixture's price list
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
@@ -633,9 +635,18 @@ def main():
 
     upcs = mark_primary(rows)
     rows.sort(key=lambda r: int(r["id"]))
+    # One department stands in for a partial refresh: its rows are carried over from the previous list, flagged as
+    # crawler/process.py flags them, and the manifest dates the departments as crawler/qa.py does (the crawled ones by
+    # this run, the carried one by full_published), so the app's dated note and "Updated" line have a row to show.
+    now = datetime.now(timezone.utc)
+    stamp = now.isoformat(timespec="seconds")
+    carried = 0
+    for r in rows:
+        if r["dept"] == CARRIED_DEPT:
+            r["flags"] = [*r["flags"], "carried_over"]
+            carried += 1
     pub = store / "build" / "published"
     n = write_jsonl_gz(pub / "items.jsonl.gz", rows)
-    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     # The version is a hash of everything that shapes the fixture, so rebuilding unchanged inputs yields the
     # same snapshot version and phones that already have it download nothing.
     h = hashlib.sha1()
@@ -644,7 +655,7 @@ def main():
         h.update(f.read_bytes() if f.exists() else b"")
     h.update(f"{a.items}:{a.seed}:{a.equivalents}".encode())
     run_id = "fixture-" + h.hexdigest()[:10]
-    stats = {"built": stamp, "run_id": run_id, "plan": "full", "items": n, "upcs": upcs, "carried_over": 0,
+    stats = {"built": stamp, "run_id": run_id, "plan": "full", "items": n, "upcs": upcs, "carried_over": carried,
              "raw_by_department": dict(Counter(r["dept"] for r in rows)),
              "kept_by_category": dict(Counter(r["cat"] for r in rows)), "kept_by_department": dict(Counter(r["dept"] for r in rows)),
              "rejects_by_department": {"all": dict(rejects)}, "flags": dict(Counter(f for r in rows for f in r["flags"])),
@@ -652,6 +663,8 @@ def main():
     (pub / "stats.json").write_text(json.dumps(stats, indent=2, sort_keys=True))
     manifest = {"version": run_id, "published": stamp, "items": n, "upcs": upcs, "gates_passed": True, "approved_manually": False,
                 "file": "items.jsonl.gz", "fixture": True,
+                "full_published": (now - timedelta(days=CARRIED_DAYS)).isoformat(timespec="seconds"),
+                "departments": {d: {"crawled": stamp, "run_id": run_id} for d in sorted({r["dept"] for r in rows} - {CARRIED_DEPT})},
                 "note": "SYNTHETIC FIXTURE for app development and performance proof. Not real prices."}
     (pub / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
 
