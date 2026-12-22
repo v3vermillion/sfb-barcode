@@ -15,7 +15,7 @@ on:
         required: true
         default: continue
         type: choice
-        options: [continue, full, core, approve, identify, audit, size, status, rollback, store]
+        options: [continue, full, core, approve, identify, audit, size, status, rollback, store, lookup]
       rollback_to:
         description: "plan=rollback only: previous, or a kept snapshot version (see the repo's snapshot-* releases)"
         required: false
@@ -45,6 +45,10 @@ jobs:
       WM_CONSUMER_ID: ${{ secrets.WM_CONSUMER_ID }}
       WM_PRIVATE_KEY: ${{ secrets.WM_PRIVATE_KEY }}
       WM_KEY_VERSION: ${{ vars.WM_KEY_VERSION || '1' }}
+      # the daily barcode lookup (crawler/lookup.py): the pipeline Worker's address (the variable the app is built with),
+      # and the optional USDA FoodData Central API key (without it USDA is read from the monthly file only)
+      LIVE_CHECK_URL: ${{ vars.LIVE_CHECK_URL }}
+      FDC_API_KEY: ${{ secrets.FDC_API_KEY }}
       SFB_STORE: store
       PLAN: ${{ inputs.plan || 'continue' }}
       ROLLBACK_TO: ${{ inputs.rollback_to || 'previous' }}
@@ -76,7 +80,7 @@ jobs:
           }
           for p in state/run.json build/published/manifest.json sizing.json audit/latest.json \
                    build/candidate/gates.json identify/latest.json store_prices/latest.json state/cadence.json \
-                   state/calls.json; do
+                   state/calls.json lookup/latest.json; do
             fetch "$p"
           done
           SFB_STORE=store-peek python -m crawler.ci --plan peek
