@@ -6,7 +6,9 @@ name: store-price-probe
 # pipeline Worker's live price check makes for that barcode (/items?upc= with and without storeId, gtin= with storeId,
 # and ids= with storeId as the control the crawler relies on), status and first item only, so a live check that always
 # answers "unavailable" can be told apart as a key problem, a query Walmart refuses, or an unlisted barcode. Results
-# go to the run summary only; nothing is written to the data-store. Its own concurrency group, so it never queues behind (or cancels) a crawl run.
+# go to the run summary only; nothing is written to the data-store. With `ids`, only one question is asked (20 ids a call):
+# whose offer a plain `/items?ids=` lookup answers with (price, marketplace flag, seller), which is the call the acceptance
+# gate's live check and the weekly audit make. Its own concurrency group, so it never queues behind (or cancels) a crawl run.
 
 on:
   workflow_dispatch:
@@ -25,6 +27,10 @@ on:
         type: string
       item_id:
         description: "A Walmart item id for the ids+storeId control lookup (with upc)"
+        default: ""
+        type: string
+      ids:
+        description: "Comma-separated Walmart item ids: only report whose offer a plain lookup answers with (price, marketplace, seller)"
         default: ""
         type: string
 
@@ -65,10 +71,12 @@ jobs:
           STORE_ID: ${{ inputs.store_id }}
           UPC: ${{ inputs.upc }}
           ITEM_ID: ${{ inputs.item_id }}
+          IDS: ${{ inputs.ids }}
         run: |
           args=(--zip "$ZIP")
           [ -n "$STORE_ID" ] && args+=(--store-id "$STORE_ID")
           [ -n "$UPC" ] && args+=(--upc "$UPC")
           [ -n "$ITEM_ID" ] && args+=(--item-id "$ITEM_ID")
+          [ -n "$IDS" ] && args+=(--ids "$IDS")
           [ -f sample.jsonl.gz ] && args+=(--sample sample.jsonl.gz)
           python -m crawler.storeprice probe "${args[@]}"
