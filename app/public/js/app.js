@@ -879,9 +879,13 @@ function renderResults(res, code, q) {
   if (res.notReady) meta = "Opening prices…";
   else if (res.items.length) {
     meta = `<b>${fmtInt(res.total)}</b> ${res.total === 1 ? "match" : "matches"}`;
-    if (res.fuzzy) meta += " · spelling corrected";
-    if (res.relaxed) meta = `<span class="warn">Closest matches</span>${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : " · no item has every word"}`;
-    if (res.otherBrand) meta = `<span class="warn">${esc(res.otherBrand.brand)} is ${esc(whoseBrand(res.otherBrand))}, not sold at Walmart</span> · Walmart's own brand first${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : ""}`;
+    // a corrected word is named with the word (or the two or three) searched in its place, so the volunteer sees what the results are for
+    const fixes = new Map();
+    for (const c of res.corrected || []) fixes.set(c.from, [...(fixes.get(c.from) || []), c.to]);
+    const respelled = fixes.size ? ` · ${[...fixes].map(([from, to]) => `“${esc(from)}” corrected to ${to.map((w) => `“${esc(w)}”`).join(" or ")}`).join(", ")}` : "";
+    if (res.fuzzy) meta += respelled || " · spelling corrected";
+    if (res.relaxed) meta = `<span class="warn">Closest matches</span>${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : " · no item has every word"}${respelled}`;
+    if (res.otherBrand) meta = `<span class="warn">${esc(res.otherBrand.brand)} is ${esc(whoseBrand(res.otherBrand))}, not sold at Walmart</span> · Walmart's own brand first${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : ""}${respelled}`;
   }
   el.resultsMeta.innerHTML = meta;
   // the list says "No results" on screen; the announcement says it too

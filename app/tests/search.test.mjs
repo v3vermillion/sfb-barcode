@@ -71,9 +71,55 @@ const ROWS = [
   // photos 21-22: Costco calls it bath tissue, Walmart's own brand toilet paper
   row("Charmin Ultra Soft Bath Tissue 2-Ply 213 Sheets 30 Rolls", "Charmin", 32.98, { size: 30, unit: "ct", cat: "16", dept: "Household" }),
   row("Great Value Soft & Strong Premium Toilet Paper, 30 Mega Rolls", "Great Value", 18.93, { size: 30, unit: "ct", cat: "16", dept: "Household", store_brand: true }),
+  // the owner's review, 2026-12-22: everyday words. A shelf of canned green beans with a food-service can listed twice
+  // under one barcode and a case of 12; peanut butter with a premium jar named in two words; coffee the store cannot sell
+  row("Great Value Cut Green Beans, 14.5 oz Can", "Great Value", 0.5, { size: 14.5, unit: "oz", cat: "6", store_brand: true, flags: ["store_price"] }),
+  row("Great Value French Style Green Beans, 14.5 oz Can", "Great Value", 0.87, { size: 14.5, unit: "oz", cat: "6", store_brand: true }),
+  row("Del Monte Cut Green Beans, 14.5 oz Can", "Del Monte", 1.48, { size: 14.5, unit: "oz", cat: "6" }),
+  row("Libby's Cut Green Beans, 14.5 oz Can", "Libby's", 1.12, { size: 14.5, unit: "oz", cat: "6" }),
+  row("Green Giant Cut Green Beans, 14.5 oz Can", "Green Giant", 1.38, { size: 14.5, unit: "oz", cat: "6" }),
+  row("Allens Green Beans 101Oz", "The Allens", 5.58, { size: 101, unit: "oz", cat: "6", upc: "00034700012247" }),
+  row("Allens Canned Green Beans, 101 oz Can", "The Allens", 6.08, { size: 101, unit: "oz", cat: "6", upc: "00034700012247", primary: false }),
+  row("Hanover Green Beans, 14.5 oz (Pack of 12)", "Hanover", 55.21, { size: 14.5, unit: "oz", pack: 12, cat: "6" }),
+  row("Great Value Creamy Peanut Butter, 16 oz", "Great Value", 2.24, { size: 16, unit: "oz", cat: "7", store_brand: true, flags: ["store_price"] }),
+  row("Great Value Crunchy Peanut Butter, 16 oz", "Great Value", 2.24, { size: 16, unit: "oz", cat: "7", store_brand: true }),
+  row("Jif Creamy Peanut Butter, 16 oz", "Jif", 2.98, { size: 16, unit: "oz", cat: "7" }),
+  row("Skippy Creamy Peanut Butter, 16.3 oz", "Skippy", 2.98, { size: 16.3, unit: "oz", cat: "7" }),
+  row("Peter Pan Creamy Peanut Butter, 16.3 oz", "Peter Pan", 2.78, { size: 16.3, unit: "oz", cat: "7" }),
+  row("Nuts 'N More Peanut Butter", "Nuts 'N More", 10.42, { size: 16, unit: "oz", cat: "7" }),
+  row("Great Value Classic Roast Ground Coffee, 11.3 oz", "Great Value", 5.92, { size: 11.3, unit: "oz", cat: "10", store_brand: true, flags: ["store_price"] }),
+  row("Great Value Donut Shop Ground Coffee, 12 oz", "Great Value", 6.64, { size: 12, unit: "oz", cat: "10", store_brand: true }),
+  row("Folgers Classic Roast Ground Coffee, 9.6 oz", "Folgers", 5.47, { size: 9.6, unit: "oz", cat: "10" }),
+  row("Maxwell House Original Roast Ground Coffee, 11.5 oz", "Maxwell House", 5.24, { size: 11.5, unit: "oz", cat: "10" }),
+  row("Cafe Bustelo Espresso Ground Coffee, 10 oz", "Cafe Bustelo", 4.48, { size: 10, unit: "oz", cat: "10" }),
+  row("The Original Donut Shop Coffee", "The Original Donut Shop", 15.82, { size: 24, unit: "ct", cat: "10" }),
+  row("Hualalai Estate Kona Coffee", "Hualalai Estate", 15.98, { size: 8, unit: "oz", cat: "10", stock: "Not available" }),
+  // a word in another sense: a soap dish, a scooter brand, a pet treat brand; a synonym that is another thing
+  row("Dawn Ultra Dish Soap, Original Scent, 18 fl oz", "Dawn", 2.97, { size: 18, unit: "fl oz", cat: "16", dept: "Household Essentials" }),
+  row("Mainstays Soap Dish", "Mainstays", 1.97, { cat: "16", dept: "Household Essentials", store_brand: true }),
+  row("Equate 2-Blade Disposable Razors, 5 Count", "Equate", 1.12, { size: 5, unit: "ct", cat: "15", dept: "Personal Care", store_brand: true }),
+  row("Equate Women's 2-Blade Disposable Razors, Pink, 5 Count", "Equate", 1.12, { size: 5, unit: "ct", cat: "15", dept: "Personal Care", store_brand: true }),
+  row("BIC Sensitive Single Blade Disposable Razors, 10 Count", "BIC", 3.47, { size: 10, unit: "ct", cat: "15", dept: "Personal Care" }),
+  row("Schick Xtreme 3 Sensitive Disposable Razors, 4 Count", "Schick", 6.97, { size: 4, unit: "ct", cat: "15", dept: "Personal Care" }),
+  row("Gillette Sensor3 Men's Disposable Razors, 8 Count", "Gillette", 9.97, { size: 8, unit: "ct", cat: "15", dept: "Personal Care" }),
+  row("Razor, Sweet Pea, Pad Set, Youth, Pink", "Razor", 16.19, { cat: "15", dept: "Toys" }),             // as Walmart lists them
+  row("PUP CORN", "Pup Corn", 5.22, { cat: "19", dept: "Pets", stock: "Not available" }),
+  row("Maruchan Ramen Noodles, Beef Flavor, 3 oz", "Maruchan", 0.34, { size: 3, unit: "oz", cat: "7" }),
+  row("Great Value Wide Egg Noodles, 16 oz", "Great Value", 1.78, { size: 16, unit: "oz", cat: "7", store_brand: true }),
+  // one product listed twice under two barcodes, alike in everything a volunteer sees
+  row("Great Value Chicken Stuffing 6oz", "Great Value", 0.97, { size: 6, unit: "oz", cat: "7", store_brand: true, upc: "00406739799503" }),
+  row("Great Value Chicken Stuffing 6oz", "Great Value", 0.97, { size: 6, unit: "oz", cat: "7", store_brand: true, upc: "00406739799343" }),
+  // spelling: a listing misspelled the same way, a toy brand and a spice that begin like the misspelled word
+  row("Great Value Spaghetti, 16 oz", "Great Value", 1.36, { size: 16, unit: "oz", cat: "7", store_brand: true }),
+  row("Barilla Spaghetti Pasta, 16 oz", "Barilla", 1.98, { size: 16, unit: "oz", cat: "7" }),
+  row("Gia Russa Thin Spagetti, 32 oz", "Gia Russa", 2.34, { size: 32, unit: "oz", cat: "7" }),
+  row("Battat Medical Kit Toy", "Barclay Butera", 22.89, { cat: "20", dept: "Toys" }),
+  row("Great Value Paprika, 2.5 oz", "Great Value", 1.08, { size: 2.5, unit: "oz", cat: "28", store_brand: true }),
+  // ... and the words themselves as common as in the price list (a word is read as a misspelling by listing counts)
+  ...Array.from({ length: 520 }, (_, i) => row(`Fridge Fun Kitchen Magnet: Butter, Spaghetti, Paper, Design ${i + 1}`, "Fridge Fun", 3, { cat: "18", dept: "Home", stock: "Not available" })),
 ];
 
-let db;
+let db, packDir;
 before(async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sfb-search-"));
   const pub = path.join(tmp, "store", "build", "published");
@@ -86,7 +132,8 @@ before(async () => {
                { upc: "00012345678905", name: "Sparkling Water", brand: "LaCroix", quantity: "12 fl oz", base_qty: 12, base_unit: "fl oz", pack: 1, est_price: 0.8, basis_id: ROWS[0].id, basis_name: ROWS[0].name, basis_price: ROWS[0].price, basis_count: 4, store_brand_factor: null, confidence: "medium", score: 0.8 }];
   fs.writeFileSync(path.join(idn, "equivalents.jsonl.gz"), zlib.gzipSync(eqs.map((e) => JSON.stringify(e)).join("\n") + "\n"));
   execFileSync(process.execPath, [path.join(APP, "tools", "build-db.mjs"), "--store", path.join(tmp, "store"), "--out", path.join(tmp, "db")], { stdio: "ignore" });
-  db = await openPack(path.join(tmp, "db"));
+  packDir = path.join(tmp, "db");
+  db = await openPack(packDir);
 });
 
 const top = (q) => db.search(q, 10);
@@ -226,4 +273,124 @@ test("bath tissue is toilet paper: Kirkland's 30 rolls are valued as Walmart's o
   assert.equal(r.otherBrand?.store, "Costco");
   assert.match(r.items[0].name, /^Great Value .*Toilet Paper, 30/);
   assert.ok(top("toilet paper").items.some((x) => /Bath Tissue/.test(x.name)), "and the other way round");
+});
+
+// ---- everyday words (owner's review, 2026-12-22): what a donor most likely gave comes first
+const price = (it) => it.priceCents / 100;
+
+test("a plain word leads with the ordinary single unit: no food-service can, no case of 12 in the first three", () => {
+  const r = top("green beans");
+  assert.equal(r.items[0].name, "Great Value Cut Green Beans, 14.5 oz Can", "the store brand's ordinary can, on the home store's shelf");
+  for (const it of r.items.slice(0, 3)) {
+    assert.ok(it.size < 20 && it.pack <= 1, `${it.name}: a single ordinary can`);
+    assert.ok(price(it) <= 1.5, `${it.name}: an ordinary price`);
+  }
+  const names = r.items.map((it) => it.name);
+  assert.ok(names.indexOf("Hanover Green Beans, 14.5 oz (Pack of 12)") > 4 && names.indexOf("Allens Green Beans 101Oz") > 4, "the case and the 101 oz can follow every ordinary can");
+});
+
+test("a size or a count typed says which one is meant: the big can and the case are found as before", () => {
+  assert.equal(top("allens green beans 101 oz").items[0].name, "Allens Green Beans 101Oz");
+  assert.equal(top("green beans 101 oz").items[0].size, 101);
+  assert.equal(top("green beans pack of 12").items[0].pack, 12);
+  assert.equal(top("great value green beans 14.5 oz").items[0].name, "Great Value Cut Green Beans, 14.5 oz Can");
+});
+
+test("a premium jar named in two words does not lead the shelf it stands on", () => {
+  const r = top("peanut butter");
+  assert.match(r.items[0].name, /^Great Value Creamy Peanut Butter/);
+  assert.ok(r.items.slice(0, 3).every((it) => price(it) < 3), "the first three are ordinary jars");
+  assert.ok(r.items.findIndex((it) => it.brand === "Nuts 'N More") >= 5, "the $10.42 jar after the five ordinary ones");
+  assert.equal(top("nuts n more peanut butter").items[0].brand, "Nuts 'N More", "named, it is still first");
+});
+
+test("what the store can sell today, at an ordinary price, before a listing nobody can buy and a box at twice the price", () => {
+  const r = top("coffee");
+  assert.equal(r.items[0].name, "Great Value Classic Roast Ground Coffee, 11.3 oz");
+  assert.ok(r.items.slice(0, 3).every((it) => price(it) < 8 && !it.unavailable), "ordinary bags first");
+  const names = r.items.map((it) => it.name);
+  assert.ok(names.indexOf("The Original Donut Shop Coffee") >= 5 && names.indexOf("Hualalai Estate Kona Coffee") >= 5);
+});
+
+test("word order: dish soap is a soap, a soap dish a dish", () => {
+  assert.match(top("dish soap").items[0].name, /^Dawn Ultra Dish Soap/);
+  assert.equal(top("soap dish").items[0].name, "Mainstays Soap Dish");
+});
+
+test("a word that is only part of a brand, or a brand in another department, does not lead", () => {
+  assert.match(top("razors").items[0].name, /Disposable Razors/, "razors, not the scooter brand Razor");
+  assert.match(top("corn").items[0].name, /Whole Kernel Corn/, "canned corn, not the pet treat brand Pup Corn");
+  assert.match(top("pup corn").items[0].name, /^PUP CORN/, "the brand named whole still finds it");
+});
+
+test("the word as typed comes before a listed synonym of it", () => {
+  assert.match(top("ramen").items[0].name, /Ramen Noodles/, "ramen, not egg noodles");
+  assert.match(top("egg noodles").items[0].name, /Egg Noodles/);
+});
+
+test("one product shows once: a barcode listed twice, and two barcodes nobody could tell apart", () => {
+  const beans = top("green beans").items.filter((it) => it.brand === "The Allens");
+  assert.equal(beans.length, 1, "one row for the two listings of barcode 00034700012247");
+  assert.equal(beans[0].name, "Allens Green Beans 101Oz", "its primary listing, the one a scan answers with");
+  const stuffing = db.search("chicken stuffing", 40).items.filter((it) => it.name === "Great Value Chicken Stuffing 6oz");
+  assert.equal(stuffing.length, 1, "same brand, name, size and price: one row");
+  // nothing is removed from the pack: every barcode still answers a scan
+  for (const upc of [406739799503, 406739799343]) assert.equal(db.lookupUpc(upc).length, 1, `barcode ${upc}`);
+  assert.deepEqual(db.lookupUpc(34700012247).map((it) => it.name), ["Allens Green Beans 101Oz", "Allens Canned Green Beans, 101 oz Can"], "both listings, the primary first");
+});
+
+test("spelling: a misspelled word is corrected before a correctly spelled one is dropped", () => {
+  const r = top("peanut buter");
+  assert.deepEqual(r.corrected, [{ from: "buter", to: "butter" }]);
+  assert.deepEqual(r.dropped, [], "peanut is spelled correctly: never dropped to keep the toy brand Butera");
+  assert.equal(r.relaxed, false);
+  assert.match(r.items[0].name, /Peanut Butter/);
+  const tp = top("toilet papr");
+  assert.deepEqual(tp.corrected, [{ from: "papr", to: "paper" }]);
+  assert.deepEqual(tp.dropped, []);
+  assert.match(tp.items[0].name, /Toilet Paper/, "toilet paper, not paprika without the word toilet");
+});
+
+test("spelling: a word only a few listings carry, one letter from a common one, searches the common one as well", () => {
+  const r = top("spagetti");
+  assert.deepEqual(r.corrected, [{ from: "spagetti", to: "spaghetti" }]);
+  assert.equal(r.items[0].name, "Great Value Spaghetti, 16 oz");
+  assert.ok(r.items.some((it) => it.name === "Gia Russa Thin Spagetti, 32 oz"), "the listing spelled as typed is still there");
+  assert.match(top("tomatoe sauce").items[0].name, /^Hunt's Tomato Sauce/, "tomatoe is tomato, not only the start of tomatoes");
+  const none = top("spagheti");                                  // matches nothing as typed
+  assert.deepEqual(none.corrected, [{ from: "spagheti", to: "spaghetti" }]);
+  assert.equal(none.fuzzy, true);
+  assert.deepEqual(top("spaghetti").corrected, [], "a correctly spelled word is left alone");
+  assert.deepEqual(top("butera").corrected, [], "and so is a rare word typed whole (the brand Butera)");
+});
+
+test("spelling: with nothing to correct it to, the word that is not a word goes, not the real one", () => {
+  const r = top("peanut bute");
+  assert.deepEqual(r.dropped, ["bute"]);
+  assert.match(r.items[0].name, /Peanut Butter/);
+  const two = top("peanut papir");                              // one letter from "paper", which no peanut listing carries
+  assert.deepEqual(two.dropped, ["papir"], "the guess goes, peanut stays");
+  assert.deepEqual(two.corrected, []);
+  assert.match(two.items[0].name, /Peanut/);
+});
+
+test("the gold set can say how high and how plain the right item must be: top, first, top3, distinct (tools/gold.mjs)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sfb-gold-"));
+  const queries = [
+    { q: "green beans", all: ["green beans"], top: 1, first: { max_price: 1.5 }, top3: { single: true, max_size: [16, "oz"], not: ["allens"] }, distinct: true },
+    { q: "tomato sauce", all: ["tomato sauce"] },                                               // an entry without the new keys: the top 3, as before
+    { q: "green beans 101 oz", all: ["green beans"], top: 1, first: { max_price: 1.5 }, top3: { max_size: [16, "oz"], not: ["allens"] } },
+    { q: "hunts tomato sauce", all: ["(6 pack)"], top: 1 },
+    { q: "green beans pack of 12", all: ["green beans"], top3: { single: true } },
+  ];
+  fs.writeFileSync(path.join(dir, "gold.json"), JSON.stringify({ queries }));
+  execFileSync(process.execPath, [path.join(APP, "tools", "gold.mjs"), "--db", packDir, "--gold", path.join(dir, "gold.json"), "--json", path.join(dir, "out.json"), "--block", "0"], { stdio: "ignore" });
+  const out = JSON.parse(fs.readFileSync(path.join(dir, "out.json"), "utf8"));
+  assert.equal(out.total, 5); assert.equal(out.passed, 2, "the ordinary can first passes; so does the plain entry");
+  const why = Object.fromEntries(out.misses.map((m) => [m.q, m.why.join("; ")]));
+  assert.match(why["green beans 101 oz"], /the first result \$5\.58 is over \$1\.5/);
+  assert.match(why["green beans 101 oz"], /result 1 101 oz is over 16 oz/);
+  assert.match(why["green beans 101 oz"], /result 1 contains “allens”/);
+  assert.equal(why["hunts tomato sauce"], "found at 2, wanted in the top 1");
+  assert.match(why["green beans pack of 12"], /result 1 is a multipack or case/);
 });

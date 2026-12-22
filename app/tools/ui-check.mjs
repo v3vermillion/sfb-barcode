@@ -1072,7 +1072,7 @@ await scenario(["A3"], "Update now keeps the focus", async (set) => {
   check("A3", "the focus stays on the banner's button while it checks", st.act === "update", JSON.stringify(st));
 });
 
-await scenario(["A6", "D4"], "results: announcements and the meta line", async (set) => {
+await scenario(["A6", "D4", "Q1"], "results: announcements and the meta line", async (set) => {
   const env = set(await open({}));
   const { page } = env;
   await page.fill("#q", "zzqqxx"); await settle(page, 1100);
@@ -1080,6 +1080,12 @@ await scenario(["A6", "D4"], "results: announcements and the meta line", async (
   await page.fill("#q", "corn 99 oz"); await settle(page, 900);
   const m = await rect(page, "#resultsMeta"), r = await rect(page, "#results");
   check("D4", "the closest-match line is not clipped by the dock", m && r && m.b <= r.b + 0.5, `meta bottom ${m?.b} results bottom ${r?.b}`);
+  // a misspelled word: the line names the word typed and the word searched in its place, and the results are for that word
+  await page.fill("#q", "cherios"); await settle(page, 1100);
+  const sp = await page.evaluate(() => ({ meta: document.getElementById("resultsMeta").textContent, first: document.querySelector("#list .row")?.textContent || "", live: document.getElementById("resultsLive").textContent }));
+  check("Q1", "a corrected spelling names both words: what was typed and what was searched", /“cherios” corrected to “cheerios”/.test(sp.meta) && /cheerios/i.test(sp.first), `${sp.meta} | ${sp.first.slice(0, 60)}`);
+  const m2 = await rect(page, "#resultsMeta"), r2 = await rect(page, "#results");
+  check("Q1", "the line fits above the dock and is announced with the count", m2 && r2 && m2.b <= r2.b + 0.5 && /“cherios” corrected to “cheerios”/.test(sp.live), `meta bottom ${m2?.b} results bottom ${r2?.b} | ${sp.live}`);
 });
 
 for (const [w, h] of [[320, 568], [390, 844]]) {
