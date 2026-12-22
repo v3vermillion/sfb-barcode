@@ -1,7 +1,8 @@
 name: tests
 
 # Python (crawler) and app unit tests on every pull request and on pushes to main.
-# A failure on main opens the "[tests-failed]" alert issue; the next green run on main closes it.
+# A failure on main opens the "[tests-failed]" alert issue; the next green run on main closes it. A cancelled run does
+# neither: the run that replaced it decides.
 
 on:
   pull_request:
@@ -144,7 +145,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Alert tests-failed
-        if: needs.python.result != 'success' || needs.app.result != 'success' || needs.app-ui.result != 'success'
+        # only a job that ran and failed: a run that a newer push to main cancelled (concurrency above) says nothing about the
+        # code, and the newer run decides (issue #65 was opened by four cancelled jobs, 2026-12-22)
+        if: needs.python.result == 'failure' || needs.app.result == 'failure' || needs.app-ui.result == 'failure'
         uses: ./.github/actions/alert
         with:
           key: tests-failed
