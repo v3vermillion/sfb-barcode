@@ -59,7 +59,7 @@ Required repository secrets (Settings → Secrets and variables → Actions):
   (the gate says so). A snapshot approved by hand or published under the grace was not reviewed, so the next candidate is
   judged in full. About $0.25 a review at 2026 Sonnet prices; a few dollars a year.
   Without it a finished snapshot holds and the `[review-key-invalid]` (the review API call was rejected: 401 invalid or revoked key, or 403 no permission -> replace the secret), `[review-credits]` (out of Anthropic credits -> add credits; auto-reload is off), `[review-key-missing]`, `[review-model]` (the review model is retired and no replacement could be listed -> set the `SFB_REVIEW_MODEL` variable) issue says so; `sample_review.required=false` in
-  `data/gates.json` waives the review. Nothing holds forever: after `sample_review.unavailable_grace_days` (2; 21 until 2026-12-22) of the review
+  `data/gates.json` waives the review. Nothing holds forever: after `sample_review.unavailable_grace_days` (21) of the review
   being unable to run at all, a candidate that passes every deterministic gate publishes without it and the review issue stays
   open (`state/review-outage.json` on the data-store branch records since when). A retired review model (HTTP 404) is replaced by the newest
   `claude-sonnet-*` the key lists (`GET /v1/models`), recorded as `model_fallback` in the verdict.
@@ -95,14 +95,14 @@ app keeps the last published price list and no other job stops (tests/test_ci.py
 
 | Issue | Meaning | What the pipeline does by itself | Is a person ever needed |
 |---|---|---|---|
-| `[review-credits]` | the Anthropic account is out of credits, so the sample review cannot run | tries the review again every 6 hours; after 2 days publishes a list that passes every other gate without it | The owner: money. Buy credits ("Phone steps") |
+| `[review-credits]` | the Anthropic account is out of credits, so the sample review cannot run | tries the review again every 6 hours; after 21 days publishes a list that passes every other gate without it | The owner: money. Buy credits ("Phone steps") |
 | `[review-key-missing]` | `ANTHROPIC_API_KEY` is not set | as above | The owner: a credential. Create the key and add the secret ("Phone steps") |
 | `[review-key-invalid]` | the key was rejected (401) or lacks permission (403) | as above | The owner: a credential. Replace the secret ("Phone steps") |
 | `[walmart-key]` | Walmart refuses the key (401/403), the `WM_*` secrets are missing, or every run has been rate limited for 3 days | the run does not fail; jobs that call Walmart wait, the others go on; one call tries again every 6 hours and the issue closes when Walmart answers | The owner: a credential or a Walmart decision ("Phone steps") |
 | `[cloudflare-token]` | the app deploy has no Cloudflare token or Cloudflare rejects it | nothing is uploaded, the live app keeps its build; every later pipeline run tries the deploy again | The owner: a credential. A token without expiry ("Phone steps") |
 | `[gates-hold]` | the gates held the same department in two crawls in a row (the report is in the issue) | the first hold opens nothing: the rest publishes, the held departments keep their published prices and are crawled afresh after 7 days | No. The automatic repair reads the report; `plan=approve` still overrides |
 | `[crawl-truncated]` | a department ended far short of Walmart's page count, or its id was refused, in two crawls in a row | the first time opens nothing: the department is set aside, the rest publishes, and it is crawled again after 7 days | No. If it repeats it needs a `split` or a corrected node id ("Crawl scope edits"): crawl scope, so a pull request |
-| `[review-model]` | the review model is gone and no replacement could be listed | lists the current models and takes the newest; after 2 days publishes without the review | No. Set the `SFB_REVIEW_MODEL` variable |
+| `[review-model]` | the review model is gone and no replacement could be listed | lists the current models and takes the newest; after 21 days publishes without the review | No. Set the `SFB_REVIEW_MODEL` variable |
 | `[pipeline-failed]` | a run failed twice, or one job keeps crashing | a failed run is run again once (retry.yml); a job that crashes twice in a row is stepped over and tried again every 6 hours while the other jobs go on | No. The issue names the job and its error |
 | `[audit-failed]` | the weekly audit could not run in 12 tries (3 days) | retries every 6 hours; a 401/403 goes to `[walmart-key]` instead | No |
 | `[stale-prices]` | the published prices are older than `stale_days` and no new list is on its way (or older than twice that) | starts every refresh itself; says nothing while a crawl or build is under way | No. The other open issues say what stops it |

@@ -36,7 +36,7 @@ LABEL = "pipeline-alert"
 MARK = "<!-- sfb-alert-reminder -->"          # how a reminder comment is recognised
 DEFAULTS = {"remind_after_days": 7, "remind_every_days": 7, "mention": [], "quiet_hours_utc": [1, 12]}
 SECRETS = "this repository on github.com in the phone's browser > Settings > Secrets and variables > Actions"
-GRACE = "A price list that passes every other check is published without the sample review after two days."
+GRACE = "A price list that passes every other check is published without the sample review after three weeks (`sample_review.unavailable_grace_days`)."
 # who: "owner" = it needs the owner personally (money, a credential only they can create, a Walmart decision);
 #      "auto"  = everything else: never a mention, never a reminder.
 # steps (owner kinds): what to do, short enough for a phone. meanwhile: what happens while the issue is open. For every

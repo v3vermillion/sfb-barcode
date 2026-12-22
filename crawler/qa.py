@@ -50,7 +50,7 @@ DEFAULTS = {
     "category_count_min_rows": 200,
     "sample_review": {"required": True, "max_junk_rate": 0.05, "hard_max_junk_rate": 0.10, "confidence": 0.95,
                       "sample_size": 600, "batch_size": 300,    # held on evidence, not a point estimate (review.decide)
-                      "unavailable_grace_days": 2,              # review unavailable this long: publish on the other gates
+                      "unavailable_grace_days": 21,             # review unavailable this long: publish on the other gates
                       "new_rows_only": True, "min_new_rows": 50},  # review what the reviewed snapshot did not have
     "audit_sample": 500,
     "audit_per_department": 30,         # extra rows per department each audit, so each department's drift is measured

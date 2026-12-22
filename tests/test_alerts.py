@@ -88,7 +88,7 @@ class Remind(unittest.TestCase):
         self.assertEqual(n, 51); self.assertTrue(body.startswith(alerts.MARK))
         self.assertIn("@someone reminder 1: this alert has been open for **61 days** and it needs you personally", body)
         self.assertIn("**This one needs you (money). On your phone:**", body); self.assertIn("1. Open console.anthropic.com", body)
-        self.assertIn("Meanwhile: A price list that passes every other check is published without the sample review after two days.", body)
+        self.assertIn("Meanwhile: A price list that passes every other check is published without the sample review after three weeks (`sample_review.unavailable_grace_days`).", body)
         self.assertIn("next reminder comes in 7 days", body)
         paths = [c[3] for c in gh.calls]
         self.assertEqual(paths, ["repos/someone/some-repo/issues", "repos/someone/some-repo/issues/51/comments",

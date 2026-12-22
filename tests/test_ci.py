@@ -1481,8 +1481,8 @@ class NobodyIsNeeded(PlanBase):
         old = {**manifest(3), "departments": {d["name"]: {"crawled": iso(31)} for d in ci._scope()}}
         self.assertEqual(ci.decide_from(dict(held, manifest=old, audit={"checked": iso(0)}), NOW), "start-refresh",
                          "every department but the held one is crawled when due")
-        # and the held candidate itself publishes without the review after the grace: two days
-        self.assertEqual(self.qa.gates_config()["sample_review"]["unavailable_grace_days"], 2)
+        # and the held candidate itself publishes without the review after the grace (the owner's value: 21 days)
+        self.assertEqual(self.qa.gates_config()["sample_review"]["unavailable_grace_days"], 21)
 
     def test_walmart_refuses_the_key_or_the_key_is_missing(self):
         # [walmart-key]
@@ -1838,7 +1838,7 @@ class OtherPlans(PlanBase):
             # money or a credential: the owner's, so the issue starts with steps for a phone, on the first hold
             self.assertTrue(self.body(o).startswith("**This one needs you ("), kind); self.assertIn("console.anthropic.com", self.body(o))
         self.assertIn("review-credits", ci.PUBLISH_RESOLVES); self.assertIn("review-key-invalid", ci.PUBLISH_RESOLVES)
-        self.assertIn("2 days, the candidate publishes on the deterministic gates alone", self.body(o))
+        self.assertIn("21 days, the candidate publishes on the deterministic gates alone", self.body(o))
 
     def test_finish_hold_on_a_retired_model_names_the_variable(self):
         self.write("state/run.json", state("built"))
