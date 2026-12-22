@@ -29,7 +29,7 @@ this order of priority:
    item priced, a live check of sampled prices against Walmart, size parsing, per-unit outliers, item and category counts
    against the previous snapshot, price drift, and a sample review of the rows the last reviewed snapshot did not have,
    judged on evidence. A held snapshot opens a `[gates-hold]` issue with the report; the previous snapshot stays live.
-   The 351-query search gold set is checked after a publish, on the app's built pack (deploy-app): below 95% it opens
+   The 382-query search gold set is checked after a publish, on the app's built pack (deploy-app): below 95% it opens
    `[search-gold]`, below 90% the deploy stops and the live site keeps the previous build.
 5. **Publish** to `data-store:build/published/` with a manifest; the price history records what changed
    (docs/HISTORY.md); the newest three publishes are kept as GitHub Releases for rollback. The app deploys itself next.

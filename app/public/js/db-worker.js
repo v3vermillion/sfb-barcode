@@ -179,7 +179,7 @@ async function load({ base, root, manifest, cacheName, filesCache, only }) {
   d.N = d.shards.reduce((a, S) => a + (S ? S.N : 0), 0);
   d.loadMs = Math.round(performance.now() - t0);
   db = d;
-  tokCache.clear();
+  tokCache.clear(); listingCache.clear();
   setTimeout(warm, 0);
   return { items: d.N, upcs: d.shards.reduce((a, S) => a + (S ? S.upcKeys.length : 0), 0), tokens: d.shards.reduce((a, S) => a + (S ? S.dict.length : 0), 0),
     equivalents: d.eqKeys.length, loadMs: d.loadMs, shards: d.shards.filter(Boolean).map((S) => S.shardId), pending: all.filter((sh) => !opened.has(sh.id)).map((sh) => sh.id) };
@@ -324,6 +324,7 @@ function expand(tokens) {
     if (SYN.has(t)) for (const w of SYN.get(t)) alts.add(w);
     if (t.length >= 4 && t.endsWith("ies")) alts.add(t.slice(0, -3) + "y");
     else if (t.length >= 6 && /(ches|shes|sses|xes|zes|oes)$/.test(t) && hasExactToken(t.slice(0, -2))) alts.add(t.slice(0, -2));   // boxes, tomatoes, dishes — only when the stem is a real word
+    else if (t.length >= 6 && t.endsWith("oe") && hasExactToken(t.slice(0, -1))) alts.add(t.slice(0, -1));   // "tomatoe soup", "potatoe chips": the singular, not only the plural it is a prefix of
     else if (t.length >= 4 && t.endsWith("s")) alts.add(t.slice(0, -1));
     groups.push({ alts: [...alts], src: t });
   }
@@ -360,6 +361,56 @@ function fuzzyAlternatives(t) {
   tryAdd(t + "s");
   return [...out].slice(0, 12);
 }
+
+// ---------------------------------------------------------------- spelling (owner's review, 2026-12-22)
+// "peanut buter" must not lose "peanut" to keep a toy brand named Butera, and "spagetti" must not stop at the two
+// listings misspelled the same way. A typed word is read as a misspelling by the numbers only: how many listings carry
+// it against how many carry a word one letter away.
+//   rare:  a word at most `rareMax` listings carry, one letter from a word at least `rareTimes` as common (and `minListings`),
+//          also searches that word, as long as it leaves something to show with the other words typed.
+//   stuck: when no listing has every word, a word at most `stuckMax` listings carry is corrected to a word at least
+//          `stuckTimes` as common that frees a result, before any word is dropped.
+const SPELL = { minLength: 4, rareMax: 20, rareTimes: 200, minListings: 500, stuckMax: 500, stuckTimes: 20 };
+const listingCache = new Map();    // word -> listings carrying it; cleared with the pack
+const postingsIn = (S, a, b) => { let n = 0; for (let i = a; i < b; i++) if (!(S.postings[i] & 0x80)) n++; return n; };   // every posting ends in a byte below 0x80
+/** How many listings carry a word: as typed (a prefix, the way the search matches it) or, with `whole`, as that very
+ * word. Read off the posting lists without building a bitset; the prefix count stops past `cap` (a posting is at most
+ * 3 bytes, so a long list is over the cap without a scan). */
+function listingsWith(word, cap = Infinity, whole = false) {
+  const key = whole ? word + "\x1F=" : cap === Infinity ? word : word + "\x1F" + cap;
+  let n = listingCache.get(key);
+  if (n !== undefined) return n;
+  n = 0;
+  for (const S of db.shards) {
+    if (!S) continue;
+    const [lo, hi] = whole ? [lowerBoundStr(S, word), 0] : dictRange(S, word);
+    if (whole) { if (lo < S.dict.length && S.dict[lo] === word) n += postingsIn(S, S.postOff[lo], S.postOff[lo + 1]); continue; }
+    if (hi <= lo) continue;
+    const a = S.postOff[lo], b = S.postOff[hi];
+    if (b - a > 3 * cap) { n = cap + 1; break; }
+    n += postingsIn(S, a, b);
+    if (n > cap) break;
+  }
+  if (listingCache.size > 5000) listingCache.clear();
+  listingCache.set(key, n);
+  return n;
+}
+/** Words of the price list one edit from `t` that at least `min` listings carry, most common first (at most `keep`). */
+function spellings(t, min, keep = 3) {
+  const out = new Map();
+  const letters = "abcdefghijklmnopqrstuvwxyz";
+  const tryAdd = (s) => { if (s.length >= SPELL.minLength && s !== t && !out.has(s)) { const n = listingsWith(s, Infinity, true); if (n >= min) out.set(s, n); } };
+  for (let i = 0; i < t.length; i++) {
+    tryAdd(t.slice(0, i) + t.slice(i + 1));
+    if (i < t.length - 1) tryAdd(t.slice(0, i) + t[i + 1] + t[i] + t.slice(i + 2));
+    for (const c of letters) { tryAdd(t.slice(0, i) + c + t.slice(i + 1)); tryAdd(t.slice(0, i) + c + t.slice(i)); }
+  }
+  for (const c of letters) tryAdd(t + c);
+  return [...out].sort((a, b) => b[1] - a[1]).slice(0, keep).map(([w]) => w);
+}
+// a word that may be read as a misspelling: typed as a plain word, long enough, not one the query vocabulary already knows
+// (nor one already corrected, or already searched as the words one letter away because it matched nothing)
+const correctable = (g) => g.src.length >= SPELL.minLength && /^[a-z]+$/.test(g.src) && !ABBREV[g.src] && !SYN.has(g.src) && !g.fixed && !g.guess;
 
 function collect(bitsets, limit, mask = null, skip = null) {
   // AND all bitsets (and the mask) and collect ranks in ascending (= best-first) order
@@ -419,9 +470,81 @@ function otherStoreBrand(tokens) {
   return null;
 }
 
+// ---------------------------------------------------------------- the everyday item (owner's review, 2026-12-22)
+// A plain word ("green beans", "tuna", "dish soap") must lead with what a donor most likely gave: the ordinary single
+// unit, on the home store's shelf, the store brand and the best-known brands first. The weights below were set on the
+// published list (2.36M items) against the search gold set; docs/DECISIONS.md 2026-12-22 has the measurements.
+const SHELF = { unavailable: 0.9, homeStore: 0.4, order: 1.5, core: 0.4, first: 0.8 };
+// 1 for the first hundredth of a department (its staples: the pack's order cannot tell them apart reliably; at least its
+// first 100 listings), falling by the logarithm of the rank to 0 at the department's last listing
+const orderShare = (r, n) => { const top = Math.max(100, n / 100); return r <= top ? 1 : Math.log(n / r) / Math.log(n / top); };
+// two query words side by side in the name: in the order typed, or the other way round ("Soap Dish" for "dish soap")
+const ORDER = { typed: 0.6, reversed: 0.8 };
+// the listing carries the word as typed, not only a listed synonym of it
+const SYNONYM_TYPED = 1;
+// Price and unit price against the ordinary item of the kind. Free up to `from` times the ordinary one, then `per` for
+// every doubling, at most `max`; a price over the line also loses `dollars.per` for every dollar over it (what an
+// over-valued donation costs is counted in dollars: a $15.82 box of coffee pods beside a $7.50 bag is further out than
+// a $1.37 noodle cup beside a $0.64 one). A case of 12 at $55 beside a $1.50 can loses 4, the most; a food-service can
+// at four times the price 3 to 4; a premium jar at four times the price per ounce another 0.85.
+// noSize: nothing says how much it is where the others do; pack: a multipack where the single unit is the rule;
+// home: the listing is shelved where most of the kind are.
+const TYPICAL = { minRef: 5, at: 0.25, price: { from: 1.25, per: 2, max: 3 }, dollars: { per: 0.1, max: 1 }, unit: { from: 1.5, per: 0.6, max: 1.5 }, noSize: 0.8, pack: 0.5, home: 0.5 };
+// unit index (UNIT_NAME) -> [dimension, factor]: weights in oz (1), volumes in fl oz (2), counts (3)
+const UNIT_DIM = [null, [1, 1], [2, 1], [1, 16], [3, 1], [1, 0.035274], [1, 35.274], [2, 0.033814], [2, 33.814], [2, 128], [2, 32], [2, 16]];
+const quantile = (a, f) => { a.sort((x, y) => x - y); return a[Math.floor(f * (a.length - 1))]; };
+const over = (ratio, rule) => (ratio > rule.from ? Math.min(rule.max, rule.per * Math.log2(ratio / rule.from)) : 0);
+
+/** The ordinary item among the listings given: the lower quartile of their price and of their unit price (per ounce,
+ * fluid ounce or piece). The lower quartile, not the middle: on the shelf the basic item is outnumbered by its flavours,
+ * organic and family-size variants and is the cheapest of them (canned chicken: median $28.32 because of the 12-packs,
+ * lower quartile $2.72). */
+function ordinaryOf(ref) {
+  const unit = [0, 0, 0, 0];
+  for (const d of [1, 2, 3]) {
+    const of = ref.filter((x) => x.dim === d);
+    if (of.length >= 3) unit[d] = quantile(of.map((x) => x.it.priceCents / x.qty), TYPICAL.at);
+  }
+  return { cents: quantile(ref.map((x) => x.it.priceCents), TYPICAL.at), unit, sized: ref.filter((x) => x.dim).length / ref.length, single: ref.filter((x) => x.it.pack <= 1).length / ref.length, n: ref.length };
+}
+
+/** Second pass over the scored candidates of a plain query (no number typed): a listing far above the ordinary price
+ * or unit price of its kind (a case, a multipack, a food-service can, a premium jar) goes after the ordinary one.
+ * The listings to go by are those that are what the query names (head noun) and can be bought today; when too few are,
+ * those that are what it names, then those carrying every word. Each listing is measured against its own category when
+ * that has enough of them (a dog food named "Chicken & Rice" says nothing about the price of rice), else against all. */
+function everyday(scored) {
+  const usable = (x) => x.it.priceCents > 0 && !x.it.retired;
+  let ref = null;
+  for (const pick of [(x) => x.headHit && !x.it.unavailable, (x) => x.headHit, (x) => x.exactAll && !x.it.unavailable, (x) => x.exactAll]) {
+    const r = scored.filter((x) => usable(x) && pick(x));
+    if (r.length >= TYPICAL.minRef) { ref = r; break; }
+  }
+  if (!ref) return;
+  const all = ordinaryOf(ref), byCat = new Map();
+  for (const x of ref) { const a = byCat.get(x.it.cat); if (a) a.push(x); else byCat.set(x.it.cat, [x]); }
+  // where the item is shelved: the category holding the most of them ("corn" is canned corn before popping corn, "jelly"
+  // the spread before petroleum jelly)
+  let home = 0, most = 0;
+  for (const [c, a] of byCat) { if (a.length > most) { most = a.length; home = c; } byCat.set(c, a.length >= TYPICAL.minRef ? ordinaryOf(a) : null); }
+  if (most * 3 < ref.length) home = 0;        // no category holds a third of them: nowhere in particular
+  for (const x of scored) {
+    const it = x.it, o = byCat.get(it.cat) || all;
+    let pen = over(it.priceCents / o.cents, TYPICAL.price);
+    if (pen) pen += Math.min(TYPICAL.dollars.max, TYPICAL.dollars.per * (it.priceCents - TYPICAL.price.from * o.cents) / 100);
+    if (x.dim && o.unit[x.dim]) pen += over(it.priceCents / x.qty / o.unit[x.dim], TYPICAL.unit);
+    else if (!x.dim && o.sized >= 0.7) pen += TYPICAL.noSize;       // nothing says how much it is, where the others do
+    if (it.pack > 1 && o.single >= 0.7) pen += TYPICAL.pack;        // a multipack where the single unit is the rule
+    x.s -= pen;
+    if (home && it.cat === home) x.s += TYPICAL.home;
+  }
+}
+
 function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst = false, joined = [], brandHome = 0) {
   const nums = numberTokens(qTokens);
   const homes = homeCategories(S, groups);
+  // the typed words that have listed synonyms (units aside): typed[gi] starts with the word itself
+  const asTyped = typed ? typed.map((w) => { const src = w.values().next().value; return SYN.has(src) && !UNIT_WORDS.has(src) ? src : null; }) : [];
   const scored = ranks.map((r) => {
     const it = itemOf(S, r);
     const { toks, brandToks, brandJoined, head } = itemTokens(it.rank, it);
@@ -438,7 +561,8 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     // coverage: how much of the item's content (brand, numbers and unit words aside) the query explains.
     // "Peanut Butter 16 oz" (2/2) beats "Peanut Butter Cookies 12 ct" (2/3) for the query "peanut butter".
     const content = toks.filter((t) => !/^\d/.test(t) && !UNIT_WORDS.has(t) && !brandToks.includes(t));
-    s += 1.5 * Math.min(1, matched / Math.max(1, content.length));
+    // (a listing that is nothing but its brand, "RAGÚ · RAGU'", explains itself by half)
+    s += content.length ? 1.5 * Math.min(1, matched / content.length) : 0.75;
     // the brand counts only when the query names all of it: "tomato sauce" is not a search for the Jersey Tomato brand,
     // "soy sauce" not for Soy Vay
     // brand words must be typed whole ("hot" is not the brand Hotel Doggy), except the word still being typed
@@ -447,9 +571,10 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     const namesBrand = (g) => brandToks.some((b) => covers(g, 0, b)) || brandJoined.some((j) => covers(g, 0, j));
     // after another chain's brand is set aside the rest names a product, never a brand ("sweet harvest peach slices" is
     // canned peaches, not the skin-care brand Peach Slices)
+    const brandNamed = brandToks.length > 0 && groups.length > 0 && namesBrand(groups[0])
+      && (brandToks.every((b) => groups.some((g, gi) => covers(g, gi, b))) || brandJoined.some((j) => groups.some((g, gi) => covers(g, gi, j))));
     if (ownBrandFirst) { /* no brand credit */ }
-    else if (brandToks.length && groups.length && namesBrand(groups[0])
-        && (brandToks.every((b) => groups.some((g, gi) => covers(g, gi, b))) || brandJoined.some((j) => groups.some((g, gi) => covers(g, gi, j))))) s += 1.5;
+    else if (brandNamed) s += 1.5;
     // a product line named without its maker: "oven fry" is the brand Kraft Oven Fry, the words after the company name
     else if (brandToks.length >= 3 && groups.length >= 2 && covers(groups[0], 0, brandToks[1])
         && brandToks.slice(1).every((b) => groups.some((g, gi) => covers(g, gi, b)))) s += 1.5;
@@ -457,6 +582,8 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     // for "bananas", "Heinz Ketchup, 20 oz" for "ketchup"), not a product made with it ("Banana Pouch")
     // (the word as typed or a listed synonym, not its singular: "Chocolate Chip" cookies are not "chocolate chips")
     if (typed && content.length && content.every((t) => PLAIN_QUALIFIERS.has(t) || typed.some((w, gi) => w.has(t) || (gi === lastG && [...w].some((x) => t.startsWith(x)))))) s += 1.2;
+    // the word as typed before a listed synonym of it: "soda" is a soda before a Funko "POP", "ramen" before egg noodles
+    if (typed) for (const w of asTyped) if (w && (tokSet.has(w) || tokSet.has(w + "s") || (w.endsWith("s") && tokSet.has(w.slice(0, -1))))) s += SYNONYM_TYPED;
     for (const j of joined) if (tokSet.has(j)) s += 1.5;   // the brand typed as two words: "red pack" is Redpack, not a Red Gold 6 pack
     for (const n of nums) { if ((it.size && Math.abs(it.size - n) < 0.01) || it.pack === n) s += 1.2; }
     s -= 0.03 * Math.max(0, toks.length - groups.length);
@@ -464,9 +591,22 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     let first = -1, last = -1;
     for (const g of groups) { const pos = toks.findIndex((t) => g.some((a) => t.startsWith(a))); if (pos >= 0) { if (first < 0 || pos < first) first = pos; if (pos > last) last = pos; } }
     if (first >= 0 && groups.length > 1) s += 1.2 * groups.length / Math.max(groups.length, last - first + 1);
+    // ... and in the order typed: "dish soap" is a soap, "Soap Dish" a dish (owner's review, 2026-12-22). A listing that
+    // has two of the words the other way round and is named by the one typed first is not what the query names.
+    let otherThing = false;
+    for (let gi = 0; gi + 1 < groups.length; gi++) {
+      const a = groups[gi], b = groups[gi + 1];
+      let inOrder = false, reversed = false;
+      for (let p = 0; p + 1 < toks.length && !inOrder; p++) {
+        if (a.includes(toks[p]) && b.includes(toks[p + 1])) inOrder = true;
+        else if (b.includes(toks[p]) && a.includes(toks[p + 1])) reversed = true;
+      }
+      if (inOrder) s += ORDER.typed;
+      else if (reversed) { s -= ORDER.reversed; if (head && a.includes(head) && !b.includes(head)) otherThing = true; }
+    }
     for (const h of homes) if (h && h === it.cat) s += 0.8;
     if (brandHome && it.cat === brandHome) s += 2;
-    const headHit = !!head && groups.some((g) => g.some((a) => head === a || (a.length >= 4 && head.startsWith(a))));
+    const headHit = !!head && !otherThing && groups.some((g) => g.some((a) => head === a || (a.length >= 4 && head.startsWith(a))));
     if (headHit) s += 1.6;
     else if (head && toks.length) s -= 0.6;          // the query's words only describe it: a diaper *bag*, a tomato *basket*
     // Walmart's own brand is the same price tier as another chain's store brand: first when the query named one, but only
@@ -475,12 +615,20 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     // (or carries every word: "giant eagle honey nut toasted oats" is Great Value Honey Nut Toasted Oats Cereal)
     if (it.storeBrand) s += ownBrandFirst && (headHit || exact === groups.length) && S.tier !== "more" ? 3 : 0.3;
     const aud = AUDIENCE_CATS.get(it.cat);
-    if (aud && !qTokens.some((t) => aud.test(t)) && !namesBrand(groups[0])) s -= 2.5;
+    // (the brand named whole: "corn" is not a search for the pet treat brand Pup Corn)
+    if (aud && !qTokens.some((t) => aud.test(t)) && !brandNamed) s -= 2.5;
     if (it.retired) s -= 1.5;
-    if (it.unavailable) s -= 0.4;
-    s -= (r / S.N) * 0.8;             // rank within the shard as the final tiebreaker
-    if (globalThis.SFB_SCORE_DEBUG) it._score = Math.round(s * 100) / 100;
-    return { it, s };
+    // what a donor most likely bought (owner's review, 2026-12-22): an item Walmart itself has in stock, at the home store
+    // where its shelf price is known, ahead of a listing nobody can buy today; then the pack's own order, which puts the
+    // store brand and the most reviewed listings first. The order counts on a log scale: the first few hundred of a
+    // department are its staples, the difference between the 30,000th and the 60,000th says little. Food and essentials
+    // come before durable goods that share the word, and the food bank's first department (the pack lists departments in
+    // the order of data/categories.json: Food) before the others ("jelly" is grape jelly, "water" drinking water).
+    if (it.unavailable) s -= SHELF.unavailable; else if (it.storePrice) s += SHELF.homeStore;
+    s += SHELF.order * orderShare(r, S.N);
+    if (S.tier !== "more") s += S === db.shards[0] ? SHELF.core + SHELF.first : SHELF.core;
+    const u = UNIT_DIM[S.unit[r]];
+    return { it, s, headHit, exactAll: exact === groups.length, dim: u && it.size ? u[0] : 0, qty: u && it.size ? it.size * u[1] * (it.pack > 1 ? it.pack : 1) : 0 };
   });
   return scored;
 }
@@ -539,15 +687,36 @@ function brandCategory(altsList) {
   return seen >= 2 && n / seen >= 0.6 ? best : 0;
 }
 
+/** The first `limit` results with every product once: a barcode listed twice shows its primary listing (the one a scan
+ * answers with), and two listings nobody could tell apart on the screen (same brand, name, size and price under two
+ * barcodes) show the better ranked. Both stay in the pack, so a scan of either barcode still finds its own row. */
+function distinct(scored, limit) {
+  const seenUpc = new Set(), seenLook = new Set(), out = [];
+  for (const x of scored) {
+    if (out.length >= limit) break;
+    let it = x.it;
+    if (it.upc) {
+      if (seenUpc.has(it.upc)) continue;
+      seenUpc.add(it.upc);
+      if (!it.primary) { const p = scored.find((y) => y.it.primary && y.it.upc === it.upc); if (p) it = p.it; }
+    }
+    const look = `${it.brand}\x1F${it.name}\x1F${it.size}\x1F${it.unit}\x1F${it.pack}\x1F${it.priceCents}`.toLowerCase();
+    if (seenLook.has(look)) continue;
+    seenLook.add(look);
+    out.push(it);
+  }
+  return out;
+}
+
 // baby food and pet food carry the same flavour words as people food ("roasted chicken rice", "sweet corn"): they rank
 // first only when the query says it is for a baby or a pet, or names the item's brand (owner's food-bank photos 16-20)
-const AUDIENCE_CATS = new Map([[13, /^(baby|babies|infant|toddler|newborn|puree|purees|formula|stage|kids?)$/], [19, /^(dog|dogs|puppy|puppies|cat|cats|kitten|kittens|pet|pets|bird|fish|hamster|kibble|treats?|chews?|litter)$/]]);
+const AUDIENCE_CATS = new Map([[13, /^(baby|babies|infant|toddler|newborn|puree|purees|formula|stage|kids?|diapers?|pacifiers?|teethers?|sippy)$/], [19, /^(dog|dogs|puppy|puppies|cat|cats|kitten|kittens|pet|pets|bird|fish|hamster|kibble|treats?|chews?|litter)$/]]);
 const PHRASE_SYN = new Map([["bath tissue", ["toilet", "paper"]], ["bathroom tissue", ["toilet", "paper"]], ["toilet tissue", ["toilet", "paper"]],
   ["toilet paper", ["bath", "tissue"]], ["paper towel", ["kitchen", "towel"]], ["paper towels", ["kitchen", "towels"]]]);
 function search(q, limit = 40) {
   const t0 = performance.now();
   let tokens = tokenize(q).filter(Boolean);
-  if (!tokens.length) return { query: q, items: [], relaxed: false, fuzzy: false, ms: 0, total: 0 };
+  if (!tokens.length) return { query: q, items: [], relaxed: false, fuzzy: false, corrected: [], ms: 0, total: 0 };
   // "kirkland chicken noodle soup": Walmart does not sell Costco's brand, so the brand words are set aside (named in the
   // result, never reported as "not found") and Walmart's own brand ranks first among the matches for the rest
   const other = otherStoreBrand(tokens);
@@ -575,13 +744,29 @@ function search(q, limit = 40) {
   const dropped = [];
   // typo tolerance: a group that matches nothing in any shard gets one-edit alternatives
   if (groups.some((g) => !matches(g))) {
-    groups = groups.map((g) => (matches(g) || /^\d/.test(g.src) ? g : { ...g, alts: [...g.alts, ...fuzzyAlternatives(g.alts[0])] }));
+    // (whole words one letter away, the most common three; any prefix one letter away when there is no such word)
+    groups = groups.map((g) => { if (matches(g) || /^\d/.test(g.src)) return g; const w = g.alts[0].length >= SPELL.minLength ? spellings(g.alts[0], 1) : []; return { ...g, alts: [...g.alts, ...(w.length ? w : fuzzyAlternatives(g.alts[0]))], guess: true }; });
     fuzzy = groups.some((g) => g.alts.length > 1 && matches(g) && !hasAnyToken(g.src) && !SYN.has(g.src) && !ABBREV[g.src]);   // a typo was actually corrected
+  }
+  const corrected = [];      // { from: the word typed, to: the word searched as well }
+  const anyWith = (altsList) => shards.some((S) => { const bs = altsList.map((a) => groupBits(S, a)); return bs.every(Boolean) && collect(bs, 1).length > 0; });
+  // a word hardly any listing carries, one letter from a common one ("spagetti": 2 listings, "spaghetti" 900): that word is
+  // searched as well, when it leaves something to show with the other words ("peanut buter": butter, not Butera toys)
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i];
+    if (!correctable(g) || !matches(g)) continue;
+    const n = listingsWith(g.src, SPELL.rareMax);
+    if (n > SPELL.rareMax) continue;
+    const others = groups.filter((o, j) => j !== i && matches(o)).map((o) => o.alts);
+    const to = spellings(g.src, Math.max(SPELL.minListings, SPELL.rareTimes * n)).find((w) => anyWith([...others, [w]]));
+    if (!to) continue;
+    groups[i] = { ...g, alts: [...g.alts, to], fixed: true };
+    corrected.push({ from: g.src, to }); fuzzy = true;
   }
   // a word that still matches nothing is dropped and named, so the result is flagged, never silently widened
   let live = [];
   for (const g of groups) { if (matches(g)) live.push(g); else if (!dropped.includes(g.src)) { dropped.push(g.src); relaxed = true; } }
-  if (!live.length) return { query: q, items: [], relaxed: false, dropped, fuzzy, otherBrand, ms: performance.now() - t0, total: 0 };
+  if (!live.length) return { query: q, items: [], relaxed: false, dropped, fuzzy, corrected, otherBrand, ms: performance.now() - t0, total: 0 };
   // per shard: the bitset of every live group (null: the word is not in this shard, so nothing here matches all)
   const perShard = shards.map((S) => ({ S, bits: live.map((g) => groupBits(S, g.alts)) }));
   const anyAll = (keep) => perShard.some(({ bits }) => { const bs = bits.filter((_, i) => keep(i)); return bs.every(Boolean) && collect(bs, 1).length > 0; });
@@ -602,11 +787,31 @@ function search(q, limit = 40) {
     for (const p of perShard) p.bits = p.bits.filter((_, j) => j !== pick);
     relaxed = true;
   };
+  // before any word goes, a misspelling is corrected: of the words few listings carry, the rarest that has a far more
+  // common word one letter away with which every word matches ("toilet papr" is toilet paper, not paprika without
+  // "toilet"; "chiken noodle soup" keeps its noodles). A correctly spelled word is never dropped to keep a misspelled one.
+  const respell = () => {
+    const order = live.map((g, i) => [i, correctable(g) ? listingsWith(g.src, SPELL.stuckMax) : Infinity]).filter(([, n]) => n <= SPELL.stuckMax).sort((a, b) => a[1] - b[1]);
+    for (const [i, n] of order) {
+      for (const to of spellings(live[i].src, Math.max(SPELL.minListings, SPELL.stuckTimes * n))) {
+        const bits = perShard.map(({ S }) => groupBits(S, [to]));
+        if (!perShard.some((p, k) => { const bs = p.bits.map((b, j) => (j === i ? bits[k] : b)); return bs.every(Boolean) && collect(bs, 1).length > 0; })) continue;
+        live[i] = { ...live[i], alts: [...live[i].alts, to], fixed: true };
+        perShard.forEach((p, k) => { const b = p.bits[i], add = bits[k]; p.bits[i] = b && add ? b.map((v, w) => v | add[w]) : b || add; });
+        corrected.push({ from: live[i].src, to }); fuzzy = true;
+        return true;
+      }
+    }
+    return false;
+  };
   while (live.length > 1 && !anyAll(() => true)) {
+    if (respell()) continue;
     const counts = live.map((_, i) => perShard.reduce((a, { bits }) => a + (bits[i] ? popcount(bits[i]) : 0), 0));
     const frees = live.map((_, i) => anyAll((j) => j !== i));
     const best = (ok) => { let pick = -1; for (let i = 0; i < live.length; i++) if (frees[i] && ok(i) && (pick < 0 || counts[i] > counts[pick])) pick = i; return pick; };
     let pick = best(isNumber), asBrand = false;
+    // then a word no listing has as typed, or as a whole word (a misspelling nothing above could read), before any real word
+    if (pick < 0) pick = best((i) => !isNumber(i) && (live[i].guess || (live[i].src.length >= SPELL.minLength && !live[i].alts.some(hasExactToken))));
     // a long description ("swanson sipping bone broth beef") keeps its brand: one word too many there is a flavour or
     // variant the brand does not make, and the brand's nearest product is the better match
     if (pick < 0 && live.length <= 4) { pick = best((i) => !isNumber(i) && brandShare(i) >= 0.35); asBrand = pick >= 0; }
@@ -654,9 +859,28 @@ function search(q, limit = 40) {
     }
     scored = scored.concat(scoreCandidates(S, ranks, tokens, alts, typed, !!otherBrand, joined, brandHome));
   }
+  // a number typed (a size, a count) says which one is meant: only a plain query is ranked toward the typical item
+  if (!tokens.some((t) => /^\d/.test(t))) everyday(scored);
+  if (globalThis.SFB_SCORE_DEBUG) for (const x of scored) x.it._score = Math.round(x.s * 100) / 100;
   scored.sort((a, b) => b.s - a.s || a.it.rank - b.it.rank);
-  const items = scored.slice(0, limit).map((x) => x.it);
-  return { query: q, items, relaxed, dropped, fuzzy, otherBrand, total, ms: Math.round((performance.now() - t0) * 100) / 100 };
+  const items = distinct(scored, limit);
+  // a word that matched nothing as typed was searched as the words one letter away: those the results carry are named,
+  // in the order they first appear
+  for (const g of live) {
+    if (!g.guess || !items.length) continue;
+    const whole = [], begun = new Map();      // the words searched instead that the results carry: as a word, or only as the start of one
+    for (const it of items) {
+      const { toks } = itemTokens(it.rank, it);
+      for (const a of g.alts.slice(1)) {
+        if (toks.includes(a)) { if (!whole.includes(a)) whole.push(a); } else if (!begun.has(a)) { const t = toks.find((x) => x.startsWith(a)); if (t) begun.set(a, t); }
+      }
+    }
+    // one name for one word: "peanut" covers "peanuts"; "kleen" is only the start of the "kleenex" the results carry
+    const names = whole.filter((w) => !whole.some((o) => o !== w && w.startsWith(o)));
+    for (const [a, t] of begun) if (!whole.includes(a) && !names.some((w) => w.startsWith(a) || a.startsWith(w))) names.push(hasExactToken(t) ? t : a);
+    for (const to of names.slice(0, 3)) corrected.push({ from: g.src, to });
+  }
+  return { query: q, items, relaxed, dropped, fuzzy, corrected: corrected.filter((c) => !dropped.includes(c.from)), otherBrand, total, ms: Math.round((performance.now() - t0) * 100) / 100 };
 }
 
 // ---------------------------------------------------------------- other sizes
@@ -721,7 +945,7 @@ self.onmessage = async (e) => {
       case "plu": { postMessage({ type: "result", id: m.id, result: db ? lookupPlu(m.code) : { notReady: true } }); break; }
       case "item": { postMessage({ type: "result", id: m.id, result: db ? item(m.rank) : null }); break; }
       case "sizes": { postMessage({ type: "result", id: m.id, result: db ? sizesOf(m.rank, m.limit) : [] }); break; }
-      case "unload": { db = null; loaded.clear(); tokCache.clear(); postMessage({ type: "result", id: m.id, result: true }); break; }
+      case "unload": { db = null; loaded.clear(); tokCache.clear(); listingCache.clear(); postMessage({ type: "result", id: m.id, result: true }); break; }
       default: postMessage({ type: "error", id: m.id, error: "unknown message " + m.type });
     }
   } catch (err) {

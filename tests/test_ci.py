@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 import crawler.ci as ci
+from crawler import alerts
 
 NOW = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
 CFG = {"full_every_days": 30, "core_every_days": 7, "audit_every_days": 7, "identify_every_days": 30,
@@ -105,8 +106,91 @@ class Decide(unittest.TestCase):
             for gs in ("hold", "needs_review", "awaiting_approval"):
                 self.assertEqual(dec(state(st), g=gates(gs)), "none", (st, gs))
 
-    def test_hold_stands_even_when_the_manifest_is_old(self):
-        self.assertEqual(dec(state("needs_review"), man=manifest(100, version="run-0"), g=gates("hold")), "none")
+    def test_a_hold_stops_nothing_else(self):
+        # 2026-12-22: a held candidate used to answer "none" here, and one held department froze every other
+        # department, the weekly audit and the store prices for two months (issues #51, #60)
+        fresh = dict(audit={"checked": iso(1)}, identify={"refreshed": iso(1)})
+        held = state("needs_review", run_id="run-2")
+        man = manifest(100, version="run-0")
+        self.assertEqual(dec(held, man=man, g=gates("hold")), "audit")
+        self.assertEqual(dec(held, man=man, g=gates("hold"), audit=fresh["audit"]), "identify")
+        self.assertEqual(dec(held, man=man, g=gates("hold"), **fresh, store={"store_id": "2266", "due": 5}), "store")
+        self.assertEqual(dec(held, man=man, g=gates("hold"), **fresh), "none")
+
+    def test_a_held_candidate_is_replaced_by_a_fresh_crawl_once_the_hold_is_a_week_old(self):
+        fresh = dict(audit={"checked": iso(1)}, identify={"refreshed": iso(1)})
+        man = manifest(100, version="run-0")
+        g = gates("hold")
+        for days, want in ((0, "none"), (6.9, "none"), (7.1, "start-full"), (60, "start-full")):
+            g["checked"] = iso(days)
+            self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, **fresh), want, days)
+        # the newer of the two stamps counts, the window is schedule.hold_recrawl_days, and a hold nobody can date
+        # (no stamp in gates.json, none in the state) never keeps a crawl from starting
+        g["finalized"] = iso(1)
+        self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, **fresh), "none")
+        self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, cfg={**CFG, "hold_recrawl_days": 0.5}, **fresh), "start-full")
+        del g["finalized"]; del g["checked"]
+        self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, **fresh), "none", "dated by the state's last write")
+        self.assertEqual(dec(state("needs_review", run_id="run-2", updated="junk"), man=man, g=g, **fresh), "start-full")
+        # nothing published yet: the first candidate keeps its window too, then a fresh crawl replaces it
+        g = gates("hold")
+        self.assertEqual(dec(state("needs_review"), g=g), "none")
+        g["checked"] = iso(8)
+        self.assertEqual(dec(state("needs_review"), g=g), "start-full")
+
+    def test_a_held_department_does_not_stop_the_others_refreshing(self):
+        scope = [{"name": "Food", "consumable": True}, {"name": "Home", "consumable": False}, {"name": "Office", "consumable": False}]
+        fresh = dict(identify_latest={"refreshed": iso(1)}, store_latest=STORE_FRESH)
+        d = lambda st, man, g, now=NOW, audit_latest={"checked": iso(1)}: ci.decide(
+            st, man, None, audit_latest, g, CFG, now, current_hash=HASH, scope=scope, **fresh)
+        dates = lambda **days: {n: {"crawled": iso(a)} for n, a in days.items()}
+        held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}])
+        g = gates("hold"); g["checked"] = iso(2)
+        # Office is held (2 days); Food came due meanwhile: it is refreshed, Office is not crawled again yet
+        man = {**manifest(40, version="run-0"), "departments": dates(Food=40, Home=10, Office=45)}
+        self.assertEqual(ci.held_departments(held, man, g, CFG, NOW), {"Office": 2.0})
+        self.assertEqual(ci.due_departments(man, None, CFG, scope, NOW, held={"Office": 2.0}), (["Food"], False))
+        self.assertEqual(d(held, man, g), "start-refresh")
+        # every other department due: still a refresh of those, never a "full" that would re-crawl the held one
+        man_all = {**man, "departments": dates(Food=40, Home=40, Office=45)}
+        self.assertEqual(d(held, man_all, g), "start-refresh")
+        # nothing else due: the audit and the rest go on, and the run idles only when nothing is due
+        man_none = {**man, "departments": dates(Food=0, Home=10, Office=45)}
+        self.assertEqual(d(held, man_none, g), "none")
+        self.assertEqual(d(held, man_none, g, audit_latest=None), "audit")
+        # a week into the hold the department is crawled afresh, like any other that is due
+        self.assertEqual(d(held, man_none, g, now=NOW + timedelta(days=6)), "start-refresh")
+        self.assertEqual(ci.held_departments(held, man_none, g, CFG, NOW + timedelta(days=6)), {})
+        self.assertEqual(ci.due_now({"state": held, "manifest": man_none, "gates": g, "cfg": CFG, "scope": scope, "cadence": None},
+                                    NOW + timedelta(days=6)), (["Office"], False))
+
+    def test_departments_a_publish_set_aside_or_a_crawl_left_behind_keep_their_window(self):
+        scope = [{"name": "Food", "consumable": True}, {"name": "Office", "consumable": False}]
+        fresh = dict(identify_latest={"refreshed": iso(1)}, store_latest=STORE_FRESH)
+        d = lambda st, man, now=NOW: ci.decide(st, man, None, {"checked": iso(1)}, None, CFG, now, current_hash=HASH, scope=scope, **fresh)
+        # manifest.held: Office was set aside by the publish of run-1 three days ago and keeps its older rows
+        man = {**manifest(1), "departments": {"Food": {"crawled": iso(1)}, "Office": {"crawled": iso(45)}},
+               "held": {"Office": {"since": iso(3), "run_id": "run-1", "gate": "live_match"}}}
+        self.assertEqual(d(state("published"), man), "none")
+        self.assertEqual(d(state("published"), man, NOW + timedelta(days=5)), "start-refresh")
+        self.assertEqual(d(state("published"), {**man, "held": {"Office": {"since": "junk"}}}), "start-refresh", "unreadable date: crawl")
+        self.assertEqual(d(state("published"), {**man, "held": ["junk"]}), "start-refresh")
+        # state.held_over: the crawl of Food replaced a held candidate of Office; after it publishes Office still waits
+        man = {**manifest(0), "departments": {"Food": {"crawled": iso(0)}, "Office": {"crawled": iso(45)}}}
+        st = state("published", held_over={"Office": {"since": iso(4), "run_id": "run-0", "gate": "live_match"}})
+        self.assertEqual(d(st, man), "none")
+        self.assertEqual(d(st, man, NOW + timedelta(days=4)), "start-refresh")
+
+    def test_held_over_names_what_a_new_crawl_must_remember(self):
+        g = gates("hold"); g["checked"] = iso(2); g["gates"] = {"live_match": {"pass": False}, "sentinels": {"pass": True}}
+        held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}],
+                     held_over={"Toys": {"since": iso(5), "run_id": "run-1"}, "Old": {"since": iso(9)}})
+        self.assertEqual(ci.held_over(held, manifest(40, version="run-0"), g, CFG, NOW),
+                         {"Office": {"since": iso(2), "run_id": "run-2", "gate": "live_match"}, "Toys": {"since": iso(5), "run_id": "run-1"}})
+        g["checked"] = iso(8)                                     # the hold has outlived its window: nothing to carry
+        self.assertEqual(ci.held_over({**held, "held_over": {}}, manifest(40, version="run-0"), g, CFG, NOW), {})
+        self.assertEqual(ci.held_over(state("published"), manifest(1), None, CFG, NOW), {})
+        self.assertEqual(ci.held_over(None, None, None, None, NOW), {})
 
     def test_transient_hold_is_rechecked_after_six_hours(self):
         g = gates("hold"); g["transient"] = True
@@ -131,7 +215,8 @@ class Decide(unittest.TestCase):
     def test_candidate_already_published_for_this_run_falls_through(self):
         # manifest.version == run_id: the hold is history; the fresh manifest means audit is next
         self.assertEqual(dec(state("built", run_id="run-1"), man=manifest(1, version="run-1"), g=gates("hold")), "audit")
-        self.assertEqual(dec(state("built", run_id="run-2"), man=manifest(1, version="run-1"), g=gates("hold")), "none")
+        # an unpublished held candidate (run-2) beside a published list: the hold stands and the audit goes on
+        self.assertEqual(dec(state("built", run_id="run-2"), man=manifest(1, version="run-1"), g=gates("hold")), "audit")
 
     def test_current_hash_computed_from_repo_files_when_not_given(self):
         g = gates("hold", ci.config_hash())
@@ -432,53 +517,21 @@ class PlanBase(unittest.TestCase):
     def body(self, outputs):
         return Path(outputs["alert_body_file"]).read_text()
 
+    def held_before(self, *names, kind="holds", run_id="an-earlier-run"):
+        """The pipeline's own record (state/health.json) that an earlier crawl ended with these departments held by the
+        gates (or cut short): the next time is the second in a row, which is when an issue opens."""
+        h = self.store.read_json(self.root / "state" / "health.json") or {}
+        h[kind] = {n: {"runs": 1, "run_id": run_id, "first": iso(8), "last": iso(8)} for n in (names or (ci.WHOLE_RUN,))}
+        self.write("state/health.json", h)
+
+    def health(self):
+        return self.store.read_json(self.root / "state" / "health.json") or {}
+
     def candidate(self, report="# report\n\nStatus: hold\n"):
         cand = self.root / "build" / "candidate"
         self.store.write_jsonl_gz(cand / "items.jsonl.gz", [{"id": 1}])
         self.write("build/candidate/stats.json", {"run_id": "run-1", "items": 1})
         (cand / "report.md").write_text(report)
-
-
-GAP_NOW = datetime.now(timezone.utc).replace(microsecond=0)
-
-
-def run_at(created_h, ended_h=None, status="completed"):
-    """A GitHub workflow run dict: started created_h hours ago, ended ended_h hours ago (None: still running)."""
-    f = lambda h: (GAP_NOW - timedelta(hours=h)).isoformat().replace("+00:00", "Z")
-    return {"created_at": f(created_h), "updated_at": f(ended_h if ended_h is not None else created_h), "status": status,
-            "conclusion": "success" if status == "completed" else None, "event": "schedule"}
-
-
-class ScheduleGap(PlanBase):
-    NOW = GAP_NOW
-
-    def test_idle_gaps_measure_end_to_next_start_inside_the_window(self):
-        runs = [run_at(60, 59), run_at(50, 49), run_at(20, 19.5), run_at(10, 4), run_at(2, 1.5), run_at(0.5, 0.2)]   # oldest first
-        gaps = ci.idle_gaps(runs, self.NOW)
-        self.assertEqual([round(g, 2) for g in gaps], [0.2, 1.0, 2.0, 9.5, 29.0],
-                         "newest first; a gap that ended inside the window counts, the 59-to-50 h one does not")
-        # a run still in progress: no gap is open; the chained run after a six-hour crawl is not a gap
-        running = [run_at(10, 4), run_at(4, None, status="in_progress")]
-        self.assertEqual([round(g, 2) for g in ci.idle_gaps(running, self.NOW)], [0.0])
-        self.assertEqual(ci.idle_gaps([], self.NOW), []); self.assertEqual(ci.idle_gaps([{"created_at": "junk"}], self.NOW), [])
-
-    def test_peek_alerts_on_a_long_idle_gap_and_resolves_when_runs_are_close(self):
-        with mock.patch.object(ci, "_recent_runs", lambda limit=40: [run_at(9, 8.5), run_at(3, 2.5), run_at(0.5, 0.2)]):
-            o, _ = self.run_plan("--plan", "peek")
-        self.assertEqual(o["alert"], "schedule-gap"); body = self.body(o)
-        self.assertIn("5.5 h", body); self.assertIn("GH_DISPATCH_TOKEN", body); self.assertIn("/watchdog", body)
-        with mock.patch.object(ci, "_recent_runs", lambda limit=40: [run_at(2, 1.5), run_at(1, 0.8), run_at(0.5, 0.2)]):
-            o, _ = self.run_plan("--plan", "peek")
-        self.assertEqual(o["alert"], "none"); self.assertIn("schedule-gap", o["resolve"].split(","))
-        with mock.patch.object(ci, "_recent_runs", lambda limit=40: []):          # gh unavailable: silent
-            o, _ = self.run_plan("--plan", "peek")
-        self.assertEqual(o["alert"], "none"); self.assertNotIn("schedule-gap", o["resolve"])
-
-    def test_recent_runs_is_silent_without_a_repository(self):
-        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": ""}):
-            self.assertEqual(ci._recent_runs(), [])
-        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "PATH": "/nonexistent"}):
-            self.assertEqual(ci._recent_runs(), [])
 
 
 class Peek(PlanBase):
@@ -487,7 +540,8 @@ class Peek(PlanBase):
         self.assertEqual(o["work"], "start-full"); self.assertEqual(o["alert"], "none")
         self.assertIn("work=start-full", text)
         self.assertEqual(set(o), set(ci.OUTPUT_KEYS))
-        self.assertEqual(o["review"], "none"); self.assertEqual(o["resolve"], ""); self.assertEqual(o["next"], "")
+        self.assertEqual(o["review"], "none"); self.assertEqual(o["next"], "")
+        self.assertEqual(o["resolve"], "walmart-key", "the key is there and Walmart is not refusing it")
 
     def test_crawling_with_fresh_sizing_peeks_crawl(self):
         self.write("state/run.json", state("crawling"))
@@ -502,10 +556,48 @@ class Peek(PlanBase):
         with mock.patch.object(ci, "utcnow", lambda: NOW):
             o, _ = self.run_plan("--plan", "peek")
         self.assertEqual(o["work"], "start-full", "every department shares the fixed 30-day interval, so all are due at once")
+        # 2026-12-22: old prices whose refresh is starting by itself are being dealt with, so nobody is told ...
+        self.assertEqual(o["alert"], "none")
+        # ... until that has taken twice the limit, which means the refresh is not getting there
+        self.write("build/published/manifest.json", manifest(95))
+        with mock.patch.object(ci, "utcnow", lambda: NOW):
+            o, _ = self.run_plan("--plan", "peek")
         self.assertEqual(o["alert"], "stale-prices")
-        self.assertIn("50 days", o["alert_title"])
-        self.assertIn("run-1", self.body(o)); self.assertIn("45 days", self.body(o))
+        self.assertIn("95 days", o["alert_title"])
+        self.assertIn("run-1", self.body(o)); self.assertIn("45 days", self.body(o)); self.assertIn("twice the limit", self.body(o))
         self.assertTrue(o["alert_body_file"].startswith(os.environ["RUNNER_TEMP"]))
+
+    def test_stale_prices_alert_when_no_new_list_is_on_its_way(self):
+        # the crawl that would bring new prices crashed twice in a row and is stepped over: 50-day-old prices are then
+        # nobody's work in progress, and the issue says which job is in the way
+        self.write("state/run.json", state("published"))
+        self.write("build/published/manifest.json", manifest(50))
+        self.write("audit/latest.json", {"checked": iso(1)}); self.write("identify/latest.json", {"refreshed": iso(1)})
+        self.write("state/health.json", {"crashes": {"start-full": {"count": 2, "first": iso(1), "last": iso(0.1), "error": "boom"}}})
+        with mock.patch.object(ci, "utcnow", lambda: NOW):
+            o, text = self.run_plan("--plan", "peek")
+        self.assertNotEqual(o["work"], "start-full"); self.assertIn("stepped over: start-full", text)
+        self.assertEqual(o["alert"], "stale-prices")
+        self.assertIn("start-full) keeps failing", self.body(o))
+        first = self.body(o)
+        with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(minutes=30)):
+            o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual(self.body(o), first, "the same words at the next peek: the issue is opened once, not commented every 30 minutes")
+
+    def test_a_refresh_starts_by_itself_long_before_prices_are_stale(self):
+        # the design that makes [stale-prices] a last resort: at the 45-day limit every way to "nothing to do" has been
+        # open for at least 8 days (30-day interval, 7-day hold window, 7-day rollback pause)
+        from crawler import cadence
+        scope, cfg = ci._scope(), ci.schedule()
+        every = cadence.config(cfg)["fixed_days"]
+        self.assertLess(every + cfg["hold_recrawl_days"], cfg["stale_days"])
+        self.assertLess(every + cfg["rollback_pause_days"], cfg["stale_days"])
+        for man in (manifest(46), {**manifest(46), "rolled_back_at": iso(8)}):
+            self.assertIn(ci.decide(state("published"), man, sizing(1), {"checked": iso(1)}, None, ci.schedule(), NOW, scope=scope),
+                          ("start-full", "start-refresh"))
+        held = ci.decide(state("needs_review"), manifest(46), sizing(1), {"checked": iso(1)}, {**gates("hold"), "checked": iso(8)},
+                         ci.schedule(), NOW, scope=scope)
+        self.assertIn(held, ("start-full", "start-refresh"), "a hold older than hold_recrawl_days no longer keeps a crawl from starting")
 
     def test_no_stale_alert_while_a_crawl_runs_or_when_fresh(self):
         self.write("build/published/manifest.json", manifest(20))
@@ -561,7 +653,10 @@ class Continue(PlanBase):
             self.run_plan("--plan", "continue")
         self.assertIn("unreadable", str(cm.exception))
 
-    def test_throttled_counter_alerts_on_the_third_run_and_clears_on_progress(self):
+    def test_rate_limiting_makes_the_pipeline_wait_by_itself_and_never_opens_throttled(self):
+        # 2026-12-22: it was a [throttled] issue on the third run in a row. Now the first two chain the next run, the third
+        # chains nothing, and the crawl waits health.THROTTLE_PAUSE_HOURS before it calls Walmart again.
+        from crawler import health
         self.write("state/run.json", state("crawling", calls=12, throttle_wait_s=2700))
         self.write("sizing.json", sizing(1, depts=self.sized))
         with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "throttled"):
@@ -571,29 +666,60 @@ class Continue(PlanBase):
                 self.assertEqual(o["next"], "continue", "a throttled run chains the next one like a budget pause")
                 self.assertEqual(self.read("state/run.json")["throttled_runs"], n)
             o, _ = self.run_plan("--plan", "continue")
-            self.assertEqual(o["alert"], "throttled"); self.assertEqual(o["next"], "continue")
-            self.assertIn("3 consecutive runs", o["alert_title"])
-            self.assertIn("2700 s", self.body(o))
-            self.assertEqual(self.read("state/run.json")["throttled_runs"], 3)
-            self.assertNotIn("throttled", o["resolve"])
-        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
+            self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "", "the third in a row chains nothing")
+            self.assertEqual(self.health()["walmart"]["throttled"]["runs"], 3)
+            self.assertIn("waits 6 hours", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+            # inside the pause neither the peek nor a run calls Walmart
+            with mock.patch.object(self.crawl, "run", side_effect=AssertionError("the crawl waits")):
+                o, _ = self.run_plan("--plan", "peek")
+                self.assertEqual(o["work"], "none"); self.assertEqual(o["alert"], "none")
+                o, _ = self.run_plan("--plan", "continue")
+                self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "")
+        self.assertIn("throttled", o["resolve"].split(","), "an issue of the retired kind that is still open is closed")
+        # after the pause it goes on by itself, and a run that gets through forgets the whole thing
+        later = NOW + timedelta(hours=health.THROTTLE_PAUSE_HOURS, minutes=1)
+        with mock.patch.object(ci, "utcnow", lambda: later), mock.patch.object(self.crawl, "run", lambda budget, wm=None: self.wm.get("/x") and "budget"), \
+             mock.patch.object(ci, "_METER", types.SimpleNamespace(spent=5, kind="crawl", save=lambda: None)):
             o, _ = self.run_plan("--plan", "continue")
-        self.assertEqual(o["next"], "continue"); self.assertEqual(o["alert"], "none")
-        self.assertIn("throttled", o["resolve"].split(","))
+        self.assertEqual(o["work"], "crawl"); self.assertEqual(o["next"], "continue"); self.assertEqual(o["alert"], "none")
         self.assertEqual(self.read("state/run.json")["throttled_runs"], 0)
+        self.assertNotIn("throttled", self.health().get("walmart", {}))
 
-    def test_a_truncated_crawl_alerts_and_clears_when_fixed(self):
+    def test_rate_limiting_for_days_is_walmarts_decision_and_the_owners(self):
+        from crawler import health
+        self.write("state/run.json", state("crawling"))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.write("build/published/manifest.json", manifest(5))
+        self.write("state/health.json", {"walmart": {"throttled": {"since": iso(health.THROTTLE_PERSON_DAYS + 0.1), "last": iso(0.3), "runs": 9}}})
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "throttled"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "walmart-key"); self.assertIn("rate limited every run for 3 days", o["alert_title"])
+        self.assertIn("On your phone", self.body(o)); self.assertIn("walmart.io", self.body(o))
+        self.assertIn("published price list stays live", self.body(o))
+
+    def test_a_department_cut_short_is_retried_first_and_only_the_second_time_opens_an_issue(self):
         st = state("crawling", departments=[{"id": "4044", "name": "Home", "status": "truncated", "pages": 1830,
                                              "total_pages": 31781, "items": 1, "parts": 1, "next": None}])
         self.write("state/run.json", st)
         self.write("sizing.json", sizing(1, depts=self.sized))
         with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "done"):
             o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["alert"], "none", "the first time the gates set it aside and it is crawled afresh a week later")
+            self.assertIn("Home: 1830 of 31781 pages", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+            self.assertEqual(self.health()["truncated"]["Home"]["runs"], 1)
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["alert"], "none", "the same crawl seen again is still the first time")
+            # the fresh crawl a week later is cut short as well
+            st["run_id"] = "run-2"; self.write("state/run.json", st)
+            o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["alert"], "crawl-truncated"); self.assertIn("Home: 1830 of 31781 pages", self.body(o))
+        self.assertIn("two crawls in a row: Home", o["alert_title"]); self.assertIn("departments publish as usual", self.body(o))
+        self.assertNotIn("On your phone", self.body(o)); self.assertNotIn("crawl-truncated", o["resolve"].split(","))
         st["departments"][0]["status"] = "done"; self.write("state/run.json", st)
         with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "done"):
             o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["alert"], "none"); self.assertIn("crawl-truncated", o["resolve"].split(","))
+        self.assertNotIn("Home", self.health().get("truncated", {}))
 
     def test_finished_crawl_chains_a_build_run(self):
         self.write("state/run.json", state("crawling"))
@@ -666,8 +792,9 @@ class Continue(PlanBase):
         self.wm.get = boom
         with mock.patch.object(self.crawl, "run", side_effect=AssertionError("crawl must not run")):
             o, _ = self.run_plan("--plan", "continue")
-        self.assertEqual(o["work"], "size"); self.assertEqual(o["alert"], "throttled"); self.assertEqual(o["next"], "continue")
+        self.assertEqual(o["work"], "size"); self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "continue")
         self.assertEqual(self.read("state/run.json")["throttled_runs"], 3)
+        self.assertEqual(self.health()["walmart"]["throttled"]["runs"], 1, "counted with the crawl's own rate-limited runs")
 
     def test_build_with_review_pending(self):
         self.write("state/run.json", state("crawled"))
@@ -690,18 +817,48 @@ class Continue(PlanBase):
             got["wm"] = wm; return "review"
         with mock.patch.dict(os.environ, {"WM_CONSUMER_ID": "", "WM_PRIVATE_KEY": ""}), \
              mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", check):
-            self.run_plan("--plan", "continue")
-        self.assertIsNone(got["wm"])
+            ci._reset_outputs("build"); ci._build()
+            self.assertIsNone(got["wm"])
+            # a scheduled run does not build without the key (the live gate would hold a good candidate): it waits and
+            # says so in the one issue that is the owner's, [walmart-key] (2026-12-22; the workflow used to fail instead)
+            got.clear(); self.write("state/run.json", state("crawled"))
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(got, {}); self.assertEqual(o["work"], "none"); self.assertEqual(o["alert"], "walmart-key")
+        self.assertIn("**build** waits", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+        self.assertIn("key is missing", o["alert_title"]); self.assertIn("On your phone", self.body(o))
+        self.assertEqual(self.read("state/run.json")["status"], "crawled", "nothing is lost: the build runs when the key is back")
 
     def test_build_hold_raises_gates_hold_with_the_report(self):
         self.write("state/run.json", state("crawled", run_id="20261007-full"))
         self.candidate("# Snapshot report\n\n- FAIL sentinels\n")
+        self.held_before()
         with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "hold"):
             o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["alert"], "gates-hold")
-        self.assertIn("20261007-full", o["alert_title"])
+        self.assertIn("20261007-full", o["alert_title"]); self.assertIn("two crawls in a row", o["alert_title"])
         self.assertIn("- FAIL sentinels", self.body(o)); self.assertIn("plan=approve", self.body(o))
-        self.assertEqual(o["review"], "none"); self.assertEqual(o["resolve"], "data-store-size", "only the size watch's all-clear")
+        self.assertNotIn("On your phone", self.body(o), "a gate hold is not one of the things that need the owner personally")
+        self.assertEqual(o["review"], "none")
+        self.assertEqual(set(o["resolve"].split(",")), {"data-store-size", "walmart-key", "pipeline-failed"} | set(alerts.RETIRED))
+
+    def test_the_first_hold_of_a_crawl_asks_nobody(self):
+        # 2026-12-22: the pipeline's own answer to a hold is to keep the published prices and crawl the departments afresh
+        # a week later; only when that crawl is held too does an issue open
+        self.write("state/run.json", state("crawled", run_id="run-1", departments=[{"id": "1", "name": "Toys", "status": "done"}]))
+        self.candidate("# Snapshot report\n\n- FAIL sentinels\n")
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "hold"):
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["alert"], "none"); self.assertEqual(self.health()["holds"]["Toys"]["runs"], 1)
+            self.assertIn("first hold of its departments, so nobody is asked", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+            # the same candidate checked again (a rule changed) is still the first hold
+            self.write("state/run.json", state("needs_review", run_id="run-1", departments=[{"id": "1", "name": "Toys", "status": "done"}]))
+            self.write("build/candidate/gates.json", gates("hold", "stale-hash"))
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["work"], "recheck"); self.assertEqual(o["alert"], "none")
+            # a week later the fresh crawl of Toys is held as well
+            self.write("state/run.json", state("crawled", run_id="run-2", departments=[{"id": "1", "name": "Toys", "status": "done"}]))
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "gates-hold"); self.assertIn("held again for: Toys", self.body(o))
 
     def test_hold_after_a_skipped_review_names_the_missing_secret(self):
         self.write("state/run.json", state("crawled"))
@@ -722,11 +879,12 @@ class Continue(PlanBase):
              mock.patch.object(self.qa, "publish", publish):
             o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "continue")
-        self.assertEqual(set(o["resolve"].split(",")), set(ci.PUBLISH_RESOLVES) | {"data-store-size"})
+        self.assertEqual(set(o["resolve"].split(",")),
+                         set(ci.PUBLISH_RESOLVES) | {"data-store-size", "walmart-key", "pipeline-failed"} | set(alerts.RETIRED))
 
     def test_publish_declined_is_a_hold(self):
         self.write("state/run.json", state("crawled"))
-        self.candidate()
+        self.candidate(); self.held_before()
         with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "ready"), \
              mock.patch.object(self.qa, "publish", lambda approve=False: False):
             o, _ = self.run_plan("--plan", "continue")
@@ -734,7 +892,7 @@ class Continue(PlanBase):
 
     def test_old_qa_check_signature_and_statuses_are_tolerated(self):
         self.write("state/run.json", state("crawled"))
-        self.candidate()
+        self.candidate(); self.held_before()
         def old_check():
             return "awaiting_approval"
         with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", old_check):
@@ -755,7 +913,7 @@ class Continue(PlanBase):
         self.assertEqual(o["work"], "recheck"); self.assertEqual(o["review"], "pending")
         # candidate gone (only gates.json left): rebuild first
         (self.root / "build" / "candidate" / "items.jsonl.gz").unlink()
-        self.write("state/run.json", state("needs_review"))
+        self.write("state/run.json", state("needs_review")); self.held_before()
         built = []
         with mock.patch.object(self.process, "build", lambda: built.append(1)), mock.patch.object(self.qa, "check", lambda wm=None: "hold"):
             o, _ = self.run_plan("--plan", "continue")
@@ -772,8 +930,167 @@ class Continue(PlanBase):
             o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["work"], "recheck"); self.assertEqual(built, [1])
 
+    # ---- a hold cannot freeze the pipeline (2026-12-22)
+    def held_office(self, hold_days=2, **dates):
+        """A held refresh of Office Supplies beside a published list whose departments were last crawled `dates` days ago."""
+        names = [d["name"] for d in self.store.config()["departments"]]
+        self.assertIn("Office Supplies", names); self.assertIn("Food", names)
+        self.write("state/run.json", state("needs_review", run_id="run-2", plan="refresh",
+                                           departments=[{"id": "x", "name": "Office Supplies", "status": "done", "pages": 9, "items": 90}]))
+        g = gates("hold", ci.config_hash()); g["checked"] = iso(hold_days); g["gates"] = {"live_match": {"pass": False}}
+        self.write("build/candidate/gates.json", g)
+        self.candidate()
+        self.write("build/published/manifest.json", {**manifest(40, version="run-0"), "departments": {
+            n: {"crawled": iso(dates.get(n.split()[0], 3))} for n in names}})
+        self.write("audit/latest.json", {"checked": iso(1)}); self.write("identify/latest.json", {"refreshed": iso(1)})
+        self.write("store_prices/latest.json", STORE_FRESH)
+        return names
+
+    def test_a_refresh_of_the_other_departments_starts_beside_a_held_candidate(self):
+        self.held_office(Food=31, Office=45)
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "start-refresh")
+        st = self.read("state/run.json")
+        self.assertEqual((st["plan"], st["status"]), ("refresh", "crawling"))
+        self.assertEqual([d["name"] for d in st["departments"]], ["Food"], "the held department is not crawled again yet")
+        self.assertEqual(st["held_over"], {"Office Supplies": {"since": iso(2), "run_id": "run-2", "gate": "live_match"}})
+        text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("refresh crawl of: Food", text); self.assertIn("held departments not crawled in this run", text)
+        # the held candidate is still on disk: plan=approve can publish it while the new crawl runs
+        self.assertTrue((self.root / "build" / "candidate" / "items.jsonl.gz").exists())
+        # and while Food is crawled, built and published, Office Supplies keeps waiting out its week
+        self.write("state/run.json", {**st, "status": "published"})
+        self.write("build/published/manifest.json", {**self.read("build/published/manifest.json"), "version": st["run_id"]})
+        man = self.read("build/published/manifest.json"); man["departments"]["Food"] = {"crawled": iso(0)}
+        self.write("build/published/manifest.json", man)
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "none")
+        with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(days=5.5)):
+            o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "start-refresh", "a week after the hold began the department is crawled afresh")
+
+    def test_a_hold_a_week_old_is_replaced_by_a_fresh_crawl_of_its_department(self):
+        self.held_office(hold_days=8, Office=45)
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "start-refresh")
+        st = self.read("state/run.json")
+        self.assertEqual([d["name"] for d in st["departments"]], ["Office Supplies"]); self.assertNotIn("held_over", st)
+
+    def test_a_standing_hold_lets_the_audit_run_and_status_says_so(self):
+        self.held_office(Office=45)
+        (self.root / "audit" / "latest.json").unlink()
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "audit")
+        self.write("audit/latest.json", {"checked": iso(1)})
+        _, text = self.run_plan("--plan", "status")
+        self.assertIn("- hold: candidate run-2 held 2.0 d", text); self.assertIn("Office Supplies (2.0 d)", text)
+        self.assertIn("A hold stops nothing else", text)
+
+    def test_a_hold_that_belongs_to_one_department_sets_it_aside_and_checks_the_rest(self):
+        self.write("state/run.json", state("crawled", run_id="run-3"))
+        self.candidate()
+        (self.root / "raw" / "run-3" / "976759").mkdir(parents=True)
+        seen, built = [], []
+        def check(wm=None):
+            st = self.read("state/run.json")
+            seen.append(sorted(st.get("set_aside") or {}))
+            if not st.get("set_aside"):
+                self.write("build/candidate/gates.json", {**gates("hold"), "set_aside_suggested": {
+                    "Office Supplies": {"gate": "live_match", "detail": "20/40 sampled prices within tolerance (50.0%)"}}})
+                return "hold"
+            self.write("build/candidate/gates.json", {**gates("review"), "set_aside": st["set_aside"]})
+            return "review"
+        with mock.patch.object(self.process, "build", lambda: built.append(1)), mock.patch.object(self.qa, "check", check):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(seen, [[], ["Office Supplies"]]); self.assertEqual(len(built), 2, "built, then rebuilt without the department")
+        self.assertEqual(o["review"], "pending"); self.assertEqual(o["alert"], "none")
+        aside = self.read("state/run.json")["set_aside"]["Office Supplies"]
+        self.assertEqual((aside["gate"], aside["at"]), ("live_match", NOW.isoformat(timespec="seconds")))
+        self.assertIn("Some departments set aside:** Office Supplies", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_a_hold_that_stays_after_the_set_aside_is_a_hold_and_nothing_is_set_aside_twice(self):
+        self.write("state/run.json", state("crawled", run_id="run-3"))
+        self.candidate()
+        (self.root / "raw" / "run-3" / "976759").mkdir(parents=True)
+        n = []
+        def check(wm=None):
+            n.append(1)
+            self.write("build/candidate/gates.json", {**gates("hold"), "set_aside_suggested": {"Toys": {"gate": "live_match", "detail": "x"}}})
+            return "hold"
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", check):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(len(n), 2); self.assertEqual(o["alert"], "none", "a first hold asks nobody")
+        self.assertEqual(self.health()["holds"][ci.WHOLE_RUN]["run_id"], "run-3")
+        self.assertEqual(set(self.read("state/run.json")["set_aside"]), {"Toys"})
+        # without the raw pages there is nothing to rebuild from: the hold stands as it is
+        self.write("state/run.json", state("needs_review", run_id="run-4"))
+        self.write("build/candidate/gates.json", gates("hold", "stale-hash")); del n[:]
+        with mock.patch.object(self.process, "build", side_effect=AssertionError("no rebuild")), mock.patch.object(self.qa, "check", check):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(len(n), 1); self.assertNotIn("set_aside", self.read("state/run.json"))
+        self.assertEqual(o["alert"], "gates-hold", "held in two crawls in a row (run-3, run-4)")
+
+    def test_a_recheck_judges_the_whole_run_again(self):
+        # the owner fixed a rule: the department that was set aside gets its chance back
+        self.write("state/run.json", state("needs_review", run_id="run-3", set_aside={"Toys": {"gate": "live_match", "detail": "x", "at": "x"}}))
+        self.write("build/candidate/gates.json", gates("hold", "stale-hash"))
+        self.candidate()
+        (self.root / "raw" / "run-3" / "976759").mkdir(parents=True)
+        seen = []
+        def build():
+            seen.append(self.read("state/run.json").get("set_aside"))
+        with mock.patch.object(self.process, "build", build), mock.patch.object(self.qa, "check", lambda wm=None: "review"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "recheck"); self.assertEqual(seen, [None])
+
+    def test_a_publish_that_set_departments_aside_keeps_the_hold_issue_open(self):
+        self.write("state/run.json", state("crawled", run_id="run-3"))
+        self.candidate()
+        def publish(approve=False):
+            self.write("build/published/manifest.json", {"version": "run-3", "items": 1, "published": iso(0), "held": {
+                "Office Supplies": {"since": iso(0), "run_id": "run-3", "gate": "live_match", "detail": "20/40 within tolerance"},
+                "Toys": {"since": iso(3), "run_id": "run-1", "gate": "live_match", "detail": "older"}}})
+            (self.root / "build" / "published" / "report.md").write_text("# report of run-3\n")
+            self.write("state/run.json", state("published", run_id="run-3")); return True
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "ready"), \
+             mock.patch.object(self.qa, "publish", publish):
+            o, _ = self.run_plan("--plan", "continue")
+        # the first time a department is set aside nobody is asked: it keeps its prices and is crawled afresh in 7 days
+        self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "continue")
+        self.assertIn("Office Supplies (live_match: 20/40 within tolerance)", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+        self.assertEqual(set(self.health()["holds"]), {"Office Supplies"})
+        self.assertIn("gates-hold", o["resolve"].split(","))
+        # the fresh crawl a week later sets it aside again: now it is an issue, and a publish does not close it
+        self.write("state/run.json", state("crawled", run_id="run-5")); self.candidate()
+        def again(approve=False):
+            self.write("build/published/manifest.json", {"version": "run-5", "items": 1, "published": iso(0), "held": {
+                "Office Supplies": {"since": iso(0), "run_id": "run-5", "gate": "live_match", "detail": "20/40 within tolerance"},
+                "Toys": {"since": iso(3), "run_id": "run-1", "gate": "live_match", "detail": "older"}}})
+            (self.root / "build" / "published" / "report.md").write_text("# report of run-5\n")
+            self.write("state/run.json", state("published", run_id="run-5")); return True
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "ready"), \
+             mock.patch.object(self.qa, "publish", again):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "gates-hold"); self.assertEqual(o["next"], "continue")
+        self.assertIn("held Office Supplies in two crawls in a row", o["alert_title"])
+        body = self.body(o)
+        self.assertIn("**Office Supplies**: live_match: 20/40 within tolerance", body); self.assertNotIn("Toys", body)
+        self.assertIn("crawled again every 7 days", body); self.assertIn("# report of run-5", body)
+        self.assertNotIn("gates-hold", o["resolve"].split(",")); self.assertIn("stale-prices", o["resolve"].split(","))
+        # a later crawl publishes Office Supplies: the record is forgotten and the issue closes
+        self.write("state/run.json", state("crawled", run_id="run-6", departments=[{"id": "9", "name": "Office Supplies", "status": "done"}]))
+        self.candidate()
+        def good(approve=False):
+            self.write("build/published/manifest.json", {"version": "run-6", "items": 1, "published": iso(0)})
+            return True
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "ready"), \
+             mock.patch.object(self.qa, "publish", good):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "none"); self.assertIn("gates-hold", o["resolve"].split(","))
+        self.assertEqual(self.health().get("holds", {}), {})
+
     def test_approve_during_a_crawl_leaves_it_running(self):
-        self.write("state/run.json", state("crawling"))
+        self.write("state/run.json", state("crawling")); self.candidate()
         calls = []
         with mock.patch.object(self.qa, "publish", lambda approve=False: calls.append(approve) or True):
             o, _ = self.run_plan("--plan", "approve")
@@ -787,45 +1104,66 @@ class Continue(PlanBase):
             o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["work"], "none"); self.assertEqual(o["alert"], "none")
 
-    def test_audit_due_alerts_or_resolves(self):
+    def test_an_audit_below_the_bar_makes_the_pipeline_crawl_again_and_asks_nobody(self):
         self.write("state/run.json", state("published"))
         self.write("build/published/manifest.json", manifest(1))
         import crawler
         fake = types.ModuleType("crawler.audit")
-        fake.run = lambda wm: {"match_rate": 0.91, "within_5pct": 0.95, "close_rate": 0.912, "tolerance": 0.05, "outlier_share": 0.001, "alert": True, "examples": [1]}
+        from crawler import cadence
+        plan = cadence.plan(["Food"], {}, {"Food": 10}, {"Food": 100}, 6, cadence.config({}), NOW, calls_per_day=4500)
+        plan.update(fits=False, expected_close_rate=0.93)
+        fake.run = lambda wm: {"match_rate": 0.91, "within_5pct": 0.95, "close_rate": 0.912, "tolerance": 0.05, "outlier_share": 0.001,
+                               "alert": True, "examples": [1], "recrawl": ["Food", "Pets"], "cadence": plan}
         with mock.patch.dict(sys.modules, {"crawler.audit": fake}), mock.patch.object(crawler, "audit", fake, create=True), \
              mock.patch.object(ci, "utcnow", lambda: NOW):
             o, _ = self.run_plan("--plan", "continue")
-            self.assertEqual(o["work"], "audit"); self.assertEqual(o["alert"], "audit-regression")
-            self.assertIn("91.2%", o["alert_title"]); self.assertIn("within 5%", o["alert_title"]); self.assertIn("- match_rate: 0.91", self.body(o))
+            # 2026-12-22: neither [audit-regression] nor [accuracy-budget] exists any more. Drifted prices are crawled again
+            # by the pipeline (cadence.recrawl_due), and a plan that cannot reach the target is the best the calls allow.
+            self.assertEqual(o["work"], "audit"); self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "continue")
+            text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+            self.assertIn("only 91.2% of the sampled prices are within 5%", text); self.assertIn("Food, Pets", text)
+            self.assertIn("the best there is", text)
+            self.assertLessEqual({"audit-regression", "accuracy-budget", "schedule-gap", "throttled"}, set(o["resolve"].split(",")),
+                                 "an issue of a retired kind that is still open is closed by the next run")
             fake.run = lambda wm: {"match_rate": 0.99, "alert": False}
             o, _ = self.run_plan("--plan", "audit")
-            self.assertEqual(o["alert"], "none"); self.assertEqual(o["resolve"], "audit-failed,audit-regression,data-store-size")
+            self.assertEqual(o["alert"], "none")
+            self.assertEqual(set(o["resolve"].split(",")), {"audit-failed", "data-store-size", "walmart-key", "pipeline-failed"})
             # a skipped audit writes nothing itself; ci remembers the attempt so decide() waits a full period
             fake.run = lambda wm: {"status": "skipped", "alert": False, "reason": "no eligible rows"}
             o, _ = self.run_plan("--plan", "audit")
-            self.assertEqual(o["alert"], "none"); self.assertEqual(o["resolve"], "data-store-size")
+            self.assertEqual(o["alert"], "none"); self.assertNotIn("audit-failed", o["resolve"].split(","))
             self.assertEqual(self.store.read_json(self.root / "audit" / "latest.json")["status"], "skipped")
-            # an audit error is remembered (retried in TRANSIENT_RETRY_HOURS) and alerts after AUDIT_ERRORS_ALERT tries
+            # an audit error is remembered (retried in TRANSIENT_RETRY_HOURS) and alerts after AUDIT_ERRORS_ALERT tries:
+            # three days of them, since throttling and network trouble clear by themselves
             (self.root / "audit" / "latest.json").unlink()
             fake.run = lambda wm: {"status": "error", "alert": False, "reason": "live check unavailable: Throttled: 429"}
             latest = lambda: self.store.read_json(self.root / "audit" / "latest.json")
+            self.assertEqual(ci.AUDIT_ERRORS_ALERT * ci.TRANSIENT_RETRY_HOURS, 72)
             for n in range(1, ci.AUDIT_ERRORS_ALERT):
                 o, _ = self.run_plan("--plan", "audit")
-                self.assertEqual(o["alert"], "none"); self.assertEqual(o["resolve"], "data-store-size")
+                self.assertEqual(o["alert"], "none"); self.assertNotIn("audit-failed", o["resolve"].split(","))
                 self.assertEqual((latest()["status"], latest()["errors"]), ("error", n))
             o, _ = self.run_plan("--plan", "audit")
             self.assertEqual(o["alert"], "audit-failed"); self.assertEqual(latest()["errors"], ci.AUDIT_ERRORS_ALERT)
-            # an HTTP 4xx (key revoked) alerts on the first attempt
+            self.assertNotIn("On your phone", self.body(o))
+            # an HTTP 401 (key revoked) is not the audit's problem but the key's: one issue for every Walmart job, the
+            # owner's, on the first attempt; Walmart jobs then wait and one call tries again every 6 hours
             (self.root / "audit" / "latest.json").unlink()
             fake.run = lambda wm: {"status": "error", "alert": False,
                                    "reason": "live check unavailable after 0/500 rows: RuntimeError: HTTP 401 for /items"}
             o, _ = self.run_plan("--plan", "audit")
-            self.assertEqual(o["alert"], "audit-failed"); self.assertEqual(latest()["errors"], 1)
-            # a successful audit clears it
+            self.assertEqual(o["alert"], "walmart-key"); self.assertEqual(latest()["errors"], 1)
+            self.assertIn("Walmart refuses the key", o["alert_title"]); self.assertIn("On your phone", self.body(o))
+            self.assertIn("HTTP 401 for /items", self.health()["walmart"]["refused"]["error"])
+            o, _ = self.run_plan("--plan", "peek")
+            self.assertEqual(o["alert"], "walmart-key", "said by every peek while it stands, in the same words")
+            # a successful audit (Walmart answered) clears both
             fake.run = lambda wm: {"match_rate": 0.99, "alert": False}
-            o, _ = self.run_plan("--plan", "audit")
-            self.assertEqual(o["alert"], "none"); self.assertIn("audit-failed", o["resolve"].split(","))
+            with mock.patch.object(ci, "_METER", types.SimpleNamespace(spent=40, kind="audit", save=lambda: None)):
+                o, _ = self.run_plan("--plan", "audit")
+            self.assertEqual(o["alert"], "none"); self.assertLessEqual({"audit-failed", "walmart-key"}, set(o["resolve"].split(",")))
+            self.assertNotIn("walmart", self.health())
 
     def test_audit_module_missing_is_a_clear_error(self):
         import crawler
@@ -888,6 +1226,289 @@ class LiveWM:
             raise AssertionError(f"unexpected cursor request {path}")
         return {"items": [{"itemId": int(cat.replace("_", "")) * 10, "name": f"Item in {cat}, 10 oz", "salePrice": 3.0}],
                 "totalPages": 1, "nextPage": None, "nextPageExist": False}
+
+
+class SelfRepair(PlanBase):
+    """Owner, 2026-12-22: the app runs itself. What the pipeline does about its own trouble before anything is said."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(ci.identify, "match", lambda: None); p.start(); self.addCleanup(p.stop)   # no product list in a test
+
+    def broken_build(self):
+        self.write("state/run.json", state("crawled"))
+        self.write("build/published/manifest.json", manifest(1))
+        self.write("audit/latest.json", {"checked": iso(0)})
+        self.candidate()
+
+    def test_a_job_that_crashes_twice_is_stepped_over_and_the_jobs_behind_it_run(self):
+        from crawler import health
+        self.broken_build()
+        boom = mock.patch.object(self.process, "build", side_effect=RuntimeError("boom in build"))
+        with boom:
+            for n in (1, 2):
+                with self.assertRaisesRegex(RuntimeError, "boom in build"):       # the run fails: retry.yml runs it again once
+                    self.run_plan("--plan", "continue")
+                o = self.outputs()
+                self.assertEqual(o["work"], "build"); self.assertEqual(o["alert"], "none")
+                rec = self.health()["crashes"]["build"]
+                self.assertEqual(rec["count"], n); self.assertIn("RuntimeError: boom in build", rec["error"])
+                self.assertNotIn("running", self.health())
+            # third run: the build is stepped over, the identification refresh behind it runs, and the run ends well
+            del self.fetched[:]                          # (each build attempt fetched the product list it names items from)
+            o, text = self.run_plan("--plan", "peek")
+            self.assertEqual(o["work"], "identify"); self.assertIn("stepped over: build", text)
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "identify"); self.assertEqual(self.fetched, [True])
+        self.assertEqual(o["alert"], "pipeline-failed"); self.assertIn("keeps failing: build", o["alert_title"])
+        body = self.body(o)
+        self.assertIn("**build** fails since", body); self.assertIn("boom in build", body); self.assertIn("published price list stays live", body)
+        self.assertNotIn("On your phone", body)
+        self.assertNotIn("pipeline-failed", o["resolve"].split(","), "a run that stepped over the broken job does not close its issue")
+        self.assertEqual(self.read("state/run.json")["status"], "crawled", "the crawl is kept for the build that works")
+        # six hours after the last crash the build is tried again; fixed by then, it runs and the issue closes
+        later = NOW + timedelta(hours=health.RETRY_HOURS, minutes=1)
+        with mock.patch.object(ci, "utcnow", lambda: later), mock.patch.object(self.process, "build", lambda: None), \
+             mock.patch.object(self.qa, "check", lambda wm=None: "review"):
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["work"], "build"); self.assertEqual(o["review"], "pending")
+            self.assertEqual(o["alert"], "pipeline-failed", "not over yet: the sample review and `finish` follow in this run")
+            with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
+                o, _ = self.run_plan("--plan", "finish")
+        self.assertEqual(o["alert"], "none")
+        self.assertIn("pipeline-failed", o["resolve"].split(",")); self.assertNotIn("crashes", self.health())
+
+    def test_a_run_that_was_killed_counts_as_a_crash_of_its_job(self):
+        # out of memory or GitHub's six-hour limit: no exception is ever seen, only the mark the run left before it began
+        self.broken_build()
+        self.write("state/health.json", {"crashes": {"build": {"count": 1, "first": iso(0.1), "last": iso(0.05), "error": "killed"}},
+                                         "running": {"work": "build", "since": iso(0.02)}})
+        with mock.patch.object(self.process, "build", side_effect=AssertionError("stepped over")):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "identify"); self.assertEqual(self.health()["crashes"]["build"]["count"], 2)
+        self.assertIn("ended without finishing", self.health()["crashes"]["build"]["error"])
+        # the peek writes nothing, so with nothing else due it asks for a run that writes the crash down ("settle");
+        # otherwise every peek would count the killed run afresh and the build would never be tried again
+        self.write("state/health.json", {"running": {"work": "build", "since": iso(0.02)}})
+        self.write("identify/latest.json", {"refreshed": iso(0)}); self.write("store_prices/latest.json", STORE_FRESH)
+        self.write("state/run.json", state("published"))
+        o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "settle"); self.assertIn("running", self.health(), "a peek writes nothing")
+        o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "none"); self.assertEqual(self.health()["crashes"]["build"]["count"], 1)
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "none")
+        self.write("state/health.json", {})
+        # and a job that starts leaves the mark, which a run that ends well takes away again
+        seen = {}
+        with mock.patch.object(ci, "_identify", lambda: seen.update(self.health().get("running") or {})), \
+             mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(minutes=30)):
+            self.write("identify/latest.json", {"refreshed": iso(40)})
+            self.run_plan("--plan", "continue")
+        self.assertEqual(seen.get("work"), "identify"); self.assertNotIn("running", self.health())
+
+    def test_a_review_or_finish_that_fails_counts_against_the_build_it_belongs_to(self):
+        # the build ends "review pending": the sample review and `finish` follow in the same workflow run. If one of
+        # them crashes, the next run would build, pass and crash there again, every 30 minutes and for ever.
+        self.broken_build(); self.write("identify/latest.json", {"refreshed": iso(40)})
+        build = lambda: (mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "review"))
+        for n in (1, 2):
+            a, b = build()
+            with a, b:
+                o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual((o["work"], o["review"]), ("build", "pending"))
+            self.assertEqual(self.health()["running"]["work"], "build", "the job is not over until finish ends")
+            with mock.patch.object(self.qa, "finalize", side_effect=RuntimeError("boom in finish"), create=True), \
+                 self.assertRaisesRegex(RuntimeError, "boom in finish"):
+                self.run_plan("--plan", "finish")
+            self.assertIn("running", self.health())
+            self.write("state/run.json", state("crawled"))               # (what a real build leaves is built again all the same)
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "identify"); self.assertIn("stepped over: build", text)
+        with mock.patch.object(self.process, "build", side_effect=AssertionError("stepped over")):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "identify"); self.assertEqual(self.health()["crashes"]["build"]["count"], 2)
+        self.assertEqual(o["alert"], "pipeline-failed"); self.assertIn("a later step of the run failed", self.body(o))
+        # a finish that ends well takes the mark and the count away
+        a, b = build()
+        with a, b, mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(hours=7)):
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["work"], "build")
+            with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
+                o, _ = self.run_plan("--plan", "finish")
+        self.assertNotIn("running", self.health()); self.assertNotIn("crashes", self.health())
+        self.assertIn("pipeline-failed", o["resolve"].split(","))
+
+    def test_stepping_over_a_job_of_the_run_parks_the_run_and_starts_no_other_crawl(self):
+        from crawler import health
+        crash = lambda job: {"crashes": {job: {"count": 2, "first": iso(1), "last": iso(0.01), "error": "x"}}}
+        inp = dict(ci.inputs(), state=state("crawling"), manifest=manifest(40), sizing=sizing(1, depts=self.sized),
+                   audit={"checked": iso(0)}, identify={"refreshed": iso(0)}, store_prices={"due": 0, "next_due": "2099-01-01"})
+        self.assertEqual(ci.decide_from(inp, NOW), "crawl")
+        self.assertEqual(ci._next_work(inp, NOW, {}), ("crawl", [], []))
+        self.assertEqual(ci._next_work(inp, NOW, crash("crawl")), ("none", ["crawl"], []),
+                         "every department is 40 days old, and still no other crawl starts in place of the parked one")
+        inp["audit"] = {"checked": iso(30)}
+        self.assertEqual(ci._next_work(inp, NOW, crash("crawl")), ("audit", ["crawl"], []))
+        both = crash("crawl"); both["crashes"]["audit"] = both["crashes"]["crawl"]
+        inp["identify"] = {"refreshed": iso(60)}
+        self.assertEqual(ci._next_work(inp, NOW, both), ("identify", ["crawl", "audit"], []))
+        # nothing published: a parked first crawl leaves nothing else to do
+        self.assertEqual(ci._next_work(dict(inp, manifest=None), NOW, crash("crawl"))[0], "none")
+        # a job kind _around() has no line for ends the search instead of looping
+        with mock.patch.object(ci, "decide_from", lambda inp, now=None: "lookup"):
+            self.assertEqual(ci._next_work(inp, NOW, crash("lookup")), ("none", ["lookup"], []))
+        self.assertIsNone(health.stepped_over(crash("crawl"), "crawl", NOW + timedelta(hours=health.RETRY_HOURS)))
+
+    def test_walmart_refusing_the_key_is_recorded_said_once_and_retried_every_six_hours(self):
+        from crawler import health
+        self.write("state/run.json", state("crawling"))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.write("build/published/manifest.json", manifest(5)); self.write("audit/latest.json", {"checked": iso(0)})
+        self.write("identify/latest.json", {"refreshed": iso(40)})
+        pub = self.root / "build" / "published"
+        self.store.write_jsonl_gz(pub / "items.jsonl.gz", [{"id": 1, "price": 2.5}])
+        live = (pub / "items.jsonl.gz").read_bytes(), (pub / "manifest.json").read_bytes()
+        def refused(budget, wm=None):
+            raise RuntimeError("HTTP 401 for /paginated/items?category=976759: {\"details\": \"consumer id\"}")
+        with mock.patch.object(self.crawl, "run", refused):
+            o, _ = self.run_plan("--plan", "continue")           # not a failed run: it ends well and says what only the owner can fix
+        self.assertEqual(o["alert"], "walmart-key"); self.assertEqual(o["alert_title"], "Walmart refuses the key")
+        body = self.body(o)
+        self.assertTrue(body.startswith("**This one needs you (")); self.assertIn("walmart.io", body); self.assertIn("HTTP 401", body)
+        self.assertNotIn("crashes", self.health(), "a refused key is not a crash of the crawl")
+        self.assertEqual(self.read("state/run.json")["status"], "crawling", "the crawl goes on from where it was")
+        # meanwhile: no Walmart call, the job that needs none runs, and the published list is exactly as it was
+        with mock.patch.object(self.crawl, "run", side_effect=AssertionError("Walmart is not called while the key is refused")):
+            o, text = self.run_plan("--plan", "peek")
+            self.assertEqual(o["work"], "identify"); self.assertEqual(o["alert"], "walmart-key"); self.assertIn("crawl waits", text)
+            self.assertEqual(self.body(o), body, "the same words: one issue, no comment every 30 minutes")
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["work"], "identify"); self.assertEqual(self.fetched, [True]); self.assertEqual(o["alert"], "walmart-key")
+        self.assertEqual(((pub / "items.jsonl.gz").read_bytes(), (pub / "manifest.json").read_bytes()), live)
+        self.assertEqual(self.wm.calls, 0)
+        # six hours on one call tries again; the key is back, the crawl goes on and the issue closes
+        later = NOW + timedelta(hours=health.RETRY_HOURS, minutes=1)
+        with mock.patch.object(ci, "utcnow", lambda: later), mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"), \
+             mock.patch.object(ci, "_METER", types.SimpleNamespace(spent=30, kind="crawl", save=lambda: None)):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "crawl"); self.assertEqual(o["alert"], "none"); self.assertIn("walmart-key", o["resolve"].split(","))
+        self.assertNotIn("walmart", self.health())
+
+    def test_a_live_check_walmart_refused_is_the_key_s_matter_and_a_refused_review_key_is_not(self):
+        held = lambda live, review: {**gates("hold", ci.config_hash()), "transient": True,
+                                     "gates": {"live_match": {"pass": False, "detail": live}, "sample_review": {"pass": False, "detail": review}}}
+        def finish(g):
+            self.write("state/run.json", state("built", run_id="run-2"))
+            self.candidate(); self.write("build/candidate/gates.json", g)
+            with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
+                return self.run_plan("--plan", "finish")[0]
+        # Anthropic's 401 is in the review gate's words: it must never make the Walmart jobs wait
+        o = finish(held("92.0% of 500 sampled prices within 5%", "review error: HTTP 401 for /v1/messages: invalid x-api-key (transient)"))
+        self.assertNotIn("walmart", self.health()); self.assertNotEqual(o["alert"], "walmart-key")
+        o = finish(held("live check unavailable after 0/500 rows: RuntimeError: HTTP 403 for /items?ids=1: forbidden", "passed"))
+        self.assertIn("HTTP 403 for /items", self.health()["walmart"]["refused"]["error"])
+        self.assertEqual(o["alert"], "walmart-key", "the first hold of a run opens no [gates-hold], so the key's issue is the one said")
+        self.assertTrue(self.store.jsonl_exists(self.root / "build" / "candidate" / "items.jsonl.gz"), "the candidate is kept for the re-check")
+
+    def test_a_publish_removes_the_candidate_copy_and_the_raw_pages_it_was_built_from(self):
+        self.write("state/run.json", state("crawled", run_id="run-9"))
+        self.candidate(); self.write("build/candidate/stats.json", {"run_id": "run-9", "items": 1})
+        raw = self.root / "raw" / "run-9" / "976759"; raw.mkdir(parents=True); (raw / "part-0001.jsonl.gz").write_bytes(b"0" * 4000)
+        def publish(approve=False):
+            shutil.copytree(self.root / "build" / "candidate", self.root / "build" / "published", dirs_exist_ok=True)
+            self.write("build/published/manifest.json", {"version": "run-9", "items": 1, "published": iso(0)})
+            self.write("state/run.json", state("published", run_id="run-9")); return True
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "ready"), \
+             mock.patch.object(self.qa, "publish", publish):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "none")
+        self.assertFalse((self.root / "raw" / "run-9").exists()); self.assertFalse(self.store.jsonl_exists(self.root / "build" / "candidate" / "items.jsonl.gz"))
+        self.assertTrue((self.root / "build" / "candidate" / "report.md").exists())
+        self.assertEqual(list(self.store.iter_jsonl_gz(self.root / "build" / "published" / "items.jsonl.gz")), [{"id": 1}])
+        self.assertIn("MB removed", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+        self.assertNotEqual(ci.decide_from(ci.inputs(), NOW), "recheck", "a published run is never re-checked, so nothing misses the files")
+
+    def test_a_department_the_audit_found_drifted_is_crawled_again_inside_the_limits(self):
+        scope = [{"name": "Food", "consumable": True}, {"name": "Toys", "consumable": False}]
+        man = {**manifest(10), "departments": {"Food": {"crawled": iso(10)}, "Toys": {"crawled": iso(10)}}}
+        cfg = ci.schedule()
+        self.assertEqual(ci.due_departments(man, {}, cfg, scope, NOW), ([], False), "ten days old, 30-day interval")
+        asked = {"recrawl": {"Food": {"since": iso(1), "close_rate": 0.7, "found": 40}}}
+        self.assertEqual(ci.due_departments(man, asked, cfg, scope, NOW), (["Food"], False))
+        self.assertEqual(ci.decide(state("published"), man, sizing(1), {"checked": iso(1)}, None, cfg, NOW, cadence=asked, scope=scope),
+                         "start-refresh")
+        # never more often than refresh.min_days, and a request older than the department's last crawl is spent
+        young = {**man, "departments": {"Food": {"crawled": iso(3)}, "Toys": {"crawled": iso(10)}}}
+        self.assertEqual(ci.due_departments(young, asked, cfg, scope, NOW)[0], [])
+        old = {"recrawl": {"Food": {"since": iso(12)}}}
+        self.assertEqual(ci.due_departments(man, old, cfg, scope, NOW)[0], [])
+        # a department the gates hold is left alone all the same
+        self.assertEqual(ci.due_departments(man, asked, cfg, scope, NOW, held={"Food": 2.0})[0], [])
+
+
+class NobodyIsNeeded(PlanBase):
+    """For every alert kind that needs the owner personally (crawler/alerts.py OWNER_KINDS): while the issue is open the
+    app keeps the last published price list untouched and the rest of the pipeline goes on."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(ci.identify, "match", lambda: None); p.start(); self.addCleanup(p.stop)   # no product list in a test
+        self.pub = self.root / "build" / "published"
+        self.store.write_jsonl_gz(self.pub / "items.jsonl.gz", [{"id": 1, "price": 2.5}])
+        self.write("build/published/manifest.json", {**manifest(3), "items": 1})
+        self.live = self.snapshot()
+
+    def snapshot(self):
+        return {p.name: p.read_bytes() for p in sorted(self.pub.iterdir())}
+
+    def test_the_review_cannot_run_for_want_of_a_key_or_credits(self):
+        # [review-credits], [review-key-missing], [review-key-invalid]
+        for verdict, key in (({"status": "error", "error_kind": "credits", "reason": "HTTP 402"}, "review-credits"),
+                             ({"status": "skipped", "reason": "ANTHROPIC_API_KEY missing"}, "review-key-missing"),
+                             ({"status": "error", "error_kind": "auth", "reason": "HTTP 401"}, "review-key-invalid")):
+            self.assertTrue(alerts.needs_owner(key))
+            self.write("state/run.json", state("built", run_id="run-2", departments=[{"id": "1", "name": "Toys", "status": "done"}]))
+            self.candidate("# report\n"); self.write("build/candidate/review-verdict.json", verdict)
+            with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
+                o, _ = self.run_plan("--plan", "finish")
+            self.assertEqual(o["alert"], key); self.assertEqual(self.snapshot(), self.live, key)
+        # the hold stops nothing: with the review still unavailable the audit, the identification data and the store
+        # prices come up as before, and departments that are due are crawled
+        held = dict(ci.inputs(), gates={**gates("hold", ci.config_hash()), "transient": True, "checked": iso(0)},
+                    state=state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Toys", "status": "done"}]))
+        self.assertEqual(ci.decide_from(dict(held, audit=None), NOW), "audit")
+        self.assertEqual(ci.decide_from(dict(held, audit={"checked": iso(0)}, identify=None), NOW), "identify")
+        old = {**manifest(3), "departments": {d["name"]: {"crawled": iso(31)} for d in ci._scope()}}
+        self.assertEqual(ci.decide_from(dict(held, manifest=old, audit={"checked": iso(0)}), NOW), "start-refresh",
+                         "every department but the held one is crawled when due")
+        # and the held candidate itself publishes without the review after the grace (the owner's value: 21 days)
+        self.assertEqual(self.qa.gates_config()["sample_review"]["unavailable_grace_days"], 21)
+
+    def test_walmart_refuses_the_key_or_the_key_is_missing(self):
+        # [walmart-key]
+        self.assertTrue(alerts.needs_owner("walmart-key"))
+        self.write("state/run.json", state("published")); self.write("identify/latest.json", {"refreshed": iso(40)})
+        self.write("state/health.json", {"walmart": {"refused": {"since": iso(0.1), "last": iso(0.01), "error": "HTTP 403 for /items"}}})
+        for env in ({}, {"WM_CONSUMER_ID": "", "WM_PRIVATE_KEY": ""}):
+            self.fetched.clear(); self.write("identify/latest.json", {"refreshed": iso(40)})
+            with mock.patch.dict(os.environ, env), mock.patch.object(ci, "_wm", side_effect=AssertionError("Walmart is not called")):
+                o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(o["alert"], "walmart-key"); self.assertEqual(o["work"], "identify"); self.assertEqual(self.fetched, [True])
+            self.assertEqual(self.snapshot(), self.live)
+
+    def test_cloudflares_token_is_missing_or_rejected(self):
+        # [cloudflare-token] is raised by deploy-app.yml: the deploy step fails before anything is uploaded, so the live
+        # site keeps its build; the pipeline workflow does not use Cloudflare's token at all and goes on as before
+        self.assertTrue(alerts.needs_owner("cloudflare-token"))
+        text = lambda n: (REPO / ".github" / "workflows" / n).read_text()
+        self.assertNotIn("CLOUDFLARE", text("pipeline.yml"))
+        deploy = text("deploy-app.yml")
+        self.assertLess(deploy.index("token=bad"), deploy.index("npx --yes wrangler@4 deploy"), "a missing token ends the step before wrangler runs")
+        self.assertIn("key: cloudflare-token", deploy)
+
+    def test_every_owner_kind_has_a_test_here(self):
+        covered = {"review-credits", "review-key-missing", "review-key-invalid", "walmart-key", "cloudflare-token"}
+        self.assertEqual(set(alerts.OWNER_KINDS), covered, "a new owner kind needs its own proof that the app keeps working")
 
 
 class LiveState(PlanBase):
@@ -972,7 +1593,7 @@ class LiveState(PlanBase):
                 self.assertEqual(d["status"], "done", d["name"])
         self.assertEqual(st["calls"], self.live["calls"] + self.wm.calls); self.assertEqual(st.get("throttled_runs", 0), 0)
         self.assertEqual(o["next"], "continue"); self.assertEqual(o["alert"], "none")
-        self.assertIn("throttled", o["resolve"].split(",")); self.assertIn("crawl-truncated", o["resolve"].split(","))
+        self.assertIn("crawl-truncated", o["resolve"].split(","))
         for gone in ("3920", "91083"):                                      # Books and Auto & Tires are never requested
             self.assertNotIn(f"category={gone}&", " ".join(self.wm.paths))
 
@@ -1031,6 +1652,125 @@ class LiveState(PlanBase):
         self.run_plan("--plan", "continue", "--budget-min", "5")
         self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "build")
 
+class CallLimit(PlanBase):
+    """Walmart's daily call limit (crawler/quota.py): a job waits for room, nothing is chained, nothing fails."""
+
+    def full_ledger(self, n=4500):
+        self.write("state/calls.json", {"hours": {NOW.strftime("%Y-%m-%dT%H"): {"crawl": n}}})
+
+    def test_a_crawl_does_not_go_on_while_the_last_24_hours_are_full(self):
+        self.write("state/run.json", state("crawling", calls=4500))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        ran = []
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: ran.append(1) or "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(ran, [], "no Walmart call is made"); self.assertEqual(o["work"], "crawl")
+            self.assertEqual(o["next"], "", "nothing is chained: the schedule looks again")
+            self.assertEqual(o["alert"], "none")
+            text = (self.tmp / "summary.md").read_text()
+            self.assertIn("Walmart call limit: 4500 of 4500 calls used in the last 24 hours", text)
+            self.assertIn("5000 a day allowed, 500 kept for the app's live check", text)
+            self.full_ledger(4200)                                       # room for 300: the crawl goes on
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(ran, [1]); self.assertEqual(o["next"], "continue")
+
+    def paused(self, *depts):
+        return state("crawling", calls=4500, plan="full", departments=[
+            {"id": str(i), "name": n, "status": st, "pages": pg, "items": pg * 10, "next": nx, "parts": 0, "total_pages": None}
+            for i, (n, st, pg, nx) in enumerate(depts, 1)])
+
+    def test_stale_prices_and_a_crawl_paused_between_departments_the_finished_ones_are_published_first(self):
+        # 2026-12-22: prices 62 days old, seven departments crawled, eight not begun, and four more days of crawling
+        # under the limit before anything would have been published
+        self.write("build/published/manifest.json", manifest(days_ago=62))
+        self.write("state/run.json", self.paused(("Food", "done", 1593, None), ("Baby", "done", 899, None),
+                                                 ("Pets", "pending", 0, None), ("Toys", "pending", 0, None)))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "crawl", "the peek asks for the run although no call can be made")
+        ran = []
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: ran.append(1) or "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(ran, [], "no Walmart call is made")
+        st = json.loads((self.store.ROOT / "state/run.json").read_text())
+        self.assertEqual((st["status"], st["plan"], st["plan_was"]), ("crawled", "refresh", "full"))
+        self.assertEqual([d["name"] for d in st["departments"]], ["Food", "Baby"])
+        self.assertEqual(st["deferred"], ["Pets", "Toys"])
+        self.assertIn("Publishing what is finished first", (self.tmp / "summary.md").read_text())
+        o, text = self.run_plan("--plan", "peek")                       # next: the build, which waits for its own room
+        self.assertEqual(o["work"], "none"); self.assertIn("work=build waits", text)
+
+    def test_a_department_in_progress_or_fresh_prices_keep_the_crawl_whole(self):
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        for days, depts in ((62, (("Food", "done", 1593, None), ("Pets", "crawling", 40, "cursor"))),   # pages would be lost
+                            (62, (("Food", "pending", 0, None), ("Pets", "pending", 0, None))),          # nothing finished
+                            (20, (("Food", "done", 1593, None), ("Pets", "pending", 0, None)))):          # prices not stale
+            self.write("build/published/manifest.json", manifest(days_ago=days))
+            self.write("state/run.json", self.paused(*depts))
+            o, _ = self.run_plan("--plan", "peek")
+            self.assertEqual(o["work"], "none", (days, depts))
+            self.run_plan("--plan", "continue")
+            st = json.loads((self.store.ROOT / "state/run.json").read_text())
+            self.assertEqual((st["status"], len(st["departments"])), ("crawling", 2), (days, depts))
+
+    def test_the_peek_stops_at_the_limit_without_a_checkout_and_says_when_there_is_room(self):
+        self.write("state/run.json", state("crawling", calls=4500))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "none")
+        self.assertIn("work=crawl waits: Walmart call limit", text)
+        self.assertIn("walmart calls: 4500 of 4500 in the last 24 h", text)
+        self.assertIn(f"waits until about {(NOW + timedelta(hours=25)).strftime('%Y-%m-%d %H')}:00 UTC", text)
+
+    def test_a_job_without_walmart_calls_is_not_held_by_the_limit(self):
+        self.full_ledger()
+        self.assertIsNone(ci._quota_blocked("identify", NOW)); self.assertIsNone(ci._quota_blocked("none", NOW))
+        self.assertTrue(ci._quota_blocked("audit", NOW)); self.assertTrue(ci._quota_blocked("start-full", NOW))
+
+    def test_a_crawl_that_meets_the_limit_is_not_chained_and_does_not_count_as_throttled(self):
+        self.write("state/run.json", state("crawling", calls=12))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "quota"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["next"], ""); self.assertEqual(o["alert"], "none")
+        self.assertFalse(self.read("state/run.json").get("throttled_runs"))
+        self.assertIn("Crawl paused at Walmart's daily call limit", (self.tmp / "summary.md").read_text())
+
+    def test_store_prices_that_meet_the_limit_are_not_chained(self):
+        res = {"status": "quota", "store_id": "2266", "due": 100, "checked": 60, "priced": 50, "gone": 7, "errors": 0,
+               "calls": 20, "remaining": 40, "by_dept": {}}
+        ci._outputs.pop("next", None)
+        with mock.patch.object(ci.storeprice, "refresh", lambda wm, b, now=None, cfg=None: res):
+            self.assertEqual(ci._store(60, wm=self.wm), "quota")
+        self.assertNotIn("next", ci._outputs)
+        self.assertIn("Store prices paused at Walmart's daily call limit", (self.tmp / "summary.md").read_text())
+
+    def test_a_job_stopped_by_the_limit_half_way_ends_the_run_without_failing_it(self):
+        from crawler.wm import DailyLimit
+        def audit():
+            raise DailyLimit("4500 Walmart calls in the last 24 hours")
+        with mock.patch.object(ci, "_audit", audit):
+            o, _ = self.run_plan("--plan", "audit")
+        self.assertEqual(o.get("alert", "none"), "none")
+        self.assertIn("Stopped at Walmart's daily call limit", (self.tmp / "summary.md").read_text())
+
+    def test_the_run_writes_the_ledger_with_the_kind_of_work(self):
+        from crawler import quota
+        meter = ci._meter("size")
+        self.wm.meter = meter
+        orig = self.wm.get
+        self.wm.get = lambda path: (meter.spend(), orig(path))[1]
+        self.run_plan("--plan", "size")
+        led = self.read("state/calls.json")
+        self.assertEqual(led["hours"], {NOW.strftime("%Y-%m-%dT%H"): {"size": self.size_calls}})
+        self.assertEqual(led["days"][NOW.strftime("%Y-%m-%d")]["total"], self.size_calls)
+        self.assertEqual(quota.load()[0], led["hours"])
+
+
 class StoreJob(PlanBase):
     def test_a_walmart_outage_pauses_store_prices_without_failing_the_run_or_chaining(self):
         sp = ci.storeprice
@@ -1057,7 +1797,7 @@ class StoreJob(PlanBase):
 
 class OtherPlans(PlanBase):
     def test_full_plan_on_a_finished_unbuilt_crawl_builds_it_and_chains_the_full_crawl(self):
-        self.write("state/run.json", state("crawled", run_id="run-7"))
+        self.write("state/run.json", state("crawled", run_id="run-7")); self.held_before()
         (self.root / "raw" / "run-7" / "1").mkdir(parents=True)
         self.candidate()
         with mock.patch.object(self.crawl, "start", side_effect=AssertionError("must not restart")), \
@@ -1078,7 +1818,7 @@ class OtherPlans(PlanBase):
         self.assertIn("gates-hold", o["resolve"]); self.assertIn("Status: ready", text)
 
     def test_finish_hold(self):
-        self.write("state/run.json", state("built"))
+        self.write("state/run.json", state("built")); self.held_before()
         self.candidate("# report\n\n- FAIL sample_review\n")
         self.write("build/candidate/review-verdict.json", {"status": "fail", "junk_rate": 0.2})
         with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
@@ -1095,6 +1835,8 @@ class OtherPlans(PlanBase):
             with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
                 o, _ = self.run_plan("--plan", "finish")
             self.assertEqual(o["alert"], key, kind); self.assertIn(words, self.body(o))
+            # money or a credential: the owner's, so the issue starts with steps for a phone, on the first hold
+            self.assertTrue(self.body(o).startswith("**This one needs you ("), kind); self.assertIn("console.anthropic.com", self.body(o))
         self.assertIn("review-credits", ci.PUBLISH_RESOLVES); self.assertIn("review-key-invalid", ci.PUBLISH_RESOLVES)
         self.assertIn("21 days, the candidate publishes on the deterministic gates alone", self.body(o))
 
@@ -1105,6 +1847,7 @@ class OtherPlans(PlanBase):
         with mock.patch.object(self.qa, "finalize", lambda: "hold", create=True):
             o, _ = self.run_plan("--plan", "finish")
         self.assertEqual(o["alert"], "review-model"); self.assertIn("SFB_REVIEW_MODEL", self.body(o))
+        self.assertNotIn("On your phone", self.body(o), "a model id is a code or variable change, not the owner's to make")
         self.assertIn("review-model", ci.PUBLISH_RESOLVES)
 
     def test_a_publish_under_the_review_grace_keeps_the_review_issue_open(self):
@@ -1130,17 +1873,23 @@ class OtherPlans(PlanBase):
         self.assertIn("finalize", str(cm.exception))
 
     def test_approve_publishes_and_resolves(self):
-        self.write("state/run.json", state("needs_review"))
+        self.write("state/run.json", state("needs_review")); self.candidate(); self.held_before("Toys")
         seen = {}
         def publish(approve=False):
             seen["approve"] = approve; return True
         with mock.patch.object(self.qa, "publish", publish):
             o, _ = self.run_plan("--plan", "approve")
         self.assertTrue(seen["approve"]); self.assertEqual(o["next"], "continue")
-        self.assertEqual(set(o["resolve"].split(",")), set(ci.PUBLISH_RESOLVES) | {"data-store-size"})
+        self.assertEqual(set(o["resolve"].split(",")), set(ci.PUBLISH_RESOLVES) | {"data-store-size", "walmart-key", "pipeline-failed"})
+        self.assertEqual(self.health().get("holds", {}), {}, "an approval is the answer to every hold")
         with mock.patch.object(self.qa, "publish", lambda approve=False: False):
             o, _ = self.run_plan("--plan", "approve")
-        self.assertEqual(o["next"], ""); self.assertEqual(o["resolve"], "data-store-size")
+        self.assertEqual(o["next"], ""); self.assertNotIn("gates-hold", o["resolve"].split(","))
+        # no candidate (the last one is published and its item list removed): nothing to approve, and no crash
+        (self.root / "build" / "candidate" / "items.jsonl.gz").unlink()
+        with mock.patch.object(self.qa, "publish", side_effect=AssertionError("nothing to publish")):
+            o, text = self.run_plan("--plan", "approve")
+        self.assertEqual(o["next"], ""); self.assertIn("Nothing to approve", text)
 
     def test_size_plan(self):
         o, text = self.run_plan("--plan", "size")
@@ -1213,10 +1962,16 @@ class CollectOutputs(unittest.TestCase):
         o = self.collect()
         self.assertEqual(o, {"alert": "none", "alert_title": "", "alert_body_file": "", "resolve": "", "next": ""})
 
-    def test_successful_run_resolves_pipeline_failed_and_merges_keys(self):
+    def test_successful_run_merges_keys_and_leaves_pipeline_failed_to_the_run_itself(self):
         o = self.collect(CI_OUTCOME="success", CI_RESOLVE="throttled,gates-hold", FIN_OUTCOME="success", FIN_RESOLVE="gates-hold,")
-        self.assertEqual(set(o["resolve"].split(",")), {"throttled", "gates-hold", "pipeline-failed"})
+        self.assertEqual(set(o["resolve"].split(",")), {"throttled", "gates-hold"})
         self.assertEqual(o["alert"], "none")
+        # 2026-12-22: a run that only stepped over a broken job ends well too, and must not close the issue about that
+        # job, so the step no longer adds pipeline-failed by itself; crawler/ci.py does when no job is left failing
+        o = self.collect(CI_OUTCOME="success", CI_RESOLVE="pipeline-failed,walmart-key")
+        self.assertEqual(o["resolve"], "pipeline-failed,walmart-key")
+        o = self.collect(CI_OUTCOME="success", CI_ALERT="pipeline-failed", CI_TITLE="a pipeline job keeps failing: build", CI_BODY="/b")
+        self.assertEqual((o["alert"], o["resolve"]), ("pipeline-failed", ""))
 
     def test_finish_alert_beats_run_alert_beats_peek_alert(self):
         o = self.collect(CI_OUTCOME="success", CI_ALERT="throttled", CI_TITLE="t", CI_BODY="/b", PEEK_ALERT="stale-prices", PEEK_TITLE="p")
@@ -1234,7 +1989,7 @@ class CollectOutputs(unittest.TestCase):
         o = self.collect(PEEK_RESOLVE="schedule-gap")
         self.assertEqual(o["resolve"], "schedule-gap"); self.assertEqual(o["alert"], "none")
         o = self.collect(PEEK_ALERT="schedule-gap", PEEK_TITLE="gap", PEEK_BODY="/b", CI_OUTCOME="success", CI_RESOLVE="gates-hold")
-        self.assertEqual(o["alert"], "schedule-gap"); self.assertEqual(o["resolve"], "gates-hold,pipeline-failed")
+        self.assertEqual(o["alert"], "schedule-gap"); self.assertEqual(o["resolve"], "gates-hold")
 
     def test_alert_raised_and_resolved_in_one_run_is_dropped(self):
         o = self.collect(CI_OUTCOME="success", PEEK_ALERT="stale-prices", CI_RESOLVE="gates-hold,stale-prices")

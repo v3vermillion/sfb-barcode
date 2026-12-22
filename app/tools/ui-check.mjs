@@ -8,6 +8,7 @@
 import { chromium, devices } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
+import { emulateConnection, ON_WIFI } from "./connection.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BASE = new URL(args.url || "http://127.0.0.1:8787/");
@@ -28,11 +29,14 @@ const PORTRAIT_SAFE = { top: 47, bottom: 34, left: 0, right: 0 };
 const LANDSCAPE_SAFE = { top: 0, bottom: 21, left: 47, right: 47 };
 const DAY = 86_400_000;
 
-/** A fresh context and page (empty storage, so the pack downloads), with optional safe areas, screen size, clock and routes. */
-async function open({ w = 390, h = 844, safe = undefined, scheme = "light", query = "tour=0", init = null, routes = null, wait = true, clock = null, ios = false, android = false, screen = null, offline = false } = {}) {
+/** A fresh context and page (empty storage, so the pack downloads), with optional safe areas, screen size, clock and routes.
+ *  conn: what the page is told about its connection (tools/connection.mjs): a phone on Wi-Fi unless a check says
+ *  otherwise, so every department downloads by itself; null is a browser that reports nothing (Safari on an iPhone). */
+async function open({ w = 390, h = 844, safe = undefined, scheme = "light", query = "tour=0", init = null, routes = null, wait = true, clock = null, ios = false, android = false, screen = null, offline = false, conn = ON_WIFI } = {}) {
   const phone = Math.min(w, h) < 600;
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, isMobile: phone, hasTouch: true, colorScheme: scheme, ...(ios ? { userAgent: IPHONE_UA } : android ? { userAgent: ANDROID_UA } : {}) });
   await ctx.addInitScript(() => addEventListener("unhandledrejection", (e) => console.error(`Unhandled promise rejection: ${e.reason?.message || e.reason}`)));
+  await emulateConnection(ctx, conn);
   if (init) await ctx.addInitScript(init.fn, init.arg);
   const page = await ctx.newPage();
   const errors = [];
@@ -343,10 +347,10 @@ await scenario(["F53", "F54"], "scanner: automatic zoom for a small barcode; no 
   const { page } = env;
   await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1500);
   const early = await page.evaluate(() => ({ zoom: window.__zoom.slice(), ctl: !!document.getElementById("zoomBtn") }));
-  check("F53", "nothing zooms while a read may still come, and there is no 2x control to find", early.zoom.length === 0 && !early.ctl, JSON.stringify(early));
+  check("F53", "nothing zooms in while a read may still come, and there is no 2x control to find", early.zoom.every((z) => z <= 1) && !early.ctl, JSON.stringify(early));
   await settle(page, 3200);
   const late = await page.evaluate(() => ({ zoom: window.__zoom.slice(), hint: document.getElementById("scanHint").textContent }));
-  check("F53", "after four seconds without a read the camera zooms in by itself and the hint says so", late.zoom[0] === 2 && /Zoomed in for a small barcode/.test(late.hint), JSON.stringify(late));
+  check("F53", "after four seconds without a read the camera zooms in by itself and the hint says so", late.zoom.at(-1) === 2 && /Zoomed in for a small barcode/.test(late.hint), JSON.stringify(late));
   const sel = await page.evaluate(() => ({ view: getComputedStyle(document.getElementById("overlay")).userSelect, hint: getComputedStyle(document.getElementById("scanHint")).userSelect, input: getComputedStyle(document.getElementById("scanTypeInput")).userSelect }));
   check("F54", "a long press on the camera view selects nothing; the typed number still can be", sel.view === "none" && sel.hint === "none" && sel.input === "text", JSON.stringify(sel));
 });
@@ -423,6 +427,97 @@ await scenario(["F68"], "Android keeps no camera between scans (the grant persis
   const st = await camState(page);
   const offered = await page.evaluate(async () => { document.getElementById("settingsBtn").click(); await new Promise((r) => setTimeout(r, 400)); return !!document.querySelector("#settings [data-keep]"); });
   check("F68", "Android: the camera ends when the scanner closes (its grant persists)", st.live[0] === "ended" && !st.ready && !offered, JSON.stringify({ ...st, offered }));
+});
+
+// The zoom never stays (owner, 2026-10-26: after a read, or a barcode that would not read, the camera stayed zoomed with
+// no way out, even after closing and reopening the app). The camera keeps its own zoom, as a phone's does: it can come
+// back zoomed (the kept-ready track, a phone that kept its last zoom), so the scanner reads the zoom from the camera and
+// puts it back to the full view at the start, on a read, after a few seconds zoomed without one, on a pause and when
+// it is parked, and the small-barcode zoom cycles instead of sticking.
+const ZOOM_CAMERA = {
+  fn: () => {
+    window.__cam = { zoom: 2, calls: [], tracks: [] };   // the first camera is handed over already zoomed in
+    const upc = (canvas, digits) => {
+      const L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"];
+      const R = L.map((p) => p.replace(/[01]/g, (c) => (c === "0" ? "1" : "0")));
+      let bits = "101"; for (let i = 0; i < 6; i++) bits += L[+digits[i]]; bits += "01010"; for (let i = 6; i < 12; i++) bits += R[+digits[i]]; bits += "101";
+      const g = canvas.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height); g.fillStyle = "#000";
+      const mod = 4, x0 = (canvas.width - bits.length * mod) / 2;
+      for (let i = 0; i < bits.length; i++) if (bits[i] === "1") g.fillRect(x0 + i * mod, 90, mod, 300);
+    };
+    navigator.mediaDevices.getUserMedia = async () => {
+      const c = document.createElement("canvas"); c.width = 640; c.height = 480; c.getContext("2d").fillRect(0, 0, 640, 480);
+      const stream = c.captureStream(10), track = stream.getVideoTracks()[0];
+      track.getCapabilities = () => ({ torch: true, zoom: { min: 1, max: 3, step: 0.1 } });
+      track.getSettings = () => ({ width: 640, height: 480, zoom: window.__cam.zoom });
+      // as the engines do: Chrome refuses a call that mixes image-capture settings (zoom, light, focus) with size or rate,
+      // and WebKit applies only the first advanced set of a call
+      track.applyConstraints = async (k) => {
+        window.__cam.calls.push({ t: Math.round(performance.now()), k });
+        const capture = (k?.advanced || []).some((a) => "zoom" in a || "torch" in a || "focusMode" in a);
+        const size = ["width", "height", "frameRate", "aspectRatio"].some((key) => key in (k || {}));
+        if (capture && size) { window.__cam.mixed = (window.__cam.mixed || 0) + 1; throw new DOMException("Mixing ImageCapture and non-ImageCapture constraints is not currently supported", "NotSupportedError"); }
+        const set = k?.advanced?.[0];
+        if (typeof set?.zoom === "number") window.__cam.zoom = Math.min(3, Math.max(1, set.zoom));
+        if (typeof set?.torch === "boolean") window.__cam.torch = set.torch;
+      };
+      window.__cam.tracks.push(track);
+      window.__showBarcode = (digits) => upc(c, digits);
+      window.__hideBarcode = () => { const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); };
+      return stream;
+    };
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
+    window.__setHidden = (h) => { hidden = h; document.dispatchEvent(new Event("visibilitychange")); };
+  },
+};
+await scenario(["F76"], "scanner: the camera never stays zoomed in", async (set) => {
+  const env = set(await open({ ios: true, init: ZOOM_CAMERA }));
+  const { page } = env;
+  const cam = () => page.evaluate(() => ({ zoom: window.__cam.zoom, hint: document.getElementById("scanHint").textContent, sheet: document.getElementById("sheet").open, asked: window.__cam.tracks.length }));
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1200);
+  let st = await cam();
+  check("F76", "a camera handed over zoomed in starts at the full view", st.zoom === 1, JSON.stringify(st));
+  await settle(page, 3400);
+  st = await cam();
+  check("F76", "after four seconds without a read it zooms in, and the hint says so", st.zoom === 2 && /Zoomed in/.test(st.hint), JSON.stringify(st));
+  await settle(page, 6200);
+  st = await cam();
+  check("F76", "after six more seconds zoomed in without a read it goes back to the full view, and says how to go on", st.zoom === 1 && /Back to the full view/.test(st.hint) && /Enter the barcode manually/.test(st.hint), JSON.stringify(st));
+  await settle(page, 4200);
+  st = await cam();
+  check("F76", "the cycle repeats: zoomed in again four seconds later", st.zoom === 2, JSON.stringify(st));
+  await page.evaluate(() => window.__showBarcode("036000291452"));
+  await page.waitForFunction(() => document.getElementById("scanner").classList.contains("is-hit") || document.getElementById("sheet").open, null, { timeout: 15000 });
+  await settle(page, 300);
+  st = await cam();
+  check("F76", "a read puts the camera back to the full view at once, behind the price", st.zoom === 1, JSON.stringify(st));
+  await page.evaluate(() => window.__hideBarcode());
+  await page.waitForSelector("#sheet[open]", { timeout: 10000 }).catch(() => {});
+  await page.keyboard.press("Escape"); await settle(page, 700);
+  st = await cam();
+  check("F76", "back to scanning after the price: still the full view", st.zoom === 1 && !st.sheet, JSON.stringify(st));
+  await settle(page, 4000);
+  await page.click("#scanClose"); await settle(page, 500);
+  const park = await page.evaluate(() => window.__cam.calls.slice(-2).map((c) => c.k));
+  st = await cam();
+  check("F76", "closing the scanner zoomed in parks the camera at the full view with the light off (one set), then at its idle size", st.zoom === 1 && park[0]?.advanced?.length === 1 && park[0].advanced[0].zoom === 1 && park[0].advanced[0].torch === false && park[1]?.width?.ideal === 320, JSON.stringify({ zoom: st.zoom, park }));
+  await page.evaluate(() => { window.__cam.zoom = 2.5; });   // whatever left the kept-ready camera zoomed
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1200);
+  st = await cam();
+  check("F76", "the kept-ready camera taken back zoomed starts at the full view (closing and reopening never keeps a zoom)", st.zoom === 1 && st.asked === 1, JSON.stringify(st));
+  await settle(page, 3400);
+  await page.evaluate(() => window.__setHidden(true)); await settle(page, 300);
+  const hiddenZoom = await page.evaluate(() => window.__cam.zoom);
+  await settle(page, 6500);
+  const later = await page.evaluate(() => window.__cam.zoom);
+  check("F76", "leaving the app zoomed in parks the camera at the full view, and no timer zooms it while away", hiddenZoom === 1 && later === 1, JSON.stringify({ hiddenZoom, later }));
+  await page.evaluate(() => window.__setHidden(false)); await settle(page, 1200);
+  st = await cam();
+  check("F76", "back in the app the scanner starts at the full view", st.zoom === 1, JSON.stringify(st));
+  const mixed = await page.evaluate(() => window.__cam.mixed || 0);
+  check("F76", "no call mixes the zoom, light or focus with size or rate (Chrome refuses those)", mixed === 0, `${mixed} refused calls`);
+  check("F76", "no page errors", env.errors.length === 0, env.errors.join(" | "));
 });
 
 // Sheets close by a drag on their whole header, not only the 21px handle; a short drag springs back without moving the
@@ -962,11 +1057,12 @@ await scenario(["R9", "A2"], "keyboard flow: type a code, Enter, then Tab", asyn
   const { page } = env;
   await page.click("#q"); await page.keyboard.type("201234928751"); await page.keyboard.press("Enter");
   await page.waitForSelector("#sheet[open]"); await settle(page, 600);
-  const st = await page.evaluate(() => { const b = document.querySelector("#sheet [data-act=add]"); return { kbd: document.documentElement.hasAttribute("data-kbd"), focused: document.activeElement === b, outline: b && getComputedStyle(b).outlineStyle, label: b?.getAttribute("aria-label") }; });
-  check("R9", "typing and the keyboard's Go key do not turn the focus rings on (a phone)", !st.kbd && st.focused && st.outline === "none", JSON.stringify(st));
+  // the sheet itself has the focus when it opens, never "Add to tally" (K1): the rings stay off, on the sheet too
+  const st = await page.evaluate(() => { const b = document.querySelector("#sheet [data-act=add]"), a = document.activeElement; return { kbd: document.documentElement.hasAttribute("data-kbd"), focused: a?.id || a?.tagName, outline: a && getComputedStyle(a).outlineStyle, label: b?.getAttribute("aria-label") }; });
+  check("R9", "typing and the keyboard's Go key do not turn the focus rings on (a phone)", !st.kbd && st.focused === "sheet" && st.outline === "none", JSON.stringify(st));
   check("A2", "the Add button's name is its visible words", !st.label, JSON.stringify(st));
   await page.keyboard.press("Tab"); await settle(page, 200);
-  const t = await page.evaluate(() => ({ kbd: document.documentElement.hasAttribute("data-kbd"), outline: getComputedStyle(document.activeElement).outlineStyle }));
+  const t = await page.evaluate(() => ({ kbd: document.documentElement.hasAttribute("data-kbd"), outline: getComputedStyle(document.activeElement).outlineStyle, on: document.activeElement?.dataset?.act || document.activeElement?.tagName }));
   check("R9", "Tab turns them on: the focused control is ringed", t.kbd && t.outline !== "none", JSON.stringify(t));
 });
 
@@ -1072,7 +1168,7 @@ await scenario(["A3"], "Update now keeps the focus", async (set) => {
   check("A3", "the focus stays on the banner's button while it checks", st.act === "update", JSON.stringify(st));
 });
 
-await scenario(["A6", "D4"], "results: announcements and the meta line", async (set) => {
+await scenario(["A6", "D4", "Q1"], "results: announcements and the meta line", async (set) => {
   const env = set(await open({}));
   const { page } = env;
   await page.fill("#q", "zzqqxx"); await settle(page, 1100);
@@ -1080,6 +1176,12 @@ await scenario(["A6", "D4"], "results: announcements and the meta line", async (
   await page.fill("#q", "corn 99 oz"); await settle(page, 900);
   const m = await rect(page, "#resultsMeta"), r = await rect(page, "#results");
   check("D4", "the closest-match line is not clipped by the dock", m && r && m.b <= r.b + 0.5, `meta bottom ${m?.b} results bottom ${r?.b}`);
+  // a misspelled word: the line names the word typed and the word searched in its place, and the results are for that word
+  await page.fill("#q", "cherios"); await settle(page, 1100);
+  const sp = await page.evaluate(() => ({ meta: document.getElementById("resultsMeta").textContent, first: document.querySelector("#list .row")?.textContent || "", live: document.getElementById("resultsLive").textContent }));
+  check("Q1", "a corrected spelling names both words: what was typed and what was searched", /“cherios” corrected to “cheerios”/.test(sp.meta) && /cheerios/i.test(sp.first), `${sp.meta} | ${sp.first.slice(0, 60)}`);
+  const m2 = await rect(page, "#resultsMeta"), r2 = await rect(page, "#results");
+  check("Q1", "the line fits above the dock and is announced with the count", m2 && r2 && m2.b <= r2.b + 0.5 && /“cherios” corrected to “cheerios”/.test(sp.live), `meta bottom ${m2?.b} results bottom ${r2?.b} | ${sp.live}`);
 });
 
 for (const [w, h] of [[320, 568], [390, 844]]) {
@@ -1105,6 +1207,236 @@ await scenario(["D3", "D16"], "result sheet in phone landscape", async (set) => 
   check("D16", "a price under $1 is one size (no small cents)", await page.evaluate(() => !document.querySelector("#sheet .price-big .cents")));
 });
 
+// ---------------------------------------------------------------- the date of a price (2026-12-22)
+// A department that was not crawled for the price list is carried over from an earlier one. Its items say which day
+// their price was last updated, in the note and in the line under the price; an older pack that states no such date
+// keeps the undated sentence. The fixture carries one department over (tools/make_fixture.py CARRIED_DEPT).
+const longDate = (page, iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }), iso);
+const midDate = (page, iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }), iso);
+/** The first shard with carried-over rows, once it is open: { si, id, name, date, list } (null when the pack has none). */
+const carriedShard = async (page) => {
+  await page.waitForFunction(() => { const db = window.__sfb.db, sh = db.manifest?.shards?.find((s) => s.carried); return !sh || db.stats?.shards?.includes(sh.id); }, null, { timeout: 30000 });
+  return page.evaluate(() => { const m = window.__sfb.db.manifest, si = m.shards.findIndex((s) => s.carried); return si < 0 ? null : { si, id: m.shards[si].id, name: m.shards[si].name, date: m.shards[si].carried.date, list: m.priceDate }; });
+};
+const sheetDates = (page) => page.evaluate(() => ({ line: document.getElementById("sheetPriceNote")?.innerText.replace(/\s+/g, " ").trim() || "", notes: document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "" }));
+await scenario(["PD1"], "a carried-over item says which day its price was last updated", async (set) => {
+  const env = set(await open());
+  const { page } = env;
+  const sh = await carriedShard(page);
+  check("PD1", "the fixture carries one department over, dated before the price list", !!sh && sh.date < sh.list, JSON.stringify(sh));
+  if (!sh) return;
+  const [dLong, dMid, listLong, listMid] = [await longDate(page, sh.date), await midDate(page, sh.date), await longDate(page, sh.list), await midDate(page, sh.list)];
+  await page.evaluate((r) => window.__sfb.openRank(r), sh.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const old = await sheetDates(page);
+  check("PD1", "the note names the update the department was not part of and the day its price was last updated", old.notes.includes(`was not part of the ${listLong} update. Its price was last updated on ${dLong}.`) && !/previous price list/.test(old.notes), old.notes.slice(0, 200));
+  check("PD1", "the line under the price carries that day, not the price list's", old.line.includes(`Updated ${dMid}`) && !old.line.includes(listMid), old.line);
+  const v = await vp(page), add = await rect(page, "#sheet [data-act=add]");
+  check("PD1", "with the note the primary action is still on screen", inside(add, v), `add ${fmt(add)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // an item of a department that was crawled for this list keeps the list's date and has no such note
+  await page.evaluate(() => window.__sfb.openRank(0)); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const fresh = await sheetDates(page);
+  check("PD1", "an item crawled for this list shows the list's date and no carried-over note", fresh.line.includes(`Updated ${listMid}`) && !/last updated on|previous price list/.test(fresh.notes), `${fresh.line} | ${fresh.notes.slice(0, 80)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // Settings and the tally state the older date beside the list's own
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const note = await visibleText(page, "#settings [data-note=carried]");
+  check("PD1", "Settings names the departments that were not part of the update and their date", note.includes(sh.name) && note.includes(`last updated on ${dLong}`) && note.includes(`Not part of the ${listLong} update`), note);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 500);
+  const fine = await visibleText(page, "#tallySheet .fine");
+  check("PD1", "the tally says which date the other departments' prices are from", fine.includes(`price list updated ${listLong}.`) && fine.includes(`Departments not in that update use prices from ${dLong}.`), fine);
+});
+await scenario(["PD2"], "a pack that states no date for its carried-over rows keeps the undated wording", async (set) => {
+  // the manifest as a pack built before 2026-12-22 has it: no `carried` on any shard
+  const strip = async (route) => { const res = await route.fetch(); const m = await res.json(); for (const sh of m.shards || []) delete sh.carried; await route.fulfill({ response: res, json: m }); };
+  const env = set(await open({ routes: [["**/db/*/manifest.json", strip]] }));
+  const { page } = env;
+  await page.waitForFunction(() => window.__sfb.db.stats?.shards?.includes("office-supplies"), null, { timeout: 30000 });
+  const at = await page.evaluate(() => { const m = window.__sfb.db.manifest; return { si: m.shards.findIndex((s) => s.id === "office-supplies"), list: m.priceDate, dated: m.shards.some((s) => s.carried) }; });
+  const listMid = await midDate(page, at.list);
+  await page.evaluate((r) => window.__sfb.openRank(r), at.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const got = await sheetDates(page);
+  check("PD2", "the sheet still opens, with the undated sentence and the price list's date", !at.dated && /so its price is from the previous price list\./.test(got.notes) && got.line.includes(`Updated ${listMid}`), `${got.line} | ${got.notes.slice(0, 160)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  check("PD2", "Settings says nothing about dates the pack does not state", !(await page.evaluate(() => !!document.querySelector("#settings [data-note=carried]"))));
+});
+
+// ---------------------------------------------------------------- the first download and the download choice (2026-12-22)
+// Food and essentials always download; the other departments download by themselves only when the browser reports
+// Wi-Fi, and otherwise wait for "Download now" (the card on the home screen, or Settings). Every other scenario in this
+// file runs as a phone on Wi-Fi (open()'s conn); these say what the page is told instead.
+const IPHONE = null;                                            // Safari on an iPhone reports nothing about the connection
+const ON_CELL = { type: "cellular", saveData: false };          // Chrome on Android on mobile data
+const dlText = (b) => (b < 52429 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(b >= 10 * 1048576 ? 0 : 1)} MB`);
+/** The list as the page has it: sizes, the other departments' files and names, and the choice on record. */
+const dlState = (page) => page.evaluate(() => {
+  const db = window.__sfb.db, m = db.manifest, more = m.shards.filter((s) => s.tier === "more");
+  return { version: db.version, bytes: db.listBytes(), held: db.held, more: db.more, choice: JSON.parse(localStorage.getItem("sfb.download") || "null"),
+    open: db.stats.shards, moreIds: more.map((s) => s.id), names: [...new Set(more.map((s) => s.name))],
+    files: more.flatMap((s) => [s.files.cols, s.files.upc, s.files.tokens, ...s.files.strings].map((f) => f.path.split("/").pop())), rest: db.restShards() };
+});
+/** The pack files of the other departments the page has asked the server for. */
+const watchFiles = (page) => { const got = []; page.on("request", (r) => { const m = /\/db\/files\/([^/?]+)/.exec(r.url()); if (m) got.push(m[1]); }); return got; };
+const restOpen = (page) => page.waitForFunction(() => { const db = window.__sfb.db; return !db.more && !db.held && db.restShards().every((s) => s.state === "open"); }, null, { timeout: 30000 });
+/** A barcode from a department outside food and essentials (asked of a phone that has every department). */
+let moreItemP = null;
+const moreItem = () => (moreItemP ||= (async () => {
+  const { ctx, page } = await open();
+  try {
+    await restOpen(page);
+    return await page.evaluate(async () => { const db = window.__sfb.db, si = db.manifest.shards.findIndex((s) => s.id === "toys"); const it = await db.item(si * 16777216); return { upc: String(it.upc).padStart(12, "0"), dept: db.manifest.shards[si].name }; });
+  } finally { await ctx.close(); }
+})());
+const slowFiles = [["**/db/files/**", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue().catch(() => {}); }]];
+
+await scenario(["DL1"], "first download: the card says the real totals and what happens to the other departments", async (set) => {
+  // a browser that reports nothing (an iPhone): the card says what is downloading, and that the rest waits
+  const env = set(await open({ wait: false, conn: IPHONE, routes: slowFiles }));
+  const { page } = env;
+  await page.waitForFunction(() => /Food and essentials: /.test(document.querySelector("#readyCard")?.innerText || ""), null, { timeout: 20000 });
+  const card = await visibleText(page, "#readyCard");
+  await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await settle(page, 400);
+  const st = await dlState(page);
+  check("DL1", "the download card names what is downloading and its size", card.includes("Downloading prices") && new RegExp(`Food and essentials: [\\d.]+ of ${dlText(st.bytes.core).replace(".", "\\.")} \\(\\d+%\\)\\.`).test(card), card);
+  check("DL1", "it says how large the other departments are and that they wait for a go-ahead", card.includes(`The other departments (${dlText(st.bytes.more)}) wait for your go-ahead.`), card);
+  // the same download on a phone that reports Wi-Fi: everything follows, and the card says the total
+  const wifi = await open({ wait: false, routes: slowFiles });
+  try {
+    await wifi.page.waitForFunction(() => /Food and essentials: /.test(document.querySelector("#readyCard")?.innerText || ""), null, { timeout: 20000 });
+    const c2 = await visibleText(wifi.page, "#readyCard");
+    check("DL1", "on Wi-Fi the card says the other departments follow and the total of the whole list", c2.includes(`Then the other departments (${dlText(st.bytes.more)}): ${dlText(st.bytes.total)} in all.`), c2);
+  } finally { await wifi.ctx.close(); }
+});
+
+await scenario(["DL2"], "the other departments wait for a go-ahead where the browser cannot report Wi-Fi", async (set) => {
+  const item = await moreItem();
+  const env = set(await open({ conn: IPHONE }));
+  const { page } = env;
+  const got = watchFiles(page);
+  await settle(page, 800);
+  const st = await dlState(page);
+  const fetched = await page.evaluate((files) => performance.getEntriesByType("resource").filter((r) => files.some((f) => r.name.endsWith("/" + f))).length, st.files);
+  check("DL2", "food and essentials are open and nothing of the other departments was downloaded", st.open.length > 0 && !st.open.some((id) => st.moreIds.includes(id)) && fetched === 0 && st.held?.why === "ask", `open ${st.open.join(",")} · ${fetched} files of the rest fetched · held ${JSON.stringify(st.held?.why)}`);
+  check("DL2", "the default choice is on record: ask first", st.choice?.choice === "ask" && st.choice.ok == null, JSON.stringify(st.choice));
+  const card = await visibleText(page, "#restCard");
+  check("DL2", "a card says food and essentials are ready, which departments are not on the phone, and how large they are", card.includes("Food and essentials are ready") && card.includes(st.names[0]) && card.includes(`not on this phone yet (${dlText(st.held.bytes)})`), card);
+  check("DL2", "it says why in words that are true for this browser", card.includes("This browser cannot tell Wi-Fi from mobile data"), card);
+  const btns = await page.evaluate(() => [...document.querySelectorAll("#restCard button")].map((b) => ({ t: b.innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })));
+  check("DL2", "with two answers, each a full-size button: Download now (with the size) and Food and essentials only", btns.length === 2 && btns[0].t === `Download now (${dlText(st.held.bytes)})` && btns[1].t === "Food and essentials only" && btns.every((b) => b.h >= 44), JSON.stringify(btns));
+  check("DL2", "the status card itself stays out of the way", !(await visibleText(page, "#readyCard")));
+
+  // a barcode from a department that is not on the phone: the sheet says why it was not found
+  await page.evaluate((c) => window.__sfb.openCode(c), item.upc); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const notes = await page.evaluate(() => document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "");
+  check("DL2", "a barcode from one of them says those departments are not on this phone yet", /not in the price list/.test(notes) && notes.includes(item.dept) && /not on this phone yet, so an item from there is not found here\./.test(notes) && /Settings has the download\./.test(notes), notes);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  await page.fill("#q", "zzqqxxjj"); await page.waitForSelector("#list .empty", { timeout: 10000 }); await settle(page, 300);
+  const empty = await visibleText(page, "#list .empty");
+  check("DL2", "a search that finds nothing says so too", empty.includes("No results") && empty.includes("not on this phone yet. Settings has the download."), empty);
+  await page.fill("#q", ""); await settle(page, 400);
+
+  // Settings: the three choices, the sizes, and Download now
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const rows = await page.evaluate(() => [...document.querySelectorAll("#settings .dl-opt")].map((b) => ({ k: b.dataset.dl, on: b.getAttribute("aria-pressed"), t: b.querySelector("b").innerText.trim(), sub: b.querySelector("small").innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })));
+  check("DL2", "Settings offers three choices, the default pressed", rows.map((r) => `${r.k}:${r.on}`).join(" ") === "auto:false ask:true core:false" && rows.every((r) => r.h >= 44), JSON.stringify(rows.map((r) => [r.k, r.on, r.h])));
+  check("DL2", "the middle choice is worded for a browser that cannot report Wi-Fi: no promise of Wi-Fi only", rows[1].t === "All departments, when I say" && /cannot tell Wi-Fi from mobile data/.test(rows[1].sub) && !rows.some((r) => /Wi-Fi only/.test(r.t)), `${rows[1].t} | ${rows[1].sub}`);
+  const sizes = await visibleText(page, "#settings [data-note=rest-sizes]");
+  check("DL2", "Settings states the real sizes: the core, the other departments, and the whole list", sizes.includes(`Food and essentials (${dlText(st.bytes.core)}) always download`) && sizes.includes(`are ${dlText(st.bytes.more)} more: ${dlText(st.bytes.total)} in all.`) && st.names.every((n) => sizes.includes(n)), sizes);
+  const waiting = await visibleText(page, "#settings [data-note=rest-waiting]");
+  check("DL2", "and what is not on the phone yet", waiting.includes(`Not on this phone yet: the other departments (${dlText(st.held.bytes)})`), waiting);
+  check("DL2", "nothing has been downloaded by looking", !got.some((f) => st.files.includes(f)), got.filter((f) => st.files.includes(f)).join(","));
+
+  // Download now: the go-ahead for this price list
+  await page.click("#settings [data-act=rest-now]");
+  await restOpen(page); await settle(page, 500);
+  const after = await dlState(page);
+  check("DL2", "Download now fetches the other departments and adds them to the search", st.files.every((f) => got.includes(f)) && after.moreIds.every((id) => after.open.includes(id)), `${got.filter((f) => st.files.includes(f)).length}/${st.files.length} files · open ${after.open.length}`);
+  check("DL2", "the go-ahead is remembered for this price list", after.choice?.choice === "ask" && after.choice.ok === after.version, JSON.stringify(after.choice));
+  check("DL2", "Settings no longer offers the download", !(await page.evaluate(() => !!document.querySelector("#settings [data-act=rest-now], #settings [data-note=rest-waiting]"))));
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  check("DL2", "the card is gone from the home screen", !(await visibleText(page, "#restCard")) && !(await visibleText(page, "#readyCard")), `${await visibleText(page, "#restCard")} | ${await visibleText(page, "#readyCard")}`);
+  await page.evaluate((c) => window.__sfb.openCode(c), item.upc); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  check("DL2", "and the barcode is now found", /^exact item$/i.test(await page.evaluate(() => document.getElementById("sheetKind")?.innerText.trim())), await page.evaluate(() => document.getElementById("sheetKind")?.innerText.trim()));
+  await page.click("#sheet .x-btn"); await settle(page, 400);
+
+  // a phone that held every department before the choice existed (no choice on record): it keeps receiving them
+  await page.evaluate(() => localStorage.removeItem("sfb.download"));
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await restOpen(page); await settle(page, 400);
+  const old = await dlState(page);
+  check("DL2", "a phone that already had every department is recorded as 'all departments' and is not asked", old.choice?.choice === "auto" && !old.held && !(await visibleText(page, "#restCard")), JSON.stringify(old.choice));
+});
+
+await scenario(["DL3"], "Chrome on Android: mobile data and Data Saver wait, Wi-Fi downloads by itself", async (set) => {
+  const env = set(await open({ conn: ON_CELL, android: true }));
+  const { page } = env;
+  const got = watchFiles(page);
+  await settle(page, 800);
+  const st = await dlState(page);
+  const card = await visibleText(page, "#restCard");
+  check("DL3", "on mobile data the other departments wait, and the card says Wi-Fi downloads them", st.held?.why === "ask" && card.includes("They download by themselves on Wi-Fi; on mobile data they wait for your go-ahead."), card);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const mid = await page.evaluate(() => { const b = document.querySelector("#settings .dl-opt[data-dl=ask]"); return `${b.querySelector("b").innerText.trim()} | ${b.querySelector("small").innerText.trim()}`; });
+  check("DL3", "where the browser reports the connection the middle choice is Wi-Fi only", mid.startsWith("All departments, on Wi-Fi only") && /Data Saver/.test(mid), mid);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  // Data Saver on Wi-Fi still waits
+  await page.evaluate(() => window.__conn.set({ type: "wifi", saveData: true })); await settle(page, 600);
+  const saver = await visibleText(page, "#restCard");
+  check("DL3", "with Data Saver on, Wi-Fi does not start the download", saver.includes("Data Saver is on, so they wait for your go-ahead.") && !got.some((f) => st.files.includes(f)), saver);
+  // the phone joins Wi-Fi with Data Saver off: the download starts by itself
+  await page.evaluate(() => window.__conn.set({ type: "wifi", saveData: false }));
+  await restOpen(page); await settle(page, 400);
+  check("DL3", "joining Wi-Fi downloads the other departments without a tap", st.files.every((f) => got.includes(f)) && !(await visibleText(page, "#restCard")), `${got.filter((f) => st.files.includes(f)).length}/${st.files.length} files`);
+  check("DL3", "no go-ahead was recorded: the choice is still Wi-Fi only", (await dlState(page)).choice?.ok == null);
+});
+
+await scenario(["DL4"], "choosing 'Food and essentials only': nothing is removed by choosing, and removing asks first", async (set) => {
+  const item = await moreItem();
+  const env = set(await open());                                // a phone on Wi-Fi: every department is on it
+  const { page } = env;
+  const got = watchFiles(page);
+  await restOpen(page); await settle(page, 300);
+  const st = await dlState(page);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const before = await page.evaluate(() => window.__sfb.db.installedBytes());
+  await page.click("#settings .dl-opt[data-dl=core]"); await settle(page, 500);
+  const pressed = await page.evaluate(() => [...document.querySelectorAll("#settings .dl-opt")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.dl).join(","));
+  const kept = await visibleText(page, "#settings [data-note=rest-kept]");
+  const focus = await page.evaluate(() => document.activeElement?.dataset.dl || "");
+  check("DL4", "the choice is pressed and keeps the focus", pressed === "core" && focus === "core", `pressed ${pressed}, focus ${focus}`);
+  check("DL4", "the departments stay on the phone, and Settings says for how long", kept.includes("Still on this phone: the other departments") && kept.includes("They stay until a new price list replaces them, or until you remove them.") && (await dlState(page)).rest.every((r) => r.state === "open"), kept);
+  await page.click("#settings [data-act=rest-remove]"); await settle(page, 400);
+  const q = await visibleText(page, "#settings #restQ");
+  const onKeep = await page.evaluate(() => document.activeElement?.dataset.act || "");
+  check("DL4", "removing asks first, names the departments and their size, and rests on Keep", st.names.every((n) => q.includes(n)) && q.includes(`(${dlText(st.bytes.more)})`) && /Food and essentials stay/.test(q) && onKeep === "rest-remove-no", `${q} | focus ${onKeep}`);
+  await page.click("#settings [data-act=rest-remove-no]"); await settle(page, 400);
+  check("DL4", "Keep removes nothing", (await dlState(page)).rest.every((r) => r.state === "open") && !!(await visibleText(page, "#settings [data-act=rest-remove]")));
+  await page.click("#settings [data-act=rest-remove]"); await settle(page, 300);
+  await page.click("#settings [data-act=rest-remove-yes]");
+  await page.waitForFunction(() => window.__sfb.db.held?.why === "choice", null, { timeout: 20000 }); await settle(page, 600);
+  const gone = await dlState(page);
+  const cached = await page.evaluate(async (files) => { const c = await caches.open("sfb-db-files"); const keys = (await c.keys()).map((r) => r.url.split("/").pop()); return files.filter((f) => keys.includes(f)).length; }, st.files);
+  const after = await page.evaluate(() => window.__sfb.db.installedBytes()), off = await visibleText(page, "#settings [data-note=rest-off]");
+  check("DL4", "Remove deletes their files and reopens the search on food and essentials", cached === 0 && !gone.open.some((id) => gone.moreIds.includes(id)) && gone.open.length > 0, `${cached} files left · open ${gone.open.join(",")}`);
+  check("DL4", "Settings says they are not on this phone, and the saved size went down", off.includes("Not on this phone: the other departments") && before - after === st.bytes.more && /saved on this phone/.test(await visibleText(page, "#settings .data-sub")), `${before} -> ${after} bytes (the other departments: ${st.bytes.more}) | ${off}`);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  check("DL4", "the home screen does not ask about a download the volunteer turned off", !(await visibleText(page, "#restCard")));
+  await page.evaluate((c) => window.__sfb.openCode(c), item.upc); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const notes = await page.evaluate(() => document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "");
+  check("DL4", "a barcode from them says the departments are not kept on this phone", notes.includes(item.dept) && /not kept on this phone, so an item from there is not found here\./.test(notes), notes);
+  await page.click("#sheet .x-btn"); await settle(page, 400);
+  // the next launch keeps it that way: on Wi-Fi too, nothing of the other departments is fetched
+  got.length = 0;
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await settle(page, 1200);
+  check("DL4", "the next launch downloads nothing of them, on Wi-Fi too", !got.some((f) => st.files.includes(f)) && (await dlState(page)).held?.why === "choice", got.filter((f) => st.files.includes(f)).join(","));
+  // and the choice can be changed back: all departments download again
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  await page.click("#settings .dl-opt[data-dl=auto]");
+  await restOpen(page); await settle(page, 400);
+  check("DL4", "choosing all departments again downloads them", st.files.every((f) => got.includes(f)) && !(await page.evaluate(() => !!document.querySelector("#settings [data-note=rest-off]"))), `${got.filter((f) => st.files.includes(f)).length}/${st.files.length} files`);
+});
+
 await scenario(["D7", "A1", "D6"], "tally sheet", async (set) => {
   const env = set(await open({ init: TALLY3 }));
   const { page } = env;
@@ -1118,6 +1450,303 @@ await scenario(["D7", "A1", "D6"], "tally sheet", async (set) => {
   await page.click("#tallySheet [data-act=clear]"); await settle(page, 200);
   check("D6", "Clear asks inside the sheet before clearing", await page.evaluate(() => !!document.querySelector("#tallySheet .confirm-row") && JSON.parse(localStorage.getItem("sfb.tally")).length === 3));
 });
+
+// ---------------------------------------------------------------- review of the live app, 2026-12: Enter never adds an item
+/** Barcodes of the list that open as an exact single item priced each (typed as 12 digits or more), with the item's id. */
+const someCodes = (page, n = 3) => page.evaluate(async (want) => {
+  const out = [];
+  for (let i = 0; i < 600 && out.length < want; i++) {
+    const it = await window.__sfb.db.item(i);
+    if (!it?.upc || !(it.priceCents > 0)) continue;
+    const code = String(it.upc).padStart(12, "0");
+    const res = await window.__sfb.resolveCode(code);
+    if (res?.kind === "exact" && res.item?.id === it.id && res.unit === "each" && !res.listing && !res.others?.length && !out.some((o) => o.id === it.id)) out.push({ code, id: it.id, cents: res.priceCents });
+  }
+  return out;
+}, n);
+const tallyLines = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("sfb.tally") || "[]"));
+const sheetNow = (page) => page.evaluate(() => { const s = document.getElementById("sheet"), a = document.activeElement; return { open: s.open && !s.classList.contains("is-closing"), id: s.open ? window.__sfb.state.sheetRes?.item?.id ?? null : null, focus: a === s ? "sheet" : a?.dataset?.act || a?.id || a?.tagName, modal: history.state?.modal || null, n: history.state?.n || 0 }; });
+/** Type a barcode in the search box and press Enter, as a volunteer at a keyboard does. */
+const typeCode = async (page, code) => { await page.click("#q"); await page.keyboard.type(code); await page.keyboard.press("Enter"); await page.waitForSelector("#sheet[open]"); await settle(page, 600); };
+/** A keyboard-wedge scanner: the digits a few milliseconds apart, then Enter, wherever the focus is. */
+const wedge = async (page, code, delay = 4) => { await page.keyboard.type(code, { delay }); await page.keyboard.press("Enter"); await settle(page, 900); };
+
+await scenario(["K1", "K3", "K4", "K7"], "a second Enter never adds the item; Tab then Enter, or a click, adds it once", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a] = await someCodes(page, 1);
+  await typeCode(page, a.code);
+  let st = await sheetNow(page);
+  check("K1", "the sheet opens with the focus on the sheet itself, not on Add to tally", st.open && st.id === a.id && st.focus === "sheet", JSON.stringify(st));
+  const armed = await page.evaluate(() => ({ auto: document.querySelectorAll("#sheet [autofocus]").length, name: document.getElementById("sheet").getAttribute("aria-labelledby"), desc: document.getElementById("sheet").getAttribute("aria-describedby"), price: document.getElementById("sheetPrice")?.textContent || "" }));
+  check("K1", "nothing in the sheet asks for the focus, and the dialog is named by the item and described by its label and price", armed.auto === 0 && armed.name === "sheetTitle" && /sheetKind/.test(armed.desc) && /sheetPrice/.test(armed.desc) && /\$/.test(armed.price), JSON.stringify(armed));
+  for (let i = 0; i < 5; i++) { await page.keyboard.press("Enter"); await settle(page, 120); }
+  st = await sheetNow(page);
+  check("K1", "Enter pressed five more times adds nothing and leaves the sheet open", st.open && (await tallyLines(page)).length === 0, `${JSON.stringify(st)} tally ${(await tallyLines(page)).length}`);
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  st = await sheetNow(page);
+  check("K3", "the first Tab goes to Add to tally", st.focus === "add", JSON.stringify(st));
+  await page.keyboard.press("Enter"); await settle(page, 700);
+  let lines = await tallyLines(page);
+  check("K3", "Tab, then Enter, adds the item once", lines.length === 1 && lines[0].qty === 1 && lines[0].cents === a.cents && !(await sheetNow(page)).open, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  await page.evaluate(() => localStorage.setItem("sfb.tally", "[]")); await page.reload(); await page.waitForSelector("html[data-ready='1']"); await settle(page);
+  await typeCode(page, a.code);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("K4", "a click on Add to tally adds the item once", lines.length === 1 && lines[0].qty === 1, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // Escape closes the sheet and the focus goes back to the page (the heading, never the search box: no keyboard uninvited)
+  await typeCode(page, a.code);
+  await page.keyboard.press("Escape"); await settle(page, 700);
+  const back = await page.evaluate(() => ({ open: document.getElementById("sheet").open, focus: document.activeElement?.id || document.activeElement?.tagName }));
+  check("K7", "Escape closes the sheet and the focus returns to the page", !back.open && back.focus !== "BODY" && back.focus !== "sheet", JSON.stringify(back));
+});
+
+await scenario(["K2", "K5", "K6"], "a keyboard-wedge scanner's Enter never adds: the code is looked up", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a, b, c] = await someCodes(page, 3);
+  await typeCode(page, a.code);
+  const before = await sheetNow(page);
+  await wedge(page, b.code);
+  let st = await sheetNow(page);
+  check("K2", "a scan with a result on screen adds nothing and opens the scanned item", st.open && st.id === b.id && (await tallyLines(page)).length === 0, `${JSON.stringify(st)} wanted ${b.id}, tally ${(await tallyLines(page)).length}`);
+  check("K2", "the new result takes the old one's place: still one history entry, and the focus is on the sheet", st.n === before.n && st.modal === "sheet" && st.focus === "sheet", `${JSON.stringify(before)} -> ${JSON.stringify(st)}`);
+  // the volunteer moved to Add to tally (Tab), then scanned the next item instead of pressing Enter
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  const onAdd = (await sheetNow(page)).focus;
+  await wedge(page, c.code);
+  st = await sheetNow(page);
+  check("K5", "a scan with the focus on Add to tally still adds nothing and opens the scanned item", onAdd === "add" && st.open && st.id === c.id && (await tallyLines(page)).length === 0, `focus ${onAdd}, ${JSON.stringify(st)} wanted ${c.id}, tally ${(await tallyLines(page)).length}`);
+  // a slow scanner (60 ms a character) is read the same way
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  await wedge(page, a.code, 60);
+  st = await sheetNow(page);
+  check("K5", "a slow scanner (60 ms a character) is read the same way", st.open && st.id === a.id && (await tallyLines(page)).length === 0, `${JSON.stringify(st)} wanted ${a.id}`);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  check("K2", "the item on screen is the one a click then adds", (await tallyLines(page)).length === 1 && (await tallyLines(page))[0].cents === a.cents, JSON.stringify(await tallyLines(page)));
+  // no sheet open and the focus on the page (not in the search box): the scan is looked up, not lost
+  await page.evaluate(() => document.getElementById("pageTitle").focus());
+  await wedge(page, b.code);
+  st = await sheetNow(page);
+  check("K6", "a scan from the home screen opens the item", st.open && st.id === b.id, JSON.stringify(st));
+  await page.keyboard.press("Escape"); await settle(page, 600);
+  // the tally is open: it closes and the item opens (a result is never stacked on the tally), and Clear is not pressed
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600);
+  await page.focus("#tallySheet [data-act=clear]");
+  await wedge(page, c.code);
+  st = await sheetNow(page);
+  const tallyOpen = await page.evaluate(() => document.getElementById("tallySheet").open);
+  check("K6", "a scan with the tally open closes it and opens the item; nothing in the tally is pressed", st.open && st.id === c.id && !tallyOpen && (await tallyLines(page)).length === 1, `${JSON.stringify(st)} tally open ${tallyOpen}, lines ${(await tallyLines(page)).length}`);
+});
+
+// ---------------------------------------------------------------- review of the live app, 2026-12: quantities and the tally
+const usd = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const addTotal = (page) => page.evaluate(() => document.getElementById("addTotal")?.textContent || "");
+const qtyBox = (page, root = "#sheet") => page.evaluate((r) => { const i = document.querySelector(`${r} .qty-input`); return i ? { value: i.value, size: parseFloat(getComputedStyle(i).fontSize), mode: i.inputMode, h: i.getBoundingClientRect().height } : null; }, root);
+/** Type into a quantity box as a volunteer does: tap it (its number is selected), type, leave it by tapping the title. */
+const typeQty = async (page, text, { root = "#sheet", leave = true } = {}) => {
+  await page.locator(`${root} .qty-input`).first().click(); await page.keyboard.press("Control+A");
+  if (text === "") await page.keyboard.press("Backspace"); else await page.keyboard.type(text);
+  if (leave) { await page.evaluate(() => document.activeElement?.blur()); await settle(page, 150); }
+};
+/** What the open tally shows, newest line first, and what is stored. */
+const tallyShown = (page) => page.evaluate(() => ({
+  lines: [...document.querySelectorAll("#tallySheet .tally-list li")].map((li) => ({ title: li.querySelector(".tn")?.firstChild?.textContent || "", qty: li.querySelector(".qty-input")?.value, total: li.querySelector(".tp")?.textContent, ask: !!li.querySelector(".ask-row") })),
+  count: document.querySelector("#tallySheet .tally-total-row span")?.textContent, total: document.querySelector("#tallySheet .tally-total-row b")?.textContent,
+  stored: JSON.parse(localStorage.getItem("sfb.tally") || "[]").map((l) => [l.qty, l.cents]),
+}));
+const openTallySheet = async (page) => { await settle(page, 4800); await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600); };   // after the Added toast has gone from over the card
+
+await scenario(["Q1", "Q2", "Q3"], "a quantity can be typed; more than 25 asks first", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a, b, c] = await someCodes(page, 3);
+  await typeCode(page, a.code);
+  const box = await qtyBox(page);
+  check("Q1", "the quantity is a box to type in, with the number pad, at a size iOS does not zoom into", box && box.value === "1" && box.mode === "numeric" && box.size >= 17 && box.h >= 44, JSON.stringify(box));
+  await typeQty(page, "61", { leave: false });
+  check("Q1", "the Add button's total follows the number as it is typed", (await addTotal(page)) === usd(61 * a.cents), `${await addTotal(page)} wanted ${usd(61 * a.cents)}`);
+  // empty, letters, zero and a fourth digit
+  await typeQty(page, "");
+  const empty = (await qtyBox(page)).value;
+  await typeQty(page, "abc");
+  const letters = (await qtyBox(page)).value;
+  await typeQty(page, "0");
+  const zero = [(await qtyBox(page)).value, await addTotal(page)];
+  await typeQty(page, "1234");
+  const huge = [(await qtyBox(page)).value, await addTotal(page)];
+  check("Q3", "an emptied box, or letters, keep the quantity; 0 becomes 1; a fourth digit never gets in", empty === "61" && letters === "61" && zero[0] === "1" && zero[1] === usd(a.cents) && huge[0] === "123" && huge[1] === usd(123 * a.cents), JSON.stringify({ empty, letters, zero, huge }));
+  await page.click("#sheet [data-step='-1']"); await page.click("#sheet [data-step='1']"); await page.click("#sheet [data-step='1']");
+  check("Q3", "− and + still step from the typed number", (await qtyBox(page)).value === "124" && (await addTotal(page)) === usd(124 * a.cents), `${(await qtyBox(page)).value} ${await addTotal(page)}`);
+  // 61: asked first, then added; the tally line shows 61
+  await typeQty(page, "61");
+  await page.click("#sheet [data-act=add]"); await settle(page, 300);
+  let ask = await page.evaluate(() => ({ q: document.querySelector("#sheet .ask-row")?.textContent || "", focus: document.activeElement?.dataset?.act, open: document.getElementById("sheet").open, addHidden: document.querySelector("#sheet [data-act=add]")?.closest(".actions")?.hidden }));
+  check("Q2", "adding 61 asks first, in the sheet, with the focus on Cancel", /Add 61 items\?/.test(ask.q) && ask.q.includes(usd(61 * a.cents)) && ask.focus === "ask-no" && ask.open && ask.addHidden && (await tallyLines(page)).length === 0, JSON.stringify(ask));
+  await page.click("#sheet [data-act=ask-yes]"); await settle(page, 700);
+  await openTallySheet(page);
+  let t = await tallyShown(page);
+  check("Q1", "typing 61 and confirming gives one tally line of 61 with its total", t.lines.length === 1 && t.lines[0].qty === "61" && t.lines[0].total === usd(61 * a.cents) && t.count === "61 items" && t.total === usd(61 * a.cents) && t.stored[0][0] === 61, JSON.stringify(t));
+  await page.click("#tallySheet .x-btn"); await settle(page, 600);
+  // 30: Cancel keeps the sheet and adds nothing; Confirm adds
+  await typeCode(page, b.code);
+  await typeQty(page, "30");
+  await page.click("#sheet [data-act=add]"); await settle(page, 300);
+  await page.click("#sheet [data-act=ask-no]"); await settle(page, 300);
+  ask = await page.evaluate(() => ({ row: !!document.querySelector("#sheet .ask-row"), open: document.getElementById("sheet").open, addShown: !document.querySelector("#sheet [data-act=add]")?.closest(".actions")?.hidden, qty: document.querySelector("#sheet .qty-input")?.value, focus: document.activeElement?.id }));
+  check("Q2", "30 asks first; Cancel keeps the sheet and its quantity, and adds nothing", !ask.row && ask.open && ask.addShown && ask.qty === "30" && ask.focus === "sheet" && (await tallyLines(page)).length === 1, JSON.stringify(ask));
+  await page.click("#sheet [data-act=add]"); await settle(page, 300);
+  await page.click("#sheet [data-act=ask-yes]"); await settle(page, 700);
+  let lines = await tallyLines(page);
+  check("Q2", "Confirm adds the 30", lines.length === 2 && lines[1].qty === 30 && lines[1].cents === 30 * b.cents && !(await sheetNow(page)).open, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // 25 is not unusual: no question
+  await typeCode(page, c.code);
+  await typeQty(page, "25");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q2", "25 is added without a question", lines.length === 3 && lines[2].qty === 25 && !(await sheetNow(page)).open, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // Enter in the quantity box finishes the number; it never adds. Tab then goes to Add to tally.
+  await typeCode(page, c.code);
+  await typeQty(page, "4", { leave: false });
+  await page.keyboard.press("Enter"); await settle(page, 200);
+  await page.keyboard.press("Enter"); await settle(page, 200);
+  const afterEnter = { ...(await sheetNow(page)), lines: (await tallyLines(page)).length, total: await addTotal(page) };
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  check("Q3", "Enter in the quantity box keeps the number and adds nothing; the next Tab goes to Add to tally", afterEnter.open && afterEnter.focus === "sheet" && afterEnter.lines === 3 && afterEnter.total === usd(4 * c.cents) && (await sheetNow(page)).focus === "add", JSON.stringify(afterEnter));
+});
+
+await scenario(["Q4", "Q6"], "the same item added again joins its line; a different price or pack choice makes a second line", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a] = await someCodes(page, 1);
+  await typeCode(page, a.code);
+  await typeQty(page, "2");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  await typeCode(page, a.code);
+  await typeQty(page, "3");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  let lines = await tallyLines(page);
+  const toastText = await visibleText(page, "#toasts .toast:last-child");
+  check("Q4", "added twice, the item is one line with the summed quantity", lines.length === 1 && lines[0].qty === 5 && lines[0].cents === 5 * a.cents, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  check("Q4", "the toast says the line's new quantity and offers Undo", /now 5 items of this item/.test(toastText) && /Undo/.test(toastText), toastText);
+  await page.click("#toasts .toast:last-child button"); await settle(page, 300);
+  lines = await tallyLines(page);
+  check("Q4", "Undo restores the earlier quantity", lines.length === 1 && lines[0].qty === 2 && lines[0].cents === 2 * a.cents, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // the same listing found by name (not by its barcode) is the same line
+  const rank = await page.evaluate(async (id) => { for (let i = 0; i < 600; i++) { const it = await window.__sfb.db.item(i); if (it?.id === id) return i; } return -1; }, a.id);
+  await page.evaluate((r) => window.__sfb.openRank(r), rank); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q4", "found by name or by barcode, it is the same line", lines.length === 1 && lines[0].qty === 3, JSON.stringify(lines.map((l) => [l.qty, l.ident, l.key])));
+  // a different price for the same item (a line from an earlier price list) stays its own line
+  await page.evaluate(({ id, cents }) => { const t = JSON.parse(localStorage.getItem("sfb.tally")); t.push({ ...t[0], id: "earlier", qty: 1, unitCents: cents + 10, cents: cents + 10 }); localStorage.setItem("sfb.tally", JSON.stringify(t)); }, a);
+  await page.reload(); await page.waitForSelector("html[data-ready='1']"); await settle(page);
+  await typeCode(page, a.code);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q6", "the same item at a different price is a second line; the add joins the line with its own price", lines.length === 2 && lines[0].qty === 4 && lines[1].qty === 1 && lines[1].unitCents === a.cents + 10, JSON.stringify(lines.map((l) => [l.qty, l.unitCents])));
+  // a pack: the whole pack and one of it are two lines; the whole pack again joins the first
+  await page.evaluate(() => localStorage.setItem("sfb.tally", "[]")); await page.reload(); await page.waitForSelector("html[data-ready='1']"); await settle(page);
+  const pack = await page.evaluate(async () => { for (let i = 0; i < 900; i++) { const it = await window.__sfb.db.item(i); if (it && it.priceCents > 0 && (it.pieces > 1 || it.pack > 1) && it.basis !== "lb") return i; } return -1; });
+  const openPack = async () => { await page.evaluate((r) => window.__sfb.openRank(r), pack); await page.waitForSelector("#sheet[open]"); await settle(page, 600); };
+  await openPack();
+  const hasToggle = await page.evaluate(() => !!document.querySelector("#sheet [data-pack=one]"));
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  await openPack();
+  if (hasToggle) await page.click("#sheet [data-pack=one]");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  await openPack();
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q6", "the whole pack and one of the pack are two lines; the whole pack again joins the first", hasToggle && lines.length === 2 && lines[0].qty === 2 && !lines[0].pack && lines[1].qty === 1 && lines[1].pack === "one" && /\(1 of \d+\)$/.test(lines[1].title), `toggle ${hasToggle} ${JSON.stringify(lines.map((l) => [l.qty, l.pack || "whole", l.unitCents, l.title.slice(-12)]))}`);
+});
+
+await scenario(["Q5", "Q7", "Q8"], "a tally line's quantity can be changed in the tally", async (set) => {
+  // a tally saved by the version before this one (no ident, pack or src on its lines), and Share captured
+  const env = set(await open({ init: { fn: () => {
+    if (!localStorage.getItem("sfb.tally")) localStorage.setItem("sfb.tally", JSON.stringify([{ id: "t1", title: "Green Beans", unitCents: 124, qty: 2, unit: "each", kind: "exact", cents: 248, at: 1, key: "g:1", sample: true }, { id: "t2", title: "Bananas", unitCents: 58, qty: 1.5, unit: "lb", kind: "plu", cents: 87, at: 2, key: "p:4011", sample: true }]));
+    Object.defineProperty(navigator, "share", { value: async (d) => { window.__shared = d.text; }, configurable: true });
+  } } }));
+  const { page } = env;
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600);
+  let t = await tallyShown(page);
+  check("Q7", "a tally saved before this change loads as it was, each line with its quantity control", t.lines.length === 2 && t.lines[0].qty === "1.5" && t.lines[1].qty === "2" && t.count === "3 items" && t.total === "$3.35", JSON.stringify(t));
+  const line = (title) => page.locator("#tallySheet .tally-list li", { hasText: title });
+  await line("Green Beans").locator("[data-step='1']").click(); await settle(page, 150);
+  t = await tallyShown(page);
+  check("Q5", "+ on a line changes its quantity, its total, the item count and the tally total, and is saved", t.lines[1].qty === "3" && t.lines[1].total === "$3.72" && t.count === "4 items" && t.total === "$4.59" && t.stored[0][0] === 3 && t.stored[0][1] === 372, JSON.stringify(t));
+  check("Q5", "a tap on − or + shows no toast (the other button undoes it)", (await page.evaluate(() => document.querySelectorAll("#tallySheet .toasts-dlg .toast").length)) === 0);
+  // a typed number: the totals follow while it is typed, it is saved when the box is left, and it offers Undo
+  await line("Green Beans").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("7"); await settle(page, 100);
+  const typing = await tallyShown(page);
+  await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  t = await tallyShown(page);
+  const undoText = await visibleText(page, "#tallySheet .toasts-dlg .toast");
+  check("Q5", "a typed quantity shows in the totals as it is typed and is saved when the box is left", typing.lines[1].total === "$8.68" && typing.total === "$9.55" && typing.stored[0][0] === 3 && t.stored[0][0] === 7 && t.stored[0][1] === 868 && t.count === "8 items", JSON.stringify({ typing, t }));
+  check("Q5", "a typed change offers Undo, which restores the quantity", /changed from 3 to 7 items/.test(undoText) && /Undo/.test(undoText), undoText);
+  await page.click("#tallySheet .toasts-dlg .toast button"); await settle(page, 300);
+  t = await tallyShown(page);
+  check("Q5", "Undo puts the earlier quantity back", t.lines[1].qty === "3" && t.stored[0][0] === 3 && t.total === "$4.59", JSON.stringify(t));
+  // crossing 25 asks first: Cancel restores, Confirm changes
+  await line("Green Beans").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("30");
+  await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  t = await tallyShown(page);
+  const q = await visibleText(page, "#tallySheet .ask-row");
+  check("Q5", "raising a line past 25 asks first and saves nothing yet", t.lines[1].ask && /Change the quantity to 30\?/.test(q) && q.includes("$37.20") && t.stored[0][0] === 3, `${q} ${JSON.stringify(t.stored)}`);
+  await page.click("#tallySheet [data-act=qty-no]"); await settle(page, 200);
+  t = await tallyShown(page);
+  check("Q5", "Cancel restores the line and the totals", !t.lines[1].ask && t.lines[1].qty === "3" && t.lines[1].total === "$3.72" && t.total === "$4.59" && t.stored[0][0] === 3, JSON.stringify(t));
+  await line("Green Beans").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("30");
+  await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  await page.click("#tallySheet [data-act=qty-yes]"); await settle(page, 300);
+  t = await tallyShown(page);
+  check("Q5", "Confirm changes it; a line already above 25 changes without another question", !t.lines[1].ask && t.lines[1].qty === "30" && t.stored[0][0] === 30 && t.stored[0][1] === 3720 && t.count === "31 items", JSON.stringify(t));
+  await line("Green Beans").locator("[data-step='1']").click(); await settle(page, 150);
+  t = await tallyShown(page);
+  check("Q5", "31 from 30 asks nothing", !t.lines[1].ask && t.stored[0][0] === 31, JSON.stringify(t));
+  // a weighed line steps by a quarter pound and takes a typed weight; − stops at the least a line holds
+  await line("Bananas").locator("[data-step='1']").click(); await settle(page, 100);
+  await line("Bananas").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("2,5x"); await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  for (let i = 0; i < 12; i++) await line("Bananas").locator("[data-step='-1']").click();
+  await settle(page, 150);
+  t = await tallyShown(page);
+  check("Q5", "a weight is typed with a decimal point (a comma is read as one) and − stops at a quarter pound", t.lines[0].qty === "0.25" && t.stored[1][0] === 0.25 && t.stored[1][1] === 15 && t.count === "32 items", JSON.stringify(t));
+  // Share: the text carries the changed quantities and the total
+  await page.click("#tallySheet [data-act=share]"); await settle(page, 300);
+  const shared = await page.evaluate(() => window.__shared || "");
+  check("Q7", "the shared text carries each line's quantity and the totals", shared.includes("31× Green Beans — $38.44") && shared.includes("0.25 lb Bananas — $0.15") && shared.includes("Total: $38.59 (32 items)") && shared.endsWith("1 John 4:19"), shared.replace(/\n/g, " | "));
+  // Remove still offers Undo, and the line comes back with its quantity
+  await line("Green Beans").locator("[data-remove]").click(); await settle(page, 300);
+  await page.click("#tallySheet .toasts-dlg .toast:last-child button"); await settle(page, 300);
+  t = await tallyShown(page);
+  check("Q5", "Remove still offers Undo and the line comes back as it was", t.lines.length === 2 && t.lines[1].qty === "31" && t.stored[0][0] === 31, JSON.stringify(t));
+  // a scan that lands in a quantity box: the box keeps its number, nothing is added or changed, the item opens
+  const [a] = await someCodes(page, 1);
+  await line("Green Beans").locator(".qty-input").click();
+  await wedge(page, a.code);
+  let st = await sheetNow(page);
+  const stored = (await tallyLines(page)).map((l) => l.qty);
+  check("Q8", "a scan into a tally line's quantity box changes nothing in the tally and opens the item", st.open && st.id === a.id && stored.length === 2 && stored[0] === 31 && !(await page.evaluate(() => document.getElementById("tallySheet").open)), `${JSON.stringify(st)} ${JSON.stringify(stored)}`);
+  await page.locator("#sheet .qty-input").click();
+  await wedge(page, a.code);
+  st = await sheetNow(page);
+  check("Q8", "a scan into the sheet's quantity box leaves the quantity at 1 and adds nothing", st.open && st.id === a.id && (await qtyBox(page)).value === "1" && (await addTotal(page)) === usd(a.cents) && (await tallyLines(page)).length === 2, `${JSON.stringify(st)} ${JSON.stringify(await qtyBox(page))} ${await addTotal(page)}`);
+});
+
+for (const [w, h] of [[320, 568], [390, 844]]) {
+  await scenario(["Q9"], `tally line controls ${w}x${h}`, async (set) => {
+    const env = set(await open({ w, h, init: TALLY3 }));
+    const { page } = env;
+    await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 700);
+    const g = await page.evaluate(() => {
+      const li = document.querySelector("#tallySheet .tally-list li"), r = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height }; };
+      const ctl = [...li.querySelectorAll("button, input")].map(r), inner = document.querySelector("#tallySheet .sheet-inner");
+      return { ctl, li: r(li), over: inner.scrollWidth - inner.clientWidth, size: parseFloat(getComputedStyle(li.querySelector(".qty-input")).fontSize), tp: r(li.querySelector(".tp")), tn: r(li.querySelector(".tn")) };
+    });
+    const apart = g.ctl.every((a, i) => g.ctl.every((b, j) => i >= j || a.r <= b.l + 0.5 || b.r <= a.l + 0.5 || a.b <= b.t + 0.5 || b.b <= a.t + 0.5));
+    check("Q9", `${w}: a tally line's −, box, + and Remove are 44 px targets, apart, inside the line; the box is 17 px or more; nothing scrolls sideways`, g.ctl.length === 4 && g.ctl.every((c) => c.w >= 44 && c.h >= 44 && c.l >= g.li.l - 0.5 && c.r <= g.li.r + 0.5) && apart && g.size >= 17 && g.over <= 0 && g.tn.r <= g.tp.l + 0.5, JSON.stringify({ ctl: g.ctl.map((c) => `${Math.round(c.l)}-${Math.round(c.r)}x${Math.round(c.h)}`), size: g.size, over: g.over }));
+  });
+}
 
 // ---------------------------------------------------------------- summary
 const failed = results.filter((r) => !r.ok);

@@ -6,6 +6,7 @@
 //   node tools/measure.mjs [--browser chromium|webkit] [--url http://127.0.0.1:8787/] [--cpu 4] [--video path.y4m] [--runs 5] [--json out.json]
 import { chromium, webkit, devices } from "playwright";
 import fs from "node:fs";
+import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BROWSER = String(args.browser || "chromium").toLowerCase();
@@ -69,6 +70,7 @@ const NO_BACKDROP_FILTER = "*, *::before, *::after, *::backdrop { backdrop-filte
 
 async function newPage(ctx) {
   const page = await ctx.newPage();
+  await emulateConnection(page);
   await page.addInitScript(FRAME_MARKS);
   page.on("pageerror", (e) => pageErrors.push(String(e.message).split("\n")[0]));
   if (!IS_CHROMIUM) return { page, cdp: null };

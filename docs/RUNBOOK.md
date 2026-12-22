@@ -18,8 +18,8 @@ Public key format accepted by the portal: base64 body only (no BEGIN/END lines).
    - ADMIN_TOKEN — any long random string; required on every request
    - GH_DISPATCH_TOKEN — the schedule watchdog's GitHub token (see "Schedule" below): a fine-grained personal access
      token (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained) for this repository only,
-     permission *Actions: Read and write*, the longest expiry offered; the `[schedule-gap]` issue says when it is
-     missing or has expired. Without it the watchdog does nothing.
+     permission *Actions: Read and write*, Expiration "No expiration" so it is created once ("Phone steps" below).
+     Without it the watchdog does nothing; the schedule, the pipeline's own chaining and the weekly keepalive still start runs.
    WM_KEY_VERSION=1, GH_REPO, GH_BRANCH and WATCHDOG_GAP_MIN are set in wrangler.toml.
 4. Redeploy (or push any commit) so secrets apply. `/watchdog?token=<ADMIN_TOKEN>&dry=1` shows what the watchdog sees.
 5. Nothing else to create: the Durable Object behind /v1/learned comes from the migration in wrangler.toml on the first
@@ -78,36 +78,79 @@ budget_min 300).
 
 ### Acceptance gates (`data/gates.json`; a null threshold = measure only)
 departments_complete (every department done, kept > 0, pages within 30% of `sizing.json`), sentinels (every one of data/sentinels.json found and priced; 114 since Electronics and the Rain-X auto-care sentinel left on 2026-10-12),
-live_match (500 random in-stock items — primary listing, UPC, no promo price — re-checked live in 25 calls: ≥ 90% of the rows Walmart still lists within 5% of the snapshot price, consumable and durable rates reported; rows no longer listed are counted separately and never a wrong price, `live_missing_max` null), size_parse (≥ 92% of Food rows sized: a parsed size, sold by the pound, or sold each; 92.7% measured 2026-10-08),
+live_match (500 random in-stock items — primary listing, UPC, no promo price — re-checked live in 25 calls: ≥ 90% of the rows Walmart still lists within 5% of the snapshot price, consumable and durable rates reported; rows no longer listed, and rows whose lookup answers with another seller's offer, are counted separately and never a wrong price, `live_missing_max` null), size_parse (≥ 92% of Food rows sized: a parsed size, sold by the pound, or sold each; 92.7% measured 2026-10-08),
 unit_outliers (rows outside 10× of their category median: measured and reported, `unit_outliers_max` null, never holds), the existing drift and count gates, and
 sample_review (up to 600 rows the last reviewed snapshot did not have, in two calls of 300, judged against `data/review-criteria.md`; fewer than 50 new rows: no review; holds on systematic junk, when the 95% lower bound of the junk rate is above 5%, or at 10% raw). All pass → publish;
-otherwise hold + `[gates-hold]` issue with the report. `plan=approve` publishes a held candidate after the owner has read the report.
+otherwise hold; the `[gates-hold]` issue with the report opens when the same department is held in two crawls in a row (2026-12-22). `plan=approve` publishes a held candidate.
 Editing `data/gates.json`, `data/sentinels.json` or `data/categories.json` makes the next run re-evaluate a held candidate.
 
 ### Alerts (GitHub issues, label `pipeline-alert`)
-One open issue per kind, updated in place, closed automatically when the condition clears. Watch the repository (or just
-its issues) in the GitHub app for phone notifications.
+One open issue per kind, updated in place, closed automatically when the condition clears. Since 2026-12-22 the owner
+hears about a problem only when it needs them personally (money, a credential only they can create, a Walmart
+decision): those kinds are `owner` in `crawler/alerts.py` (`KINDS`, `needs_owner(key)`), their issue starts with steps
+for a phone, and only they get the weekly reminder that mentions the owner. Every other kind is `auto`: nobody is
+mentioned or reminded, and the pipeline has already done what it can by itself before the issue opens. For every kind the
+app keeps the last published price list and no other job stops (tests/test_ci.py, classes `NobodyIsNeeded` and
+`SelfRepair`).
 
-| Issue | Meaning | What to do |
-|---|---|---|
-| `[pipeline-failed]` | a run crashed | read the failing step in the run; the next successful run closes it |
-| `[gates-hold]` | the candidate snapshot is held; the report is in the issue | fix a rule or threshold, or run `plan=approve` |
-| `[review-key-missing]` | `ANTHROPIC_API_KEY` is not set | add the secret, or set `sample_review.required` false |
-| `[review-key-invalid]` | the key was rejected (401) or lacks permission (403) | replace the secret |
-| `[review-credits]` | the Anthropic account is out of credits | add credits (auto-reload is off) |
-| `[review-model]` | the review model is gone and no replacement could be listed | set the `SFB_REVIEW_MODEL` variable |
-| `[schedule-gap]` | pipeline runs more than 3 h apart while idle | add or renew the Worker's `GH_DISPATCH_TOKEN` ("Schedule") |
-| `[audit-regression]` | the weekly audit found the published prices drifting (off while `audit_match_min` is null, since 2026-10-19) | nothing if a refresh is due; else lower the cadence cap |
-| `[audit-failed]` | the audit could not reach Walmart | a 401/403 means the `WM_*` secrets no longer match |
-| `[accuracy-budget]` | the refresh plan cannot hold the target within the quota | adjust `refresh.*` in data/schedule.json |
-| `[stale-prices]` | no publish for `stale_days` while idle | look at the latest runs and the other open issues |
-| `[throttled]` | three consecutive runs ended on Walmart rate limiting | nothing; the pace adapts; it closes when a run completes |
-| `[crawl-truncated]` | a department ended far short of Walmart's page count, or its id was refused | give it a `split` or fix the node id ("Crawl scope edits") |
-| `[data-store-size]` | the data-store branch passed 1 GB | decide where raw pages move (the issue carries the proposal) |
-| `[snapshot-archive]` | a publish could not be kept as a GitHub Release | nothing; the publish stands and the next one retries |
-| `[search-gold]` | the search gold set fell below 95% on a deploy | fix the ranking or a wrong expectation |
-| `[deploy-failed]`, `[deploy-mismatch]` | the app deploy failed or the live build does not match | check the Cloudflare deployment and re-run deploy-app |
-| `[tests-failed]` | the test suite failed on main | fix the test or the code |
+| Issue | Meaning | What the pipeline does by itself | Is a person ever needed |
+|---|---|---|---|
+| `[review-credits]` | the Anthropic account is out of credits, so the sample review cannot run | tries the review again every 6 hours; after 21 days publishes a list that passes every other gate without it | The owner: money. Buy credits ("Phone steps") |
+| `[review-key-missing]` | `ANTHROPIC_API_KEY` is not set | as above | The owner: a credential. Create the key and add the secret ("Phone steps") |
+| `[review-key-invalid]` | the key was rejected (401) or lacks permission (403) | as above | The owner: a credential. Replace the secret ("Phone steps") |
+| `[walmart-key]` | Walmart refuses the key (401/403), the `WM_*` secrets are missing, or every run has been rate limited for 3 days | the run does not fail; jobs that call Walmart wait, the others go on; one call tries again every 6 hours and the issue closes when Walmart answers | The owner: a credential or a Walmart decision ("Phone steps") |
+| `[cloudflare-token]` | the app deploy has no Cloudflare token or Cloudflare rejects it | nothing is uploaded, the live app keeps its build; every later pipeline run tries the deploy again | The owner: a credential. A token without expiry ("Phone steps") |
+| `[gates-hold]` | the gates held the same department in two crawls in a row (the report is in the issue) | the first hold opens nothing: the rest publishes, the held departments keep their published prices and are crawled afresh after 7 days | No. The automatic repair reads the report; `plan=approve` still overrides |
+| `[crawl-truncated]` | a department ended far short of Walmart's page count, or its id was refused, in two crawls in a row | the first time opens nothing: the department is set aside, the rest publishes, and it is crawled again after 7 days | No. If it repeats it needs a `split` or a corrected node id ("Crawl scope edits"): crawl scope, so a pull request |
+| `[review-model]` | the review model is gone and no replacement could be listed | lists the current models and takes the newest; after 21 days publishes without the review | No. Set the `SFB_REVIEW_MODEL` variable |
+| `[pipeline-failed]` | a run failed twice, or one job keeps crashing | a failed run is run again once (retry.yml); a job that crashes twice in a row is stepped over and tried again every 6 hours while the other jobs go on | No. The issue names the job and its error |
+| `[audit-failed]` | the weekly audit could not run in 12 tries (3 days) | retries every 6 hours; a 401/403 goes to `[walmart-key]` instead | No |
+| `[stale-prices]` | the published prices are older than `stale_days` and no new list is on its way (or older than twice that) | starts every refresh itself; says nothing while a crawl or build is under way | No. The other open issues say what stops it |
+| `[data-store-size]` | the data-store branch is past 1 GB after the pipeline removed what it can rebuild | every publish removes the candidate copy and the raw pages of the published snapshot; past 1 GB it removes them again and compacts | No, until raw pages must move: a new store (Cloudflare R2) needs the owner's yes |
+| `[snapshot-archive]` | a publish could not be kept as a GitHub Release in 4 tries | the publish stands; the upload is tried again every 6 hours | No |
+| `[search-gold]` | the search gold set fell below 95% on a deploy | between 90% and 95% the build is deployed; below 90% the live app keeps its build | No. Ranking or a wrong expectation is fixed in code |
+| `[calls-over-limit]` | the weekly look found more than 5,000 Walmart calls on a UTC day (pipeline ledger plus the Worker's count) | the pipeline's own stop at 4,500 and the Worker's share stay in force | No. The automatic repair finds what counted past the limit |
+| `[pipeline-stopped]` | the weekly look found the pipeline switched off or without a run for six hours, and switching it on and starting it did not take | the app works from the last published list | No. The automatic repair looks at why it does not start |
+| `[deploy-failed]` | the app deploy failed twice | the failed run is run again once (retry.yml); every later pipeline run deploys again | No |
+| `[deploy-mismatch]` | the live build does not match what was deployed, after two tries | as above; the live app keeps the build it had | No |
+| `[tests-failed]` | the test suite failed on main twice (a cancelled run is not a failure) | the failed run is run again once (retry.yml) | No. The test or the code is fixed |
+
+Retired on 2026-12-22 (never opened again; an issue of such a kind that is still open is closed by the next run):
+`[schedule-gap]` (the pipeline is started three ways now, see "Schedule"; a gap opens nothing), `[throttled]` (the
+pipeline waits 6 hours after three rate-limited runs and goes on by itself; three days of it is `[walmart-key]`),
+`[audit-regression]` (the audit asks for the drifted departments to be crawled again, inside the call limit) and
+`[accuracy-budget]` (the plan is made for the daily call limit; when the target does not fit, the plan is the best the
+calls allow and the summary says so).
+
+What the pipeline remembers about its own trouble is `state/health.json` on the data-store branch (crawler/health.py):
+crashes per job, a refused key, rate-limited runs, departments held or cut short, a failed release upload. `plan=status`
+prints it as a `- health:` line. Deleting the file makes the pipeline forget (every job is tried at once again).
+
+### Phone steps
+The same steps are at the top of each `owner` issue. Each is needed once, not on a schedule.
+
+- **Anthropic credits** (`[review-credits]`): console.anthropic.com > Billing > Buy credits. Auto-reload is off, so it
+  does not top up by itself; turning it on there makes this alert impossible, and is the owner's choice (money).
+- **Anthropic key** (`[review-key-missing]`, `[review-key-invalid]`): console.anthropic.com > API keys > Create key;
+  then this repository on github.com > Settings > Secrets and variables > Actions > `ANTHROPIC_API_KEY`. Anthropic's
+  keys have no expiry date.
+- **Walmart key** (`[walmart-key]`): sign in to walmart.io with the food bank's account and open the application. A
+  notice there (key expired, access paused, a limit) is Walmart's decision to answer. A replaced key goes into the
+  repository secrets `WM_CONSUMER_ID` and `WM_PRIVATE_KEY` (variable `WM_KEY_VERSION` if the version changed) and into
+  the pipeline Worker's secrets of the same names (Cloudflare dashboard > Workers > the pipeline Worker > Settings >
+  Variables and Secrets).
+- **Cloudflare token** (`[cloudflare-token]`): dash.cloudflare.com > profile icon > Settings > API credentials > API
+  tokens > Create token > template "Edit Cloudflare Workers", Token expiration "No expiration" (Cloudflare's "Create API
+  token" page lists it among the choices); then the repository secret `CLOUDFLARE_API_TOKEN`.
+- **Watchdog token** (no alert; optional, once): the pipeline Worker's cron starts a pipeline run after 40 idle minutes
+  when it has the secret `GH_DISPATCH_TOKEN`. On github.com > profile picture > Settings > Developer settings > Personal
+  access tokens > Fine-grained tokens > Generate new token: Expiration "No expiration", Repository access "Only select
+  repositories" > this repository, Permissions > Actions: Read and write. Copy it into the Worker's secrets as
+  `GH_DISPATCH_TOKEN`. GitHub's "Managing your personal access tokens" says of the expiration: "Infinite lifetimes are
+  allowed but may be blocked by a maximum lifetime policy set by your organization or enterprise owner" (a personal
+  account has no such policy), and that a token unused for a year is removed (the watchdog uses it every 20 minutes).
+  Without it nothing breaks: the 30-minute schedule, the pipeline's own chaining and the weekly
+  keepalive (starts a run when the pipeline has been idle 6 hours) still start runs, only later.
 
 ### Pacing (`state.pace`, data-store `throttle/`)
 Every request and every 429 sleep is logged to `throttle/<run>.events.jsonl`; at the end of each crawl invocation
@@ -119,11 +162,59 @@ came after fewer requests than a clean minute (an outage, not the cap) costing u
 cap 15% (not below 6) and every 50 successes raise it 10% back towards the starting cap. The job summary prints one pace line per crawl.
 Read a log by hand: `python -m crawler.throttle store/throttle/<run>.events.jsonl --cap <per_min>`.
 
+### The automatic repair
+
+No alert waits for a person unless it is theirs (docs/DECISIONS.md 2026-12-22). A new or changed alert starts
+`repair.yml`; `python -m crawler.repair plan --issue N` decides (run an attempt, wait, revert, mention the owner) and an
+attempt is one Claude Code session on the owner's Claude plan, started through the scheduled task `SFB repair`
+(claude.ai/code/routines). It costs no money. The session opens a pull request from `claude/repair-<issue>-<attempt>`;
+when the test suites finish on it, the `land` job merges it or mentions the owner. `watch.yml` follows up daily and
+looks weekly at Walmart calls per day and at a stopped pipeline.
+
+- Switch: `enabled` in data/repair.json. Off: no session starts and nobody is told; alerts stay open issues.
+- One-time setup by the owner: the secret `CLAUDE_ROUTINE_TOKEN` (claude.ai/code/routines, task `SFB repair`, menu, Edit,
+  Trigger +, API, Generate token; then GitHub, Settings, Secrets and variables, Actions, New repository secret). The
+  token does not expire; Regenerate replaces it.
+- The record: comments by github-actions[bot] on the alert issue that start with `<!-- sfb-repair`. States: started,
+  merged, pr (waiting for the owner), failed, no_change, owner, reverted, mention.
+- What may merge without the owner: `owner_paths`, `owner_json_keys`, `test_paths`, `code_paths`, `max_files`,
+  `max_lines` in data/repair.json. `python -m crawler.repair gate` prints the decision for the working tree.
+- Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that says nothing for `stale_hours`
+  counts as failed.
+- By hand: Actions, repair, Run workflow, issue number. Actions, watch, Run workflow for the weekly look.
+- New alert kinds from the weekly look: `[calls-over-limit]`, `[pipeline-stopped]`.
+
+### Walmart's daily call limit (`walmart_calls` in data/schedule.json, crawler/quota.py)
+
+Walmart's terms allow 5,000 calls a day on the key. The pipeline counts every call it makes (every HTTP attempt, a 429
+or a retry included) in `state/calls.json` on the data-store branch, per UTC hour and kind of work, and stops before
+`per_day - reserve` (4,500) in any `window_hours` (24) in a row; the reserve (500) is left to the app's live check and
+manual probes, which the ledger cannot see. At the limit a crawl or a store-price pass saves what it has and waits; the
+gate's live check, the audit and sizing do not start without room for all of their calls. Nothing is chained and nothing
+alerts: the 30-minute peek reads the ledger and the run summary says "Walmart call limit: N of 4500 ... waits until about
+<time> UTC". `plan=status` prints calls per day for the last 14 days; the file's `days` object holds 45. To change the
+limit, edit `walmart_calls.per_day` or `reserve` (the owner's decision). The Worker's live check is not counted and has
+no daily cap of its own; Cloudflare's dashboard (Workers, sfb-valuation, Metrics, Subrequests by hostname) shows its calls.
+
+
+Publishing what is finished first: while the published prices are older than `stale_days`, a crawl that is paused at the limit
+between two departments (no unfinished department has a page or a cursor) ends there. `state/run.json` then lists only the
+finished departments (`deferred` names the others, `plan_was` the plan it began as), the next run builds, checks and publishes
+them, and the deferred departments are crawled as the next refresh. A department is not begun on less than `min_run_calls`
+of the day's calls, so the pause usually falls between departments.
+
 ### Holds and retries
 A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/categories.json` changes (the candidate's
-`gates.json` carries their hash). A hold marked `transient` (live check or review unavailable: key missing or rejected, credits, model, API) is rechecked after 6 hours.
-`peek` prints `work=inspect` when `state/run.json` is unreadable so the full job runs and fails loudly. The pipeline-failed issue
-is resolved only by a run whose Run step succeeded (a peek-only run clears nothing). Alerts from Finish win over Run over peek.
+`gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else
+(2026-12-22): other departments are crawled and published when due, the weekly audit, identification and store prices go on.
+The held run's own departments are left alone for `hold_recrawl_days` (7) so `plan=approve` or a rule fix has a week; after
+that they are crawled afresh as soon as they are due. A hold that only some departments of a run cause (cut short, or the
+live check fails because of them) sets those aside: they keep their published rows (`manifest.held`), the rest publishes,
+and `[gates-hold]` opens naming them once the same department is held in two crawls in a row. `plan=status` prints a `- hold:` line with what is held and for how long.
+An alert issue that needs the owner personally (an `owner` kind, see "Alerts") and is open for a week gets a reminder comment mentioning the owner, then one a week; no other kind is ever reminded (`alerts` in data/schedule.json;
+`python -m crawler.alerts remind --dry-run` shows what would be posted). A hold marked `transient` (live check or review unavailable: key missing or rejected, credits, model, API) is rechecked after 6 hours.
+`peek` prints `work=inspect` when `state/run.json` is unreadable so the full job runs and fails loudly (after two such runs, every 6 hours). The pipeline-failed issue
+is resolved only by a run whose Run step succeeded with no job left that keeps crashing (a peek-only run clears nothing). Alerts from Finish win over Run over peek.
 `identify/latest.json` is a marker written by the identify plan (git keeps no file times). A skipped audit (no eligible rows) is
 remembered in `audit/latest.json` and waits a full period; an audit that errored writes nothing and retries next run.
 Rows whose per-unit price is more than 10× off their category+unit median keep their item price but lose the per-unit price
@@ -138,10 +229,10 @@ chained run takes its place (cancelled runs with 0 jobs in the Actions tab): by 
 **Watchdog.** The pipeline Worker (`pipeline/src/index.js`, cron `*/20 * * * *` in `pipeline/wrangler.toml`) is the second
 trigger: every 20 minutes it lists the newest pipeline runs through the GitHub API and, when none is queued or running and
 the newest started more than `WATCHDOG_GAP_MIN` (40) minutes ago, dispatches `plan=continue`. A run with nothing due stops
-after its peek, so an unneeded kick costs seconds. It needs the Worker secret `GH_DISPATCH_TOKEN` (above). The peek of every
-pipeline run measures the idle gaps between runs over the last 24 h and opens `[schedule-gap]` when one exceeds 3 h
-(`ci.SCHEDULE_GAP_HOURS`); the issue closes itself once runs arrive close together. If the watchdog is not set up, start
-`plan=continue` from the Actions tab when a run ends with nothing chained.
+after its peek, so an unneeded kick costs seconds. It needs the Worker secret `GH_DISPATCH_TOKEN` (above, created once
+with no expiry). Third way in: the weekly keepalive workflow starts `plan=continue` when the pipeline has not run for six
+hours (it never switches on a workflow a person switched off). `[schedule-gap]` is retired (2026-12-22): it asked for the
+token after the fact, and fired falsely after a deliberate switch-off.
 
 ### Store prices (Strongsville, store #2266)
 `data/store.json` names the store. A row the store does not carry (about 60% of consumable rows) is asked again after
@@ -164,8 +255,12 @@ nor first in line every run. Two whole chunks in a row failing on server errors 
 `Unavailable`, what it priced is saved, the run ends normally and the schedule retries later; it does not open an issue.
 
 ### Search gold set
-`data/gold-search.json` holds 351 queries as volunteers type them, each with the words the right item must contain (and a
-size when the query states one). deploy-app runs `app/tools/gold.mjs` on every real pack (not the fixture): the summary
+`data/gold-search.json` holds 382 queries as volunteers type them, each with the words the right item must contain (and a
+size when the query states one). An everyday word ("green beans", "tuna", "dish soap") also says what must lead: `top`
+(how high the right item must rank), `first` and `top3` (what the first result, or any of the first three, must not be:
+over `max_price`, a case or multipack with `single`, larger than `max_size`, carrying a word listed in `not`) and
+`distinct` (no product twice). The ceilings describe the kind of item with room for prices to move; when one fails,
+read the miss in the summary ("the first result $5.58 is over $1.5") before changing it. deploy-app runs `app/tools/gold.mjs` on every real pack (not the fixture): the summary
 lists every miss with the top 3 found; below 95% opens `[search-gold]`, below 90% the step fails and the live site keeps
 the previous build. Locally: `node --max-old-space-size=6144 app/tools/gold.mjs --db app/dist/db`. When a volunteer
 reports a wrong result, add it as a query first, then fix the ranking (app/public/js/db-worker.js) until it passes.
@@ -176,13 +271,15 @@ a department removed from `departments` is `dropped`; one given a `split` (a lis
 as those nodes, each with its own cursor, under `raw/<run>/<dept>/<node>/`; other finished departments are untouched.
 Sizing covers each node and records the department as their sum. Walmart has ended department listings early (Home stopped
 at page 1,830 of 31,781): an end with many hits left is retried from the next cursor, and a crawl that still ends short of
-(1 − `dept_size_tolerance`) of Walmart's page count is `truncated`; a category id Walmart refuses is `failed`. Both open
-`[crawl-truncated]` and hold the snapshot at the departments_complete gate; fix the scope in `data/categories.json`.
+(1 − `dept_size_tolerance`) of Walmart's page count is `truncated`; a category id Walmart refuses is `failed`. Both set
+the department aside (the rest publishes) and it is crawled again after `hold_recrawl_days`; the second time in a row opens
+`[crawl-truncated]`, and the fix is then the scope in `data/categories.json`.
 
 ### Other automation
 - `keepalive.yml` (weekly): re-enables the scheduled workflows through the API and touches `.github/keepalive` when main has
   had no commit for 45 days, so GitHub never disables the schedules after 60 quiet days.
-- `tests.yml`: Python and app unit tests on every pull request and push to main; failures on main open `[tests-failed]`.
+- `tests.yml`: Python and app unit tests on every pull request and push to main; a failed run on main is run again once (retry.yml) and a second failure opens `[tests-failed]`.
+- `retry.yml`: runs a failed run of the pipeline, the tests on main or the app deploy again once (only its failed jobs); the failure alerts of those workflows wait for that second attempt (`github.run_attempt > 1`).
 - Price history: `data-store:history/` (`baseline-<run>.jsonl.gz`, `changes-<run>.jsonl.gz`, `index.json`); see docs/HISTORY.md.
 - Weekly audit results: `data-store:audit/<date>.json` and `audit/latest.json`.
 - Department sizes: `data-store:sizing.json`.
@@ -216,8 +313,8 @@ offline data alike; READINESS step 24).
 Code: `app/`. Workflow: `.github/workflows/deploy-app.yml` (runs on app changes, after every pipeline run, or manually).
 Every build carries a build key in `$APP_URL/build.json` (a hash of the app code, the repo's build inputs, the published
 snapshot and the equivalents table). After a pipeline run it deploys only when that key differs from the live one, and every
-deploy is verified by polling `build.json` and `db/current.json` for the new build; mismatches open `[deploy-mismatch]`,
-failures `[deploy-failed]`. Deploys queue rather than cancel each other. The pack version is `<snapshot>-<hash>`, so an
+deploy is verified by polling `build.json` and `db/current.json` for the new build; a failed deploy is run again once (retry.yml); after that mismatches open `[deploy-mismatch]`,
+failures `[deploy-failed]`, and a missing or rejected Cloudflare token opens `[cloudflare-token]` at once. Deploys queue rather than cancel each other. The pack version is `<snapshot>-<hash>`, so an
 equivalents refresh or a builder change reaches phones as a new version.
 Optional repository variable: APP_URL — the app's address (default `https://sfb-value.forgetraining.workers.dev`); change it
 when the Worker moves to the food bank's account and custom domain.
@@ -234,7 +331,7 @@ Manual run: Actions → deploy-app → Run workflow → data = auto | fixture | 
 
 After the first deploy the app is at `https://sfb-value.<account>.workers.dev` (rename or add a custom domain in the
 Cloudflare dashboard). Volunteers open it once online and "Add to Home Screen"; everything then works offline.
-The app checks `db/current.json` on each launch and downloads a new snapshot in the background. It shows the price date,
+The app checks `db/current.json` on each launch and downloads a new snapshot in the background: food and essentials always, the other departments as the volunteer's download choice allows (Settings › Prices; by default only on a reported Wi-Fi or after "Download now", docs/DECISIONS.md 2026-12-22). It shows the price date,
 turns the banner amber after 40 days without new prices and red after 60 (the list is rebuilt monthly), with an "Update now" button; it asks the browser for
 persistent storage on every platform. There is no Web Push (iOS cannot refresh data in the background from a push).
 
@@ -253,7 +350,7 @@ without them the public route answers 503 instead of spending the Walmart key wi
 ### Refresh cadence (since 2026-10-14; fixed at 30 days since 2026-10-19)
 
 **Since 2026-10-19 `refresh.fixed_days` (30) in data/schedule.json puts every department on one 30-day interval**: the
-planner below writes that interval for every department, always "fits", and `[accuracy-budget]` cannot open; the weekly
+planner below writes that interval for every department, always "fits"; the weekly
 audit still measures drift (`audit_match_min` is null, so it only measures). Set `fixed_days` to 0 to return to the measured
 intervals. With everything due together, each refresh is a full crawl (about four days at 8 calls a minute), followed by the
 gates, the publish and deploy-app; phones pick the new price list up on their next launch online, when they come online,
@@ -266,7 +363,10 @@ fewest calls that fit `refresh.crawl_share` of the daily Walmart quota; until a 
 evidence it is never crawled more often than the legacy cadence (consumable 7 days, durable 30); intervals run from
 `refresh.min_days` (5) to `refresh.max_days` (120, raised from 60 on 2026-10-14 so a department measured as static is
 crawled four times a year, not six). The run summary of
-every audit prints the plan; `[accuracy-budget]` opens when the target does not fit the quota. `plan=core` and
+every audit prints the plan. The budget is `refresh.crawl_share` of the daily call limit (`walmart_calls.limit`, 4,500),
+not of what the pace would allow; when the target does not fit, the plan is the best the calls allow and no issue opens
+(2026-12-22). When an audit finds prices below `audit_match_min`, the departments that drifted are crawled again as soon as
+they are `refresh.min_days` old (`recrawl` in `state/cadence.json`). `plan=core` and
 `plan=full` from the Actions tab still crawl by hand. `volunteer_hours` in data/schedule.json (time zone, days, from, to,
 per_min) is meant to cap the pipeline's pace while volunteers may be using the app's live check, which shares the
 Walmart key: set the food bank's real hours there. Not applied yet: the pipeline never read the setting, and turning it
@@ -295,5 +395,7 @@ are one valid stream), and every reader (`store.iter_jsonl_gz`, `app/tools/build
 candidate (773k items, 2026-10-08) was already 57 MB, and published lists hold 2.4-2.6 million items (four shards on
 2026-10-21), so the items file is always sharded. `store.checkpoint` refuses to commit
 or push when any file passes 95 MB and names it. Every pipeline run prints the branch size by top-level folder in its
-summary and opens `[data-store-size]` past 1 GB.
+summary. Every publish removes the candidate's copy of the item list and the raw pages of the published snapshot (both can
+be rebuilt; a held candidate is never touched); past 1 GB the run removes them again and compacts, and `[data-store-size]`
+opens only when the branch is still past 1 GB after that.
 

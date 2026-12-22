@@ -5,6 +5,7 @@
 // Exit code 1 when any check fails. --browser webkit runs the same checks in iPhone's engine.
 //   node tools/scroll-check.mjs [--browser chromium|webkit] [--url http://127.0.0.1:8787/]
 import { chromium, webkit } from "playwright";
+import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BROWSER = String(args.browser || "chromium").toLowerCase();
@@ -20,6 +21,7 @@ const settle = (page, ms = 250) => page.waitForTimeout(ms);
 
 async function open(width, height, { touch = false, tour = "0" } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+  await emulateConnection(ctx);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => check("no page errors", false, e.message));
   const u = new URL(URL_.href); u.searchParams.set("tour", tour);
@@ -111,8 +113,12 @@ try {
       const tick = () => { const y = el.scrollTop; same = y === last ? same + 1 : 0; last = y; if (same >= 5) done(y); else requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
     }));
+    // a line is taller now that it carries its quantity control, so the seventh may lie below the fold: bring its
+    // Remove into view first (the click would do that itself), and measure the place from there
+    const rm = page.locator("#tallySheet [data-remove]").nth(6);
+    await rm.scrollIntoViewIfNeeded(); await settle(page, 200);
     const before = await settled();
-    await page.locator("#tallySheet [data-remove]").nth(6).click(); await settle(page, 300);
+    await rm.click(); await settle(page, 300);
     const after = await settled();
     check("removing a tally line keeps the place", before > 0 && Math.abs(after - before) <= 2, `${before} -> ${after}`);
     const y0 = await page.evaluate(() => scrollY);

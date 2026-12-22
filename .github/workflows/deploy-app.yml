@@ -7,10 +7,13 @@ name: deploy-app
 # Every build carries a build key (dist/build.json): a hash of the app code, the build inputs from this repo, the
 # published snapshot and the equivalents table (data-store tree hashes). A pipeline run (workflow_run) only builds
 # and deploys when that key differs from the live site's; otherwise it stops within seconds. Every deploy is
-# verified by polling the live build.json for the new key, and the outcome opens or resolves a `pipeline-alert`
-# issue ([deploy-failed] when the workflow fails, [deploy-mismatch] when the site still serves the old build)
-# through .github/actions/alert. Runs queue rather than cancel each other, so a pipeline run never cancels an
-# app-code deploy that is already under way.
+# verified by polling the live build.json for the new key. A failed run is run again once by retry.yml; when the
+# second attempt fails too, a `pipeline-alert` issue opens ([deploy-failed] when the workflow fails, [deploy-mismatch]
+# when the site still serves the old build) through .github/actions/alert, and the next good deploy closes it.
+# [cloudflare-token] opens at once when Cloudflare's token is missing or rejected: only the owner can renew it.
+# A failed deploy leaves the live site on the build it had, and every later pipeline run tries again (its build key
+# still differs). Runs queue rather than cancel each other, so a pipeline run never cancels an app-code deploy that
+# is already under way.
 #
 # Required repository secrets: CLOUDFLARE_API_TOKEN (Workers Scripts: Edit), CLOUDFLARE_ACCOUNT_ID.
 # Optional repository variables: LIVE_CHECK_URL (the pipeline Worker URL, e.g. https://sfb-valuation.<acct>.workers.dev),
@@ -47,6 +50,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: write       # a new alert starts the automatic repair (.github/actions/alert)
 
 concurrency:
   group: deploy-app
@@ -188,7 +192,7 @@ jobs:
         if: steps.peek.outputs.skip != 'true'
         run: node --max-old-space-size=6144 tools/build-db.mjs --store "${{ steps.data.outputs.store }}" --out dist/db
 
-      # Search quality on the real pack (data/gold-search.json, 351 everyday donations): below 95% opens [search-gold],
+      # Search quality on the real pack (data/gold-search.json, 382 everyday donations): below 95% opens [search-gold],
       # below 90% fails here so the live site keeps the previous build. Not run on the synthetic fixture.
       - name: Search gold set
         id: gold
@@ -241,10 +245,20 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          # token=bad marks the one failure only the owner can clear (the token is missing, expired or revoked):
+          # it opens [cloudflare-token] with phone steps instead of [deploy-failed]
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "token=bad" >> "$GITHUB_OUTPUT"
             echo "::error::Add repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (Settings > Secrets and variables > Actions)"; exit 1
           fi
-          npx --yes wrangler@4 deploy
+          set +e
+          npx --yes wrangler@4 deploy 2>&1 | tee "$RUNNER_TEMP/wrangler.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ] && grep -Eqi 'Authentication error|Invalid API Token|Unable to authenticate|Invalid access token' "$RUNNER_TEMP/wrangler.log"; then
+            echo "token=bad" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
 
       # The edge can take a moment to serve the new assets: poll until build.json carries this build's key (code-only
       # deploys included) and db/current.json the pack this build made.
@@ -272,9 +286,28 @@ jobs:
           echo "- NOT verified: ${APP_URL} serves build **${got:-nothing}** / pack **${got_db:-nothing}**, expected **${want}** / **${want_db}**" >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
-      # Alerts (one open issue per key, label pipeline-alert); the action never fails the job.
+      # Alerts (one open issue per key, label pipeline-alert); the action never fails the job. A failed run is run again
+      # once by retry.yml, and only a second failure opens an issue (github.run_attempt > 1). The exception is Cloudflare's
+      # token: running again cannot help, and only the owner can renew it (crawler/alerts.py, an `owner` kind).
+      - name: Alert — Cloudflare token missing or rejected
+        if: failure() && steps.deploy.outputs.token == 'bad'
+        uses: ./.github/actions/alert
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          key: cloudflare-token
+          mode: open
+          title: "the app cannot be deployed: Cloudflare's token is missing or rejected"
+          body: |
+            **This one needs you (a credential only the owner can create). On your phone:**
+
+            1. Open dash.cloudflare.com > profile icon > Settings > API credentials > API tokens > Create token > template "Edit Cloudflare Workers". Under Token expiration choose "No expiration". Create it and copy the token.
+            2. Open this repository on github.com in the phone's browser > Settings > Secrets and variables > Actions > CLOUDFLARE_API_TOKEN > Update (or New repository secret). Paste the token, save.
+            3. Nothing else: the next pipeline run deploys and closes this issue.
+
+            Meanwhile the live app keeps the build it had, with the last price list that was deployed.
       - name: Alert — live site does not serve the deployed snapshot
-        if: failure() && steps.verify.outputs.mismatch == 'true'
+        if: failure() && steps.verify.outputs.mismatch == 'true' && github.run_attempt > 1
         uses: ./.github/actions/alert
         env:
           GH_TOKEN: ${{ github.token }}
@@ -283,21 +316,27 @@ jobs:
           mode: open
           title: "deploy-app: the live site still serves the old build"
           body: |
-            The deploy finished but `${{ env.APP_URL }}` did not serve the new build (build.json key and db/current.json
-            pack) within 150 s. Live before the deploy: `${{ steps.peek.outputs.live || 'n/a' }}`.
-            Check the Cloudflare deployment (is APP_URL the Worker wrangler deployed?) and re-run the workflow.
+            _Nobody is asked to act on this by hand: it is not one of the things that need the owner personally (money, a credential, a Walmart decision)._
+
+            Two deploys in a row finished but `${{ env.APP_URL }}` did not serve the new build (build.json key and
+            db/current.json pack) within 150 s. Live before the deploy: `${{ steps.peek.outputs.live || 'n/a' }}`.
+            The live app keeps serving the build it had, and every later pipeline run tries the deploy again; this issue
+            closes after the first one that is verified. (Is APP_URL the Worker that wrangler deploys?)
       - name: Alert — deploy-app failed
-        if: failure() && steps.verify.outputs.mismatch != 'true'
+        if: failure() && steps.verify.outputs.mismatch != 'true' && steps.deploy.outputs.token != 'bad' && github.run_attempt > 1
         uses: ./.github/actions/alert
         env:
           GH_TOKEN: ${{ github.token }}
         with:
           key: deploy-failed
           mode: open
-          title: "deploy-app failed"
+          title: "deploy-app failed twice"
           body: |
-            The deploy-app workflow failed (event: ${{ github.event_name }}, data: ${{ steps.data.outputs.source || 'n/a' }}).
-            Read the failed step in the run log (linked below); the live site keeps serving the previous build.
+            _Nobody is asked to act on this by hand: it is not one of the things that need the owner personally (money, a credential, a Walmart decision)._
+
+            The deploy-app workflow failed and so did its automatic second attempt (event: ${{ github.event_name }}, data: ${{ steps.data.outputs.source || 'n/a' }}).
+            The live app keeps serving the build it had, so volunteers keep the last price list that was deployed. Every
+            later pipeline run tries the deploy again, and this issue closes after the first one that works.
       - name: Alert — search gold set below 95%
         if: always() && steps.gold.outputs.below_min == 'true'
         uses: ./.github/actions/alert
@@ -308,10 +347,12 @@ jobs:
           mode: open
           title: "search: ${{ steps.gold.outputs.passed }}/${{ steps.gold.outputs.total }} gold queries find the right item"
           body: |
+            _Nobody is asked to act on this by hand: it is not one of the things that need the owner personally (money, a credential, a Walmart decision)._
+
             The search gold set (data/gold-search.json) found the right item in the top 3 for ${{ steps.gold.outputs.passed }}
             of ${{ steps.gold.outputs.total }} queries (rate ${{ steps.gold.outputs.rate }}). The run summary lists every miss.
-            ${{ steps.gold.outputs.below_block == 'true' && 'Below 90%: this build was NOT deployed; the previous one stays live.' || 'The build was deployed.' }}
-            Fix the ranking (app/public/js/db-worker.js) or a wrong expectation in the gold set, then re-run deploy-app.
+            ${{ steps.gold.outputs.below_block == 'true' && 'Below 90%: this build was NOT deployed; the previous one stays live, with the last price list that was deployed.' || 'The build was deployed.' }}
+            The fix is in the ranking (app/public/js/db-worker.js) or a wrong expectation in the gold set.
       - name: Resolve search-gold
         if: success() && steps.gold.outputs.below_min == 'false'
         uses: ./.github/actions/alert
@@ -335,4 +376,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           key: deploy-mismatch
+          mode: resolve
+      - name: Resolve cloudflare-token
+        # only a deploy that went through proves the token: a skipped run says nothing about it
+        if: success() && steps.verify.outcome == 'success'
+        uses: ./.github/actions/alert
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          key: cloudflare-token
           mode: resolve

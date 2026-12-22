@@ -5,7 +5,9 @@
 due(store_root, cfg, now) -> bool    audit/latest.json missing or older than cfg["audit_every_days"] (default 7)
 run(wm=None) -> dict                 {"status", "match_rate", "close_rate", "within_5pct", "outlier_share", "alert", ...}
                                      alert = close_rate (within live_match_tolerance) < data/gates.json audit_match_min;
-                                     null = never alert (the setting since 2026-10-19: month-old prices are the choice)
+                                     null = never (the setting since 2026-10-19: month-old prices are the choice).
+                                     Since 2026-12-22 "alert" opens no issue: the departments below the bar are
+                                     asked for again (cadence.recrawl_requests) and the next run crawls them
 The sample uses the same selection rule as the live_match gate (qa.live_sample_rows: primary, UPC, in stock,
 no promo price) but keeps carried-over rows, since stale prices on rows not re-crawled since their department's
 last crawl are what the audit is for. Each department's drift goes to the ledger (audit/drift.json). The seed
@@ -99,7 +101,7 @@ def run(wm=None, n=None) -> dict:
     res = {
         "status": "ok", "checked": now.isoformat(timespec="seconds"), "date": date, "version": manifest.get("version"),
         "published": manifest.get("published"), "sample": len(sample), "checked_rows": live["checked"],
-        "calls": live["calls"], "exact": live["exact"], "missing": live["missing"],
+        "calls": live["calls"], "exact": live["exact"], "missing": live["missing"], "other_seller": live.get("other_seller", 0),
         "match_rate": live["match_rate"], "within_5pct": live["within_5pct_rate"],
         "close_rate": live["close_rate"], "tolerance": tol, "found": live["found"], "by_tier": live["by_tier"],
         "drift_examples": live["examples"], "live_error": live["error"],
@@ -116,14 +118,18 @@ def run(wm=None, n=None) -> dict:
         c = cadence.config(sch)
         points = cadence.record(cadence.read_ledger(), by_dept, date, manifest.get("version"), keep=int(c["ledger_points_per_department"]))
         store.write_json(cadence.ledger_path(), {"points": points, "updated": res["checked"]})
-        res["cadence"] = cadence.refresh_plan(sch, now)
+        # a department whose sampled prices are below the audit bar is asked for again: the next run crawls it
+        asked = cadence.recrawl_requests(by_dept, min_rate, res["checked"], overall=live["close_rate"])
+        res["cadence"] = cadence.refresh_plan(sch, now, recrawl=asked)
+        res["recrawl"] = sorted(asked)
     except Exception as e:  # noqa: BLE001
         res["cadence_error"] = f"{type(e).__name__}: {str(e)[:200]}"
     store.write_json(AUDIT / f"{date}.json", res)
     store.write_json(AUDIT / "latest.json", res)
     fmt = lambda v: f"{v:.1%}" if isinstance(v, (int, float)) else "-"
     print(f"audit {date} of {res['version']}: within {tol:.0%} {fmt(res['close_rate'])}, exact {fmt(res['match_rate'])} of "
-          f"{res['found']} still listed, no longer listed {res['missing']}, unit outliers {share:.2%}"
+          f"{res['found']} still listed, no longer listed {res['missing']}, another seller's offer {res['other_seller']}, "
+          f"unit outliers {share:.2%}"
           + (" -> ALERT" if res["alert"] else ""))
     return res
 
@@ -153,6 +159,8 @@ def _by_department(rows, manifest, samples, lives, now):
             d = out.setdefault(r.get("dept"), {"rows": counts.get(r.get("dept"), 0), "found": 0, "close": 0, "missing": 0})
             if o == "missing":
                 d["missing"] += 1
+            elif o == "other_seller":      # the lookup answered with a marketplace seller's offer: not Walmart's price
+                d["other_seller"] = d.get("other_seller", 0) + 1
             else:
                 d["found"] += 1
                 if o in ("exact", "close"):

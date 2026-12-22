@@ -7,6 +7,7 @@ import { chromium, webkit, devices } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { AUDIT_JS, browserNote, foldNotes } from "./audit-lib.mjs";
+import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BROWSER = String(args.browser || "chromium").toLowerCase();
@@ -30,6 +31,7 @@ for (const scheme of ["light", "dark"]) {
     const options = { viewport: { width: sz.width, height: sz.height }, deviceScaleFactor: sz.dpr, isMobile: sz.width < 700, hasTouch: true, colorScheme: scheme };
     if (!IS_CHROMIUM && sz.width < 700 && IPHONE_UA) options.userAgent = IPHONE_UA;   // phone sizes look like Safari on iPhone
     const ctx = await browser.newContext(options);
+    await emulateConnection(ctx);
     // unhandled promise rejections are logged as console errors, so they count whether or not the engine also
     // reports them as a "pageerror"
     await ctx.addInitScript(() => addEventListener("unhandledrejection", (e) => console.error(`Unhandled promise rejection: ${e.reason?.message || e.reason}`)));

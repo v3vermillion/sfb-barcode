@@ -48,6 +48,32 @@ class SplitScope(unittest.TestCase):
         self.assertEqual(stats["raw_by_department"]["Home Improvement"], 2)
         self.assertEqual(stats["raw_by_department"]["Food"], 1, "a department without split reads its folder as before")
 
+    def test_a_department_the_gates_set_aside_keeps_its_published_rows(self):
+        # 2026-12-22: state.set_aside names a department whose fresh crawl the gates held; the rebuild treats it as not
+        # crawled, so its published rows are carried over whole and the other departments publish without it
+        run = "run-y"
+        food_old = {"id": 4, "upc": "000681131000004", "name": "Great Value Whole Kernel Corn, 15.25 oz", "price": 0.88, "dept": "Food",
+                    "cat": "6", "flags": [], "primary": True, "seen": "2026-10-01"}
+        self.store.write_jsonl_gz(self.tmp / "build" / "published" / "items.jsonl.gz", [food_old])
+        self.store.write_json(self.tmp / "build" / "published" / "manifest.json", {"version": "run-w", "published": "2026-10-01T00:00:00+00:00"})
+        state = {"run_id": run, "plan": "refresh", "status": "crawled",
+                 "departments": [{"id": "976759", "name": "Food", "status": "done", "pages": 1, "total_pages": 1},
+                                 {"id": "5440", "name": "Pets", "status": "done", "pages": 1, "total_pages": 1}]}
+        self.store.write_jsonl_gz(self.tmp / "raw" / run / "976759" / "part-0001.jsonl.gz",
+                                  [{**listing(4, "Great Value Whole Kernel Corn, 15.25 oz", 1.98), "categoryPath": "Home Page/Food/Pantry"}])
+        self.store.write_jsonl_gz(self.tmp / "raw" / run / "5440" / "part-0001.jsonl.gz",
+                                  [{**listing(5, "Pedigree Dry Dog Food, 18 lb", 16.98), "categoryPath": "Home Page/Pets/Dogs/Dog Food"}])
+        self.store.write_json(self.tmp / "state" / "run.json", state)
+        self.process.build()
+        rows = {r["id"]: r for r in self.store.iter_jsonl_gz(self.tmp / "build" / "candidate" / "items.jsonl.gz")}
+        self.assertEqual(rows[4]["price"], 1.98, "crawled: the fresh price")
+        self.store.write_json(self.tmp / "state" / "run.json", {**state, "set_aside": {"Food": {"gate": "live_match", "detail": "x", "at": "x"}}})
+        self.process.build()
+        rows = {r["id"]: r for r in self.store.iter_jsonl_gz(self.tmp / "build" / "candidate" / "items.jsonl.gz")}
+        self.assertEqual(rows[4]["price"], 0.88, "set aside: the published row, not the fresh crawl")
+        self.assertIn("carried_over", rows[4]["flags"])
+        self.assertEqual(rows[5]["price"], 16.98); self.assertNotIn("carried_over", rows[5]["flags"])
+
 
 if __name__ == "__main__":
     unittest.main()

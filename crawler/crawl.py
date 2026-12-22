@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from . import store, throttle
-from .wm import Walmart, Throttled
+from .wm import Walmart, Throttled, DailyLimit
 
 STATE = store.ROOT / "state" / "run.json"
 PART_SIZE = 25_000          # items per raw part file (~3-5 MB gz)
@@ -102,6 +102,12 @@ def run(budget_min: float, wm: Walmart = None):
             t = unit if unit is not None else d
             if t["status"] in FINAL:
                 continue
+            meter = getattr(wm, "meter", None)
+            if meter is not None and not (t.get("pages") or t.get("next")) and meter.room() < meter.cfg.get("min_run_calls", 0):
+                # too little of the day's calls is left to be worth beginning this one: pause here, between
+                # departments, where the finished ones can be published first (ci._finished_first)
+                outcome = "quota"
+                break
             outcome, last_ckpt = _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt)
             if outcome not in ("done", "truncated", "failed"):
                 break
@@ -124,6 +130,39 @@ def run(budget_min: float, wm: Walmart = None):
     store.checkpoint(f"{state['run_id']} {outcome}")
     print(f"outcome: {outcome}")
     return outcome
+
+
+def can_close(state):
+    """The departments a crawling run has not begun, when the run could end now with the ones it has finished and lose
+    nothing: at least one department is done and no unfinished one has a page or a cursor. Otherwise []."""
+    if not isinstance(state, dict) or state.get("status") != "crawling":
+        return []
+    deps = state.get("departments") or []
+    rest = [d for d in deps if d.get("status") not in FINAL]
+
+    def begun(t):
+        return bool((t.get("pages") or 0) or t.get("next") or t.get("status") == "crawling")
+    if not rest or not any(d.get("status") == "done" for d in deps):
+        return []
+    if any(begun(d) or any(begun(u) or u.get("status") in FINAL for u in d.get("units") or []) for d in rest):
+        return []
+    return [d["name"] for d in rest]
+
+
+def close_done():
+    """End the run in progress with the departments it has finished (see can_close). The others leave the run; they
+    stay due, so the next refresh crawls them. Returns their names, or [] when the run goes on as it is."""
+    state = store.read_json(STATE)
+    names = can_close(state)
+    if not names:
+        return []
+    state["departments"] = [d for d in state["departments"] if d.get("status") in FINAL]
+    state["deferred"] = names
+    state["plan_was"], state["plan"] = state.get("plan"), "refresh"     # no longer every department (sync() adds none back)
+    state["status"] = "crawled"; state["crawled"] = now()
+    store.write_json(STATE, state)
+    store.checkpoint(f"{state['run_id']} ends with its finished departments; later: {', '.join(names)}"[:200])
+    return names
 
 
 def truncated(state):
@@ -276,7 +315,7 @@ def _hits_left(path, items):
 def _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt):
     """Crawl one cursor (a department, or one child node of a split department) until Walmart reports the end, the
     budget runs out or Walmart throttles. Returns (outcome, last_ckpt); outcome is done | truncated | failed (Walmart
-    answered the first page with 400/404: no such category) | budget | throttled.
+    answered the first page with 400/404: no such category) | budget | throttled | quota (Walmart's daily call limit).
 
     Walmart's paginated listing has been seen to stop early: Home (2026-10-08) got nextPageExist=false on page 1830
     of 31,781 with 6M hits still to come. An end that comes with many hits left is retried once from the cursor
@@ -333,6 +372,10 @@ def _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt):
                 last_ckpt = time.time()
     except Throttled as e:
         outcome = "throttled"; print(f"paused: {e}")
+    except DailyLimit as e:
+        # Walmart's daily call limit (crawler/quota.py): the pages fetched are saved with their cursor, the crawl goes
+        # on when the last 24 hours have room again
+        outcome = "quota"; print(f"paused: {e}")
     finally:
         # Items already fetched are always written together with the cursor that follows them.
         _flush(state, d, buf, unit)
@@ -362,6 +405,9 @@ def _save(state, wm, events=None):
         state["throttle_wait_s"] = int(state.get("throttle_base", 0) + wm.throttle_waited)
         if events is not None:
             _drain(state, wm, events)
+        meter = getattr(wm, "meter", None)
+        if meter is not None:
+            meter.save()          # the call ledger travels with every checkpoint (crawler/quota.py)
     store.write_json(STATE, state)
 
 
