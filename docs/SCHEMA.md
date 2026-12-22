@@ -22,10 +22,10 @@ Walmart listing, written by `crawler/process.py` from `crawler/normalize.py`. Th
 | `variants` | variant words found in the name (diet, organic, unscented, ...) |
 | `store_brand` | true for Walmart's own brands |
 | `stock`, `online`, `offer` | Walmart availability fields at crawl time |
-| `size_src` | `name` or `size_field`: where the size came from (a `size_field` size in fl oz becomes oz in an aisle sold by weight: flag `unit_by_aisle`) |
+| `size_src` | `name` or `size_field`: where the size came from (a `size_field` size in fl oz becomes oz in an aisle sold by weight, unless the name calls the item a liquid: flag `unit_by_aisle`) |
 | `primary` | the listing a barcode lookup shows first among listings sharing a UPC |
 | `prev_price`, `promo` | previous snapshot's price; the deal price when a promo price was replaced by the normal one |
-| `price_withheld` | true when `price` is outside the department's plausible range (data/gates.json price_sanity), far below comparable items, more than 2.5x the item's own in-stock siblings, far above the other listings of its own line per ounce (a listing Walmart no longer sells, whose name reads as one unit: valuation.line_outliers, 2026-12-22), or more than 10x the median of the same kind of item (crawler/valuation.py; the report's `why` names which) |
+| `price_withheld` | true when `price` is outside the department's plausible range (data/gates.json price_sanity), far below comparable items, more than 2.5x the item's own in-stock siblings, far above the other listings of the same product per ounce (a listing Walmart no longer sells, of a real brand and a size the build trusts, read and named as one unit, more than 6x the median and 3x the dearest of at least three single-unit listings of its brand, kind and size range whose names share most of their product words with its own: valuation.line_outliers, 2026-12-22; the rule never changes a pack or another flag, and a row it finds but does not withhold is only counted in `stats.json` `line_outliers`), or more than 10x the median of the same kind of item (crawler/valuation.py; the report's `why` names which) |
 | `listed_name`, `name_src` | barcode-only rows: the feed's placeholder text, and where `name` came from (`walmart_listing`, `open_facts`, or `none` for "(name not provided)") |
 | `equiv` | for a withheld price: `{price, method, confidence, basis_id, basis_name}`, the value the app shows |
 | `family_price_from` | rows flagged `family_price`: the listing's own (stale, out-of-stock) price; `price` is the one its in-stock variants agree on (crawler/valuation.apply_family_prices) |
@@ -37,10 +37,9 @@ Walmart listing, written by `crawler/process.py` from `crawler/normalize.py`. Th
 Flags: `no_size`, `sold_each` (priced per piece; sized by its basis), `size_conflict`, `retired_upc`, `upc_check_digit`,
 `promo_price`, `kept_normal_price`, `carried_over` (department not re-crawled this run; the row is still judged by today's
 listing rules at every build: exclusions, price ceilings, placeholder names, process.rejudge_carried), `pack_resolved` (the
-pack is another count the name states, chosen because the default reading was far from the aisle's per-unit price or from
-the row's own line), `unit_by_aisle` (Walmart's size field said fl oz in an aisle whose named sizes are weights: `unit` is oz),
-`unit_price_suspect` (per-unit price more than 10x off comparable items, or a multi-unit listing far above its own line
-with no count that fits; dropped), `placeholder` (name identifies no
+pack is another count the name states, chosen because the default reading was far from the aisle's per-unit price:
+process.resolve_packs), `unit_by_aisle` (Walmart's size field said fl oz in an aisle whose named sizes are weights: `unit` is oz),
+`unit_price_suspect` (per-unit price more than 10x off comparable items; dropped), `placeholder` (name identifies no
 product: barcode lookup only, never in typed search, not in the size-parse rate), `discontinued` (Walmart marks it so),
 `price_withheld`, `family_price` (an out-of-stock variant priced as its in-stock siblings), `name_filled` (a barcode-only row named from another listing or Open Facts), `pack_listing` (one unit of a
 "(N pack)" bundle listing: the wrapper is stripped from `name`, `price` is 1/N of the listing's; docs/DECISIONS.md 2026-10-19),

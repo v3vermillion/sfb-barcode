@@ -348,8 +348,8 @@ class Gates(StoreCase, unittest.TestCase):
                          {"line_outliers": (True, 0.02, None), "aisle_units": (True, 0.05, None), "carried_rejudged": (True, 0.05, None)})
         for n in ("line_outliers", "aisle_units", "carried_rejudged"):
             self.assertIn(n, self.qa.DETERMINISTIC); self.assertTrue(g["gates"][n]["detail"].startswith("measure-only: "), n)
-        self.assertIn("3 of 150 judged rows far above the other listings of their line: 1 withheld (far above the same product, not sold today, one unit by "
-                      "name); left as they are: 1 sold today, 0 named as several units, 1 not far above three single units of the same product",
+        self.assertIn("3 of 150 judged rows far above the other listings of their line: 1 withheld (not sold today, one unit, far above single units of the same "
+                      "product); left as they are: 1 sold today, 0 multipacks or named as several units, 1 not far above three single units of the same product",
                       g["gates"]["line_outliers"]["detail"])
         self.assertIn("consumable_over_cap 4, placeholder 1", g["gates"]["carried_rejudged"]["detail"])
         self.assertIn("2 of 40 size-field sizes in fl oz in aisles sold by weight, relabelled oz (1 by this build)", g["gates"]["aisle_units"]["detail"])

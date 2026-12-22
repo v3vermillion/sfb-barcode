@@ -523,8 +523,8 @@ def gates_oddities(cfg, stats):
 
     def line(r):
         return (f"{n(r, 'rows')} of {n(r, 'judged')} judged rows far above the other listings of their line: {n(r, 'withheld')} "
-                f"withheld (far above the same product, not sold today, one unit by name); left as they are: "
-                f"{n(r, 'left', 'current')} sold today, {n(r, 'left', 'several_units')} named as several units, "
+                f"withheld (not sold today, one unit, far above single units of the same product); left as they are: "
+                f"{n(r, 'left', 'current')} sold today, {n(r, 'left', 'several_units')} multipacks or named as several units, "
                 f"{n(r, 'left', 'unconfirmed')} not far above three single units of the same product")
 
     def aisle(r):
