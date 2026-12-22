@@ -218,6 +218,127 @@ class Apply(unittest.TestCase):
         V.apply(rows, CFG)
         self.assertGreater(rows[2100]["equiv"]["price"], 90, "never valued like a bottle of pain reliever")
 
+    # ---- 2026-12-22: far above the other listings of its own line
+    def line(self, current, stale):
+        """One product line: `current` listings Walmart sells today, `stale` ones it no longer does."""
+        for rows, stock in ((current, "Available"), (stale, "Not available")):
+            for r in rows:
+                r.setdefault("_kind", "fruit cocktail"); r.setdefault("stock", stock); r.setdefault("variants", [])
+        return current + stale
+
+    def test_a_case_price_under_one_can_s_name_is_withheld(self):
+        # owner's case: "Great Value Fruit Cocktail, 30 oz" at $21.55, no longer sold, beside the same can at $2.78
+        cans = [row(1, "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", 2.78, qty=30.0, unit="oz"),
+                row(2, "Great Value Fruit Cocktail, 15 oz", 1.42, qty=15.0, unit="oz"),
+                row(3, "Great Value No Sugar Added Fruit Cocktail, 15 oz", 1.48, qty=15.0, unit="oz"),
+                row(4, "Great Value Fruit Cocktail, 15 oz, 4 Count", 5.24, qty=15.0, unit="oz", pack=4)]
+        odd = row(9, "Great Value Fruit Cocktail, 30 oz", 21.55, qty=30.0, unit="oz")
+        stale = row(10, "Great Value Fruit Cocktail in Juice, 30 oz", 5.98, qty=30.0, unit="oz")     # 2x the line: not this rule's
+        rows = self.line(cans, [odd, stale])
+        res = V.apply_line_outliers(rows, {"Food"})
+        self.assertTrue(odd.get("price_withheld")); self.assertIn("price_withheld", odd["flags"])
+        self.assertEqual(odd["_why"], "far above the other listings of its own line")
+        self.assertEqual(odd["price"], 21.55, "Walmart's price stays on the row"); self.assertIsNone(odd["unit_price"])
+        self.assertFalse(stale.get("price_withheld")); self.assertEqual(stale["flags"], [])
+        self.assertEqual((res["rows"], res["withheld"], res["pack_resolved"], res["suspect"], res["current_left"]), (1, 1, 0, 0, 0))
+        self.assertEqual(res["judged"], 6); self.assertEqual(res["examples"][0]["action"], "withheld")
+        for r in cans:
+            self.assertFalse(r.get("price_withheld")); self.assertEqual(r["flags"], [])
+
+    def test_a_single_can_is_judged_against_its_multipacks(self):
+        # owner's case: a single "Coca-Cola Soda Pop Can, 12 fl oz" at $3.82 while the twelve-pack is $7.57
+        def coke(i, name, price, pack=1, **kw):
+            return dict(row(i, name, price, cat="10", qty=12.0, unit="fl oz", pack=pack, brand="Coca-Cola"), _kind="soda pop", **kw)
+        packs = [coke(1, "Coca-Cola Soda Pop, 12 fl oz, 12 Pack Cans", 7.57, 12), coke(2, "Coca-Cola Soda Pop, 12 fl oz, 24 Pack Cans", 15.24, 24),
+                 coke(3, "Coca-Cola Soda Pop, 12 fl oz, 6 Pack Bottles", 5.48, 6), coke(4, "Coca-Cola Mexican Soda Pop, 12 fl oz, 4 Pack Glass Bottles", 7.34, 4)]
+        can = coke(9, "Coca-Cola Soda Pop Can, 12 fl oz", 3.82)
+        cheap = coke(10, "Coca-Cola Soda Pop Can, 12 fl oz", 1.78)                   # 2.8x a can of the twelve-pack: a single costs more
+        rows = self.line(packs, [can, cheap])
+        V.apply_line_outliers(rows, {"Food"})
+        self.assertTrue(can.get("price_withheld")); self.assertFalse(cheap.get("price_withheld"))
+        # with a glass bottle sold alone today at $2.57 the single can is within 1.5x of the line's dearest: left
+        packs = [dict(p, flags=[]) for p in packs]
+        can2, glass = coke(11, "Coca-Cola Soda Pop Can, 12 fl oz", 3.82), coke(5, "Coca-Cola Mexican Soda Pop Glass Bottle, 12 fl oz", 2.57)
+        V.apply_line_outliers(self.line(packs + [glass], [can2]), {"Food"})
+        self.assertFalse(can2.get("price_withheld"), "a line holds real differences")
+
+    def test_a_pack_the_name_states_is_read_instead_of_withholding(self):
+        def spray(i, name, price, pack=1, **kw):
+            return dict(row(i, name, price, cat="16", dept="Household Essentials", qty=32.0, unit="oz", pack=pack, brand="Dawn"), _kind="dish spray", **kw)
+        refs = [spray(i, f"Dawn Professional Dish Dissolver {i}, 32 Ounce Spray Bottle", 9.0 + i * 0.25) for i in range(1, 5)]
+        carton = spray(9, "Dawn Professional Dish Dissolver, 32 Ounce Spray Bottle, 6/Carton", 57.00)
+        bundle = spray(10, "Dawn Professional Dish Dissolver Variety Bundle, 32 Ounce", 61.00)
+        truncated = spray(11, "Dawn Professional Dish Dissolver, 32 Ounce Spray Bottle (Pack of", 44.00, flags=["pack_truncated"])
+        rows = self.line(refs, [carton, bundle, truncated])
+        res = V.apply_line_outliers(rows, {"Household Essentials"})
+        self.assertEqual((carton["pack"], carton["price"], carton["unit_price"]), (6, 57.00, round(57.0 / 192, 4)))
+        self.assertIn("pack_resolved", carton["flags"]); self.assertFalse(carton.get("price_withheld"))
+        # a name that calls itself a bundle, with no count to read: the price stays, flagged as a likely multipack
+        self.assertFalse(bundle.get("price_withheld")); self.assertIn("unit_price_suspect", bundle["flags"]); self.assertIsNone(bundle["unit_price"])
+        self.assertEqual(bundle["price"], 61.00)
+        self.assertEqual(truncated["pack"], 4, "a name cut off inside '(Pack of' takes the usual case count that fits")
+        self.assertEqual((res["pack_resolved"], res["suspect"], res["withheld"]), (2, 1, 0))
+
+    def test_a_listing_walmart_sells_today_is_never_touched(self):
+        refs = [row(i, f"Great Value Fruit Cocktail {i}, 15 oz", 1.40 + i * 0.02, qty=15.0, unit="oz") for i in range(1, 5)]
+        today = dict(row(9, "Great Value Fruit Cocktail, 15 oz", 21.25, qty=15.0, unit="oz"), stock="Available")
+        shelf = dict(row(10, "Great Value Fruit Cocktail Cups, 15 oz", 21.25, qty=15.0, unit="oz", flags=["store_price"]), stock="Not available")
+        for odd in (today, shelf):                # in stock on Walmart.com; priced from the store's shelf
+            before = dict(odd, flags=list(odd["flags"]))
+            res = V.apply_line_outliers(self.line([dict(r) for r in refs], [odd]), {"Food"})
+            self.assertEqual(odd, dict(before, _kind="fruit cocktail", variants=[]), "counted, never changed: it is what Walmart charges today")
+            self.assertEqual((res["rows"], res["current_left"], res["withheld"], res["suspect"]), (1, 1, 0, 0))
+
+    def test_a_line_walmart_sells_none_of_is_judged_by_its_other_listings(self):
+        # the owner's row as the list stands on 2026-12-22: every Great Value fruit cocktail is out of stock online and
+        # the October shelf prices are past their age limit, so nothing on the line is current
+        def can(i, name, price, size):
+            return dict(row(i, name, price, qty=size, unit="oz"), _kind="fruit cocktail", stock="Not available", variants=[])
+        def cans():
+            return [can(10315436, "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", 2.78, 30.0), can(10315492, "Great Value Fruit Cocktail in Heavy Syrup, 15.25 oz", 1.08, 15.25),
+                    can(10415642, "Great Value No Sugar Added Fruit Cocktail in Water, 14.5 oz", 1.72, 14.5), can(10451003, "Great Value Fruit Cocktail in Juice, 15 oz", 1.78, 15.0),
+                    can(10315217, "Great Value Fruit Cocktail in Heavy Syrup, 8.75 oz", 1.32, 8.75)]
+        odd = can(663086260, "Great Value Fruit Cocktail, 30 oz", 21.55, 30.0)
+        res = V.apply_line_outliers(cans() + [odd], {"Food"})
+        self.assertTrue(odd.get("price_withheld")); self.assertEqual(odd["_why"], "far above the other listings of its own line")
+        self.assertEqual((res["rows"], res["withheld"]), (1, 1))
+        # stricter than with current references: 6x the line's median and 3x its dearest listing
+        for price, why in ((16.50, "5.9x the median"), (9.99, "under both")):
+            r = can(1, "Great Value Fruit Cocktail, 30 oz", price, 30.0)
+            self.assertEqual(V.line_outliers(cans() + [r], {"Food"}), [], why)
+        wide = cans() + [can(2, "Great Value Fruit Cocktail Gift Tin, 30 oz", 9.60, 30.0)]            # the line's dearest: $0.32/oz
+        r = can(3, "Great Value Fruit Cocktail, 30 oz", 21.55, 30.0)
+        self.assertEqual(V.line_outliers(wide + [r], {"Food"}), [], "2.2x the line's dearest listing: a line holds real differences")
+        # two other listings are no line; and current listings, when there are three, are the only judges
+        self.assertEqual(V.line_outliers(cans()[:2] + [can(4, "Great Value Fruit Cocktail, 30 oz", 21.55, 30.0)], {"Food"}), [])
+        fresh = [dict(can(20 + i, f"Great Value Fruit Cocktail {i}, 30 oz", 8.0, 30.0), stock="Available") for i in range(3)]
+        r = can(5, "Great Value Fruit Cocktail, 30 oz", 21.55, 30.0)
+        self.assertEqual(V.line_outliers(cans() + fresh + [r], {"Food"}), [], "2.7x what Walmart sells the can for today")
+
+    def test_a_line_needs_three_listings_and_its_own_kind(self):
+        def soup(i, price, stock, **kw):
+            return {**row(i, f"Campbell's Tomato Soup {i}, 10.75 oz", price, qty=10.75, unit="oz", brand="Campbell's"),
+                    "_kind": "soup", "stock": stock, "variants": [], **kw}
+        # two listings are no reference
+        rows = [soup(1, 1.26, "Available"), soup(2, 1.28, "Available"), soup(9, 12.60, "Not available")]
+        self.assertEqual(V.line_outliers(rows, {"Food"}), [])
+        # other variants, other kinds, durable goods, counts and other departments are other lines
+        refs = [soup(i, 1.26, "Available") for i in range(1, 5)]
+        others = [soup(20, 12.60, "Not available", variants=["low sodium"]),
+                  dict(soup(21, 12.60, "Not available"), _kind="chili"),
+                  dict(soup(22, 12.60, "Not available"), _durable=True),
+                  dict(soup(23, 12.60, "Not available"), base_unit="ct"),
+                  dict(soup(24, 12.60, "Not available"), dept="Home"),
+                  dict(soup(25, 12.60, "Not available"), flags=["placeholder"]),
+                  dict(soup(26, 4.90, "Not available"))]                                 # 3.9x: under LINE_FACTOR
+        self.assertEqual(V.line_outliers(refs + others, {"Food", "Pets"}), [])
+        hit = soup(27, 12.60, "Not available")
+        self.assertEqual([r["id"] for r, _, _ in V.line_outliers(refs + others + [hit], {"Food"})], [27])
+        # a 5 oz tin is no reference for a 10.75 oz can: more than LINE_SIZE_BAND apart
+        tins = [dict(soup(30 + i, 1.0, "Available"), base_qty=5.0, unit_price=0.2) for i in range(4)]
+        big = dict(soup(40, 9.0, "Not available"), base_qty=10.75)
+        self.assertEqual(V.line_outliers(tins + [big], {"Food"}), [], "outside the 2x size band")
+
     def test_plausible_prices_are_untouched(self):
         rows = snapshot([])
         before = {i: dict(r) for i, r in rows.items()}
