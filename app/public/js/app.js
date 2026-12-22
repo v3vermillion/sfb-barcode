@@ -82,9 +82,10 @@ async function shareMatch(gtin, item, forget = false) {
     body: JSON.stringify({ gtin, upc: String(item.upc), title: titleOf(item), ...(tag ? { tag } : {}), ...(forget ? { forget: true } : {}) }) }).catch(() => {});
 }
 async function syncLearned(force = false) {
-  if (!LIVE_URL || !navigator.onLine || (!force && Date.now() - learnedSyncedAt < LEARNED_SYNC_MS)) return;
+  if (!LIVE_URL || !navigator.onLine) return;
+  flushUnknown();                 // numbers that waited offline go as soon as the phone is online (nothing waits: no request)
+  if (!force && Date.now() - learnedSyncedAt < LEARNED_SYNC_MS) return;
   learnedSyncedAt = Date.now();
-  flushUnknown();
   try {
     const v = Number.isInteger(shared.version) ? `?v=${shared.version}` : "";
     const r = await fetch(`${LIVE_URL}/v1/learned${v}`, { headers: { accept: "application/json" }, cache: "no-store" });
@@ -100,7 +101,7 @@ async function syncLearned(force = false) {
 }
 // A barcode found nowhere (not in the price list, no match on this phone or from the shared list, and the live check did
 // not find it) is sent to the Worker, the number only, at most once a day from this phone; offline it waits in
-// localStorage and goes with the next sync (unknown.js). The pipeline looks the numbers up once a day and what it finds
+// localStorage and goes when the phone is online again (unknown.js). The pipeline looks the numbers up once a day and what it finds
 // comes back in the list above.
 const UNKNOWN_KEY = "sfb.unknown.v1";
 let unknownBusy = false;

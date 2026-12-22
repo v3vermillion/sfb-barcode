@@ -32,6 +32,7 @@ app/
     shots.mjs        phone-size screenshots (light/dark) + accessibility audit; --browser webkit too
     readme-shots.mjs the README's four dark screens from the live site and its real price list (into docs/screens)
     scroll-check.mjs the scrolling rules (best match by the search box, wheel, keyboard pan, sheets); --browser webkit too
+    unknown-check.mjs the unknown-barcode loop with a faked Worker: what is posted, what the lookup's answers show (build with --live https://worker.invalid; not in tests.yml yet)
     ui-check.mjs     layout, price-status, walkthrough, accessibility and design rules, one id per defect (docs/UI-AUDIT.md)
     icon/make_splash.py   the iOS launch images: the page's boot screen rendered at every screen size by icon/render-splash.mjs (Chromium), Floyd-Steinberg dithered to 256 colours
     make-barcode-clip.mjs  a UPC-A .y4m clip for Chromium's fake camera (measure.mjs --video)
