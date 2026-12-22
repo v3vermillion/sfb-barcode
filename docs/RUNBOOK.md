@@ -78,7 +78,7 @@ budget_min 300).
 
 ### Acceptance gates (`data/gates.json`; a null threshold = measure only)
 departments_complete (every department done, kept > 0, pages within 30% of `sizing.json`), sentinels (every one of data/sentinels.json found and priced; 114 since Electronics and the Rain-X auto-care sentinel left on 2026-10-12),
-live_match (500 random in-stock items — primary listing, UPC, no promo price — re-checked live in 25 calls: ≥ 90% of the rows Walmart still lists within 5% of the snapshot price, consumable and durable rates reported; rows no longer listed are counted separately and never a wrong price, `live_missing_max` null), size_parse (≥ 92% of Food rows sized: a parsed size, sold by the pound, or sold each; 92.7% measured 2026-10-08),
+live_match (500 random in-stock items — primary listing, UPC, no promo price — re-checked live in 25 calls: ≥ 90% of the rows Walmart still lists within 5% of the snapshot price, consumable and durable rates reported; rows no longer listed, and rows whose lookup answers with another seller's offer, are counted separately and never a wrong price, `live_missing_max` null), size_parse (≥ 92% of Food rows sized: a parsed size, sold by the pound, or sold each; 92.7% measured 2026-10-08),
 unit_outliers (rows outside 10× of their category median: measured and reported, `unit_outliers_max` null, never holds), the existing drift and count gates, and
 sample_review (up to 600 rows the last reviewed snapshot did not have, in two calls of 300, judged against `data/review-criteria.md`; fewer than 50 new rows: no review; holds on systematic junk, when the 95% lower bound of the junk rate is above 5%, or at 10% raw). All pass → publish;
 otherwise hold + `[gates-hold]` issue with the report. `plan=approve` publishes a held candidate after the owner has read the report.
@@ -91,7 +91,7 @@ its issues) in the GitHub app for phone notifications.
 | Issue | Meaning | What to do |
 |---|---|---|
 | `[pipeline-failed]` | a run crashed | read the failing step in the run; the next successful run closes it |
-| `[gates-hold]` | the candidate snapshot is held; the report is in the issue | fix a rule or threshold, or run `plan=approve` |
+| `[gates-hold]` | the candidate snapshot is held, or it was published without the departments named; the report is in the issue | fix a rule or threshold, or run `plan=approve`; nothing else waits for it |
 | `[review-key-missing]` | `ANTHROPIC_API_KEY` is not set | add the secret, or set `sample_review.required` false |
 | `[review-key-invalid]` | the key was rejected (401) or lacks permission (403) | replace the secret |
 | `[review-credits]` | the Anthropic account is out of credits | add credits (auto-reload is off) |
@@ -121,7 +121,14 @@ Read a log by hand: `python -m crawler.throttle store/throttle/<run>.events.json
 
 ### Holds and retries
 A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/categories.json` changes (the candidate's
-`gates.json` carries their hash). A hold marked `transient` (live check or review unavailable: key missing or rejected, credits, model, API) is rechecked after 6 hours.
+`gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else
+(2026-12-22): other departments are crawled and published when due, the weekly audit, identification and store prices go on.
+The held run's own departments are left alone for `hold_recrawl_days` (7) so `plan=approve` or a rule fix has a week; after
+that they are crawled afresh as soon as they are due. A hold that only some departments of a run cause (cut short, or the
+live check fails because of them) sets those aside: they keep their published rows (`manifest.held`), the rest publishes,
+and `[gates-hold]` stays open naming them. `plan=status` prints a `- hold:` line with what is held and for how long.
+An alert issue open for a week gets a reminder comment mentioning the owner, then one a week (`alerts` in data/schedule.json;
+`python -m crawler.alerts remind --dry-run` shows what would be posted). A hold marked `transient` (live check or review unavailable: key missing or rejected, credits, model, API) is rechecked after 6 hours.
 `peek` prints `work=inspect` when `state/run.json` is unreadable so the full job runs and fails loudly. The pipeline-failed issue
 is resolved only by a run whose Run step succeeded (a peek-only run clears nothing). Alerts from Finish win over Run over peek.
 `identify/latest.json` is a marker written by the identify plan (git keeps no file times). A skipped audit (no eligible rows) is

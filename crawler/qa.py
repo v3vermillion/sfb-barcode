@@ -142,31 +142,117 @@ def sentinel_check(rows):
     return results
 
 
-def gate_departments(state, stats, cfg_depts, sizing, tol):
-    """Every department of the run finished and kept rows; pages within ±tol of sizing when sizing exists.
-    Departments no longer in data/categories.json are ignored (process.build ignores them too)."""
-    problems, checked = [], 0
+def department_problems(state, stats, cfg_depts, sizing, tol):
+    """{department name: [what is wrong with its crawl]} for the run's departments that did not finish, kept no rows, or
+    ended far from the page count Walmart gave the sizing pass; and how many departments were looked at. A department
+    the run has set aside (state.set_aside: its published rows are carried over instead, see set_aside_suggestion) and
+    one no longer in data/categories.json are left out."""
+    problems, checked = {}, 0
     kept_by = stats.get("kept_by_department") or {}
+    aside = state.get("set_aside") or {}
     for d in state.get("departments") or []:
         dept = cfg_depts.get(d["id"])
-        if not dept:
+        if not dept or dept["name"] in aside:
             continue
         checked += 1
         name = dept["name"]
         if d.get("status") != "done":
-            problems.append(f"{name}: status {d.get('status')}")
+            problems.setdefault(name, []).append(f"status {d.get('status')}")
         elif (kept_by.get(name) or 0) <= 0:
-            problems.append(f"{name}: 0 items kept")
+            problems.setdefault(name, []).append("0 items kept")
         tp = ((sizing or {}).get(d["id"]) or {}).get("total_pages")
         pages = d.get("pages")
         if tol is not None and isinstance(tp, (int, float)) and tp > 0 and isinstance(pages, (int, float)):
             dev = (pages - tp) / tp
             if abs(dev) > tol:
-                problems.append(f"{name}: {pages} pages vs {tp} sized ({dev:+.0%})")
+                problems.setdefault(name, []).append(f"{pages} pages vs {tp} sized ({dev:+.0%})")
+    return problems, checked
+
+
+def gate_departments(state, stats, cfg_depts, sizing, tol):
+    """Every department of the run finished and kept rows; pages within ±tol of sizing when sizing exists.
+    Departments no longer in data/categories.json are ignored (process.build ignores them too), and so are the ones
+    the run has set aside: they are named in the detail and keep their published rows."""
+    by_dept, checked = department_problems(state, stats, cfg_depts, sizing, tol)
+    problems = [f"{name}: {why}" for name, whys in by_dept.items() for why in whys]
     detail = f"{checked} departments checked" + (f"; sizing {'used' if sizing else 'absent'}")
+    aside = state.get("set_aside") or {}
+    if aside:
+        detail += f"; set aside (published rows kept): {', '.join(sorted(aside))}"
     if problems:
         detail += ": " + "; ".join(problems[:20])
     return _gate(not problems, len(problems), tol, detail)
+
+
+LIVE_BLAME_MIN_ROWS = 20      # a department with fewer compared rows in the live sample is never singled out
+LIVE_BLAME_MAX_SHARE = 0.5    # departments holding more than this share of the compared rows: not a department's problem
+
+
+def live_by_department(sample, live):
+    """{department: {"found", "close"}} over the live sample's compared rows (the ones the live check found a price for)."""
+    out = {}
+    by_row = (live or {}).get("by_row") or {}
+    for r in sample or []:
+        o = by_row.get(str(r["id"]))
+        if o in ("exact", "close", "far"):
+            d = out.setdefault(r.get("dept"), {"found": 0, "close": 0})
+            d["found"] += 1
+            d["close"] += o != "far"
+    return out
+
+
+def blame_departments(by_dept, min_rate, min_rows=LIVE_BLAME_MIN_ROWS, max_share=LIVE_BLAME_MAX_SHARE):
+    """The departments a failed live check can be put down to: taken away worst first (lowest share within tolerance,
+    at least min_rows compared rows each) until the remaining rows pass min_rate. [] when the rows that remain still
+    fail, when the departments taken away hold more than max_share of the compared rows, or when nothing would remain:
+    then the problem is the crawl's, not a department's, and the whole candidate holds as before."""
+    if min_rate is None or not by_dept:
+        return []
+    found = sum(d["found"] for d in by_dept.values())
+    close = sum(d["close"] for d in by_dept.values())
+    if not found or close / found >= min_rate:
+        return []
+    total = found
+    order = sorted((n for n, d in by_dept.items() if d["found"] >= min_rows),
+                   key=lambda n: (by_dept[n]["close"] / by_dept[n]["found"], str(n)))
+    blamed = []
+    for name in order:
+        d = by_dept[name]
+        if d["close"] / d["found"] >= min_rate:
+            break                           # the rest are fine on their own: taking them away proves nothing
+        blamed.append(name)
+        found -= d["found"]; close -= d["close"]
+        if not found or (total - found) / total > max_share:
+            return []
+        if close / found >= min_rate:
+            return blamed
+    return []
+
+
+def set_aside_suggestion(state, gates, dept_problems, live_blamed, live_by_dept, cfg_depts):
+    """{department: {"gate", "detail"}} when the candidate is held ONLY for reasons that belong to some of the run's
+    departments (a crawl that did not finish or kept nothing; a live check the other departments pass without them), and
+    at least one department of the run would still be published. ci._build then sets them aside (their published rows
+    are carried over unchanged), rebuilds and checks again, so one department cannot hold the others' fresh prices back.
+    {} for any other hold, and never a second time for the same run."""
+    if state.get("set_aside"):
+        return {}
+    failed = [n for n in DETERMINISTIC if gates[n]["pass"] is False]
+    if not failed or any(n not in ("departments_complete", "live_match") for n in failed):
+        return {}
+    aside = {}
+    if "departments_complete" in failed:
+        for name, whys in dept_problems.items():
+            aside[name] = {"gate": "departments_complete", "detail": "; ".join(whys)}
+    if "live_match" in failed:
+        if not live_blamed:
+            return {}
+        for name in live_blamed:
+            d = live_by_dept[name]
+            aside.setdefault(name, {"gate": "live_match", "detail": f"{d['close']}/{d['found']} sampled prices within tolerance "
+                                                                     f"({d['close'] / d['found']:.1%})"})
+    run = {cfg_depts[d["id"]]["name"] for d in state.get("departments") or [] if d["id"] in cfg_depts and d.get("status") == "done"}
+    return aside if aside and run - set(aside) else {}
 
 
 def gate_sentinels(rows, max_misses):
@@ -201,11 +287,23 @@ def _consumable_departments():
         return set()
 
 
+def other_seller(it):
+    """A lookup answered with a marketplace seller's offer (the same fields storeprice.walmart_sold and the Worker's
+    walmartSold read): `marketplace` true, or a seller named that is not Walmart.com. An answer that says neither is
+    Walmart's own, as before."""
+    seller = str(it.get("sellerInfo") or "").strip().lower()
+    return it.get("marketplace") is True or bool(seller and seller != "walmart.com")
+
+
 def live_check(wm, sample, tolerance=0.05):
     """Compare snapshot prices with Walmart right now, LIVE_CHUNK ids per call. Stops at the first
     transport/throttle error and reports what it managed to check (error recorded, never raised).
-    Rates are over the rows Walmart still lists: a listing that is gone is not a wrong price (donors give old
-    stock, and the app keeps pricing it); it is counted in `missing` and reported on its own. `close` counts live
+    Rates are over the rows Walmart still lists and still sells itself: a listing that is gone is not a wrong price
+    (donors give old stock, and the app keeps pricing it); it is counted in `missing` and reported on its own. So is a
+    lookup that answers with another seller's offer (`other_seller`): the crawl keeps Walmart's own offers only
+    (soldByWmt=true) while a plain lookup answers with whoever holds the buy box, so such a row compares Walmart's last
+    price with a marketplace seller's (other_seller(): the rule the store prices and the app's live check already
+    follow; measured on the held snapshot of 2026-10-21, docs/DECISIONS.md 2026-12-22). `close` counts live
     prices within `tolerance` of the snapshot (exact included); `by_tier` splits consumable from durable rows."""
     by_id = {str(r["id"]): r for r in sample}
     # a row showing the store's price is compared with the store's price now, every other row with Walmart.com's
@@ -215,7 +313,7 @@ def live_check(wm, sample, tolerance=0.05):
     for store_rows in (False, True):
         ids = [i for i, r in by_id.items() if ("store_price" in (r.get("flags") or [])) == store_rows]
         chunks += [(ids[i:i + LIVE_CHUNK], sid if store_rows else None) for i in range(0, len(ids), LIVE_CHUNK)]
-    res = {"sample": len(by_id), "checked": 0, "exact": 0, "within_5pct": 0, "close": 0, "missing": 0, "calls": 0,
+    res = {"sample": len(by_id), "checked": 0, "exact": 0, "within_5pct": 0, "close": 0, "missing": 0, "other_seller": 0, "calls": 0,
            "tolerance": tolerance, "by_tier": {"consumable": {"found": 0, "exact": 0, "close": 0, "missing": 0},
                                               "durable": {"found": 0, "exact": 0, "close": 0, "missing": 0}},
            "examples": [], "error": None, "by_row": {}}
@@ -236,6 +334,10 @@ def live_check(wm, sample, tolerance=0.05):
                 res["missing"] += 1; tier["missing"] += 1; res["by_row"][iid] = "missing"
                 res["examples"].append({"id": r["id"], "name": r["name"], "snapshot": r["price"], "live": None})
                 continue
+            if other_seller(it):
+                # the buy box is another seller's right now: not Walmart's price, so neither right nor wrong
+                res["other_seller"] += 1; res["by_row"][iid] = "other_seller"
+                continue
             tier["found"] += 1
             # a pack_listing row is one unit of a bundle listing: Walmart's price for the listing is for all of them
             n = r.get("listing_pack") if "pack_listing" in (r.get("flags") or ()) else None
@@ -254,12 +356,13 @@ def live_check(wm, sample, tolerance=0.05):
                     res["by_row"][iid] = "far"
                 res["examples"].append({"id": r["id"], "name": r["name"], "snapshot": r["price"], "live": round(live_price, 2)})
     n = res["checked"]
-    found = n - res["missing"]
+    found = n - res["missing"] - res["other_seller"]
     res["found"] = found
     res["match_rate"] = round(res["exact"] / found, 4) if found else None
     res["within_5pct_rate"] = round(res["within_5pct"] / found, 4) if found else None
     res["close_rate"] = round(res["close"] / found, 4) if found else None
     res["missing_rate"] = round(res["missing"] / n, 4) if n else None
+    res["other_seller_rate"] = round(res["other_seller"] / n, 4) if n else None
     for t in res["by_tier"].values():
         t["close_rate"] = round(t["close"] / t["found"], 4) if t["found"] else None
     res["examples"].sort(key=lambda e: -(abs(e["snapshot"] - e["live"]) / e["snapshot"] if e["live"] is not None and e["snapshot"] else 9e9))
@@ -288,8 +391,10 @@ def gate_live(rows, wm, cfg, seed):
     found, tiers = res["found"], res["by_tier"]
     pct = lambda v: f"{v:.1%}" if isinstance(v, (int, float)) else "-"
     detail = (f"{res['close']}/{found} within {tol:.0%} ({pct(res['close_rate'])}; exact {res['exact']}, {pct(res['match_rate'])}) "
-              f"of the rows Walmart still lists; no longer listed: {res['missing']} of {res['checked']} "
-              f"({pct(res['missing_rate'])}, not counted as wrong); consumable {pct(tiers['consumable']['close_rate'])} "
+              f"of the rows Walmart still lists and sells itself; no longer listed: {res['missing']} of {res['checked']} "
+              f"({pct(res['missing_rate'])}, not counted as wrong); answered with another seller's offer: "
+              f"{res.get('other_seller', 0)} ({pct(res.get('other_seller_rate'))}, not counted); "
+              f"consumable {pct(tiers['consumable']['close_rate'])} "
               f"of {tiers['consumable']['found']}, durable {pct(tiers['durable']['close_rate'])} of {tiers['durable']['found']}; "
               f"{res['calls']} calls")
     if res["error"]:
@@ -658,6 +763,9 @@ def check(wm=None):
     gates["live_match"], live, t = gate_live(rows, wm, cfg, run_id)
     transient |= t
     extras["live"] = live
+    live_depts = live_by_department(live_sample_rows(rows, int(cfg.get("live_sample") or 0), run_id), live) if live and not t else {}
+    if live_depts:
+        extras["live_by_department"] = live_depts
     gates["size_parse"] = gate_size_parse(rows, cfg.get("size_parse_min"))
     gates["unit_outliers"], extras["unit_outliers"] = gate_unit_outliers(rows, cfg, stats)
     rules = {"consumable": (config.get("consumable_rules") or {}).get("max_price"), "durable": (config.get("durable_rules") or {}).get("max_price"),
@@ -680,10 +788,24 @@ def check(wm=None):
         status = "ready"
     # only a hold caused solely by an unavailable live check is transient (a retry may clear it)
     transient = transient and status == "hold" and all(gates[n]["pass"] for n in DETERMINISTIC if n != "live_match")
+    # a hold that belongs to some of the run's departments only: ci._build sets those aside and checks the rest
+    suggestion = {}
+    if status == "hold" and not transient:
+        problems, _ = department_problems(state, stats, cfg_depts, sizing, cfg.get("dept_size_tolerance"))
+        blamed = blame_departments(live_depts, cfg.get("live_match_min")) if gates["live_match"]["pass"] is False else []
+        suggestion = set_aside_suggestion(state, gates, problems, blamed, live_depts, cfg_depts)
 
     review.write_sample(pool, run_id, n=int((sr or {}).get("sample_size") or 300))
     g = {"run_id": run_id, "gates": gates, "passed_deterministic": passed, "status": status,
          "config_hash": config_hash(), "checked": _now(), "transient": transient, "thresholds": cfg, "extras": extras}
+    if suggestion:
+        g["set_aside_suggested"] = suggestion
+    if state.get("set_aside"):
+        g["set_aside"] = state["set_aside"]
+    # when each department in this candidate finished crawling: publish() dates the departments from it when the state
+    # has moved on to a newer run by then (plan=approve of a held candidate while other departments are being crawled)
+    g["crawled"] = {d["name"]: d.get("done_at") or state.get("crawled") for d in state.get("departments") or []
+                    if d.get("status") == "done" and d.get("name") and d["name"] not in (state.get("set_aside") or {})}
     store.write_json(CAND / "gates.json", g)
     report = _report(state, stats, g)
     (CAND / "report.md").write_text(report)
@@ -757,22 +879,35 @@ def publish(approve=False):
     # departments: when each one was last crawled (this run's finished departments, the rest carried over from the
     # previous manifest); ci.decide() refreshes a department once that date is older than its cadence interval
     st = store.read_json(STATE) or {}
-    crawled = {}
+    crawled, aside = {}, {}
     if st.get("run_id") in (None, run_id):
+        aside = {k: v for k, v in (st.get("set_aside") or {}).items() if isinstance(v, dict)}
         for d in st.get("departments") or []:
-            if d.get("status") == "done" and d.get("name"):
+            # a department the gates set aside was crawled but is not in this snapshot: its date does not move
+            if d.get("status") == "done" and d.get("name") and d["name"] not in aside:
                 crawled[d["name"]] = {"crawled": d.get("done_at") or st.get("crawled") or now, "run_id": run_id}
+    elif isinstance(g.get("crawled"), dict):
+        # the state already belongs to a newer run: the candidate's own record (written by check) dates its departments
+        crawled = {name: {"crawled": when or g.get("checked") or now, "run_id": run_id} for name, when in g["crawled"].items()}
     departments = {**{k: v for k, v in (prev_manifest.get("departments") or {}).items() if isinstance(v, dict)}, **crawled}
+    # held: the departments published from an older crawl because the gates set their fresh crawl aside; ci.decide()
+    # crawls them again once the entry is schedule.hold_recrawl_days old. A department crawled into this snapshot leaves.
+    held = {k: v for k, v in (prev_manifest.get("held") or {}).items() if isinstance(v, dict) and k not in crawled}
+    if st.get("run_id") in (None, run_id):
+        # held_over: departments of a held candidate that this run's crawl replaced (ci._crawl); they stay held too
+        held.update({k: v for k, v in (st.get("held_over") or {}).items() if isinstance(v, dict) and k not in crawled})
+    for name, why in aside.items():
+        held[name] = {"since": why.get("at") or now, "run_id": run_id, "gate": why.get("gate"), "detail": why.get("detail")}
     try:
         every = {d["name"] for d in store.config().get("departments") or []}
     except (OSError, ValueError, KeyError, TypeError):
         every = set()
     # full_published: when every department was last refreshed (a partial publish carries the rest over from the
     # previous snapshot), so the legacy monthly full crawl keys off it; a run that covered every department counts
-    full_published = now if str(run_id).endswith("-full") or (every and every <= set(crawled)) else (
+    full_published = now if (str(run_id).endswith("-full") and not aside) or (every and every <= set(crawled)) else (
         prev_manifest.get("full_published") or prev_manifest.get("published"))
     manifest = {"version": run_id, "published": now, "full_published": full_published, "departments": departments,
-                "items": stats["items"], "upcs": stats["upcs"],
+                "held": held, "items": stats["items"], "upcs": stats["upcs"],
                 "gates_passed": g["status"] == "ready", "approved_manually": bool(approve), "file": "items.jsonl.gz",
                 "gates": {"status": g["status"], "passed_deterministic": g.get("passed_deterministic"), "failed": failed,
                           "review_grace": g.get("review_grace"),
@@ -812,6 +947,13 @@ def _report(state, stats, g):
     for name, x in g["gates"].items():
         mark = {True: "PASS", False: "FAIL", None: "PENDING"}[x.get("pass")]
         L.append(f"- {mark} {name} — value {_fmt(x.get('value'))}, threshold {_fmt(x.get('threshold'))}: {x.get('detail')}")
+    aside = g.get("set_aside") or {}
+    if aside:
+        L += ["", "## Departments set aside (their published rows stay; the rest of this run is judged without them)"]
+        L += [f"- {name}: {v.get('gate')}: {v.get('detail')}" for name, v in sorted(aside.items())]
+    if g.get("set_aside_suggested"):
+        L += ["", "## This hold belongs to some departments only; the next step sets them aside and checks the rest"]
+        L += [f"- {name}: {v.get('gate')}: {v.get('detail')}" for name, v in sorted(g["set_aside_suggested"].items())]
     if stats:
         L += ["", "## Totals",
               f"- items kept: {stats.get('items')}  |  UPCs: {stats.get('upcs')}  |  carried over: {stats.get('carried_over')}",
@@ -856,6 +998,12 @@ def _report(state, stats, g):
     if live and live.get("examples"):
         L += ["", f"## Live price differences (worst {len(live['examples'])} of {live.get('checked')} checked)"]
         L += [f"- {e['id']} {e['name']}: snapshot {e['snapshot']} -> live {e['live'] if e['live'] is not None else 'not found'}" for e in live["examples"]]
+    by_dept = ex.get("live_by_department")
+    if by_dept:
+        L += ["", "## Live check by department (the sampled rows Walmart still lists)", "",
+              "| department | compared | within tolerance | share |", "|---|---|---|---|"]
+        L += [f"| {name} | {d['found']} | {d['close']} | {d['close'] / d['found']:.1%} |"
+              for name, d in sorted(by_dept.items(), key=lambda x: (x[1]["close"] / x[1]["found"], str(x[0]))) if d.get("found")]
     if ex.get("unit_outliers"):
         L += ["", "## Unit-price outliers (worst 25)"]
         L += [f"- {o['id']} {o['name']}: {o['unit_price']}/{o['unit']} vs median {o['median']} (x{o['ratio']}), cat {o['cat']}" for o in ex["unit_outliers"]]

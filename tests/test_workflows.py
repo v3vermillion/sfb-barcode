@@ -39,6 +39,17 @@ class Workflows(unittest.TestCase):
             if name != "report":
                 self.assertNotEqual((job.get("permissions") or {}).get("issues"), "write", name)
 
+    def test_the_pipeline_reminds_about_old_alerts_without_being_able_to_fail_on_it(self):
+        # 2026-12-22: issue #51 sat for two months; an alert open for a week is said again (crawler/alerts.py)
+        d, _ = _load("pipeline.yml")
+        steps = d["jobs"]["run"]["steps"]
+        step = next(s for s in steps if "crawler.alerts remind" in str(s.get("run")))
+        self.assertTrue(step.get("continue-on-error")); self.assertIn("always()", step["if"]); self.assertIn("env.PLAN == 'continue'", step["if"])
+        names = [s.get("name") for s in steps]
+        self.assertLess(names.index("Resolve cleared alerts"), names.index(step["name"]), "an alert that just cleared is closed first")
+        self.assertEqual(d["permissions"].get("issues"), "write")
+
+
 
 if __name__ == "__main__":
     unittest.main()

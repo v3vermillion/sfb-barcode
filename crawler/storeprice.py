@@ -124,7 +124,32 @@ def lookups(wm, upc, store_id, item_id=None):
     return out
 
 
-def probe(wm, zip_code="44136", store_id=None, part=None, category="976759", upc=None, item_id=None):
+def offers(wm, ids, chunk=20):
+    """Whose offer a plain `/items?ids=` lookup answers with (the acceptance gate's and the audit's live check make this
+    call): price, the marketplace flag and the seller, per id, plus the counts. The crawl keeps Walmart's own offers only
+    (soldByWmt=true), so an id whose lookup answers with a marketplace seller's buy box compares two different offers."""
+    ids = [str(i).strip() for i in ids if str(i).strip().isdigit()]
+    rows, errors = {}, []
+    for i in range(0, len(ids), chunk):
+        part = ids[i:i + chunk]
+        page, err = _call(wm, "/items?ids=" + ",".join(part))
+        if err:
+            errors.append(err)
+            continue
+        for it in _items(page):
+            rows[str(it.get("itemId"))] = {k: it.get(k) for k in ("salePrice", "marketplace", "sellerInfo", "stock",
+                                                                  "availableOnline", "offerType")}
+    out = {"asked": len(ids), "returned": len(rows), "errors": errors, "rows": {i: rows.get(i) for i in ids}}
+    out["own_offer"] = sum(1 for r in rows.values() if walmart_sold(r))
+    out["marketplace"] = sum(1 for r in rows.values() if r.get("marketplace") is True)
+    out["other_seller"] = sum(1 for r in rows.values() if r.get("marketplace") is not True and not walmart_sold(r))
+    return out
+
+
+def probe(wm, zip_code="44136", store_id=None, part=None, category="976759", upc=None, item_id=None, ids=None):
+    if ids:
+        # the offers question alone: no store, sample or page calls
+        return {"zip": zip_code, "stores": {}, "store_id": store_id, "sample": 0, "offers": offers(wm, ids)}
     report = {"zip": zip_code, "stores": stores_near(wm, zip_code)}
     if not store_id:
         for v in report["stores"].values():
@@ -568,6 +593,18 @@ def markdown(r):
                 f = v["first"]
                 L.append(f"| {label} `{v['path']}` | {v['returned']} item(s)"
                          + (f": {f.get('itemId')} {str(f.get('name') or '')[:50]} ${f.get('salePrice')} {f.get('stock') or ''}" if v["returned"] else "") + " |")
+    o = r.get("offers")
+    if o:
+        L += ["", f"Offers behind a plain `/items?ids=` lookup: {o['asked']} asked, {o['returned']} returned; "
+                  f"{o['own_offer']} Walmart's own offer, {o['marketplace']} marketplace, {o['other_seller']} another seller or no price"
+                  + (f"; errors: {'; '.join(o['errors'])[:300]}" if o["errors"] else ""),
+              "", "| Item id | Price | Marketplace | Seller | Stock | Online | Offer type |", "|---|---|---|---|---|---|---|"]
+        for i, v in o["rows"].items():
+            if v is None:
+                L.append(f"| {i} | not returned | | | | | |")
+            else:
+                L.append(f"| {i} | {v.get('salePrice')} | {v.get('marketplace')} | {str(v.get('sellerInfo') or '').replace('|', '/')[:40]} "
+                         f"| {v.get('stock')} | {v.get('availableOnline')} | {v.get('offerType')} |")
     return "\n".join(L)
 
 
@@ -580,6 +617,8 @@ def main(argv=None):
     p.add_argument("--sample", default=None, help="a raw crawl part (jsonl.gz) to draw item ids from")
     p.add_argument("--upc", default=None, help="a barcode: also make the live check's /items lookups for it (status only)")
     p.add_argument("--item-id", default=None, help="a Walmart item id, the ids+storeId control lookup")
+    p.add_argument("--ids", default=None, help="comma-separated Walmart item ids: report whose offer a plain lookup answers "
+                                               "with (price, marketplace, seller) and nothing else")
     rf = sub.add_parser("refresh")
     rf.add_argument("--budget-min", type=float, default=60)
     a = ap.parse_args(argv)
@@ -587,10 +626,11 @@ def main(argv=None):
     if a.cmd == "refresh":
         print(json.dumps(refresh(Walmart(), a.budget_min), indent=1))
         return 0
-    r = probe(Walmart(), a.zip, a.store_id or None, Path(a.sample) if a.sample else None, upc=a.upc or None, item_id=a.item_id or None)
+    r = probe(Walmart(), a.zip, a.store_id or None, Path(a.sample) if a.sample else None, upc=a.upc or None, item_id=a.item_id or None,
+              ids=[x for x in re.split(r"[\s,]+", a.ids or "") if x] or None)
     text = markdown(r)
     print(text)
-    print(json.dumps(r, indent=1, default=str)[:20000])
+    print(json.dumps(r, indent=1, default=str)[:60000])
     summ = os.environ.get("GITHUB_STEP_SUMMARY")
     if summ:
         with open(summ, "a") as f:

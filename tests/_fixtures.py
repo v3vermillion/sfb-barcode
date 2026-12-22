@@ -57,10 +57,11 @@ def make_stats(rows, run_id=RUN_ID):
 
 class FakeWM:
     """Answers get_items with the snapshot price unless overridden; can fail after N calls."""
-    def __init__(self, rows, prices=None, fail_after=None, exc=None, missing=()):
+    def __init__(self, rows, prices=None, fail_after=None, exc=None, missing=(), other_seller=()):
         self.price = {str(r["id"]): r["price"] for r in rows}
         self.price.update({str(k): v for k, v in (prices or {}).items()})
         self.fail_after, self.exc, self.missing = fail_after, exc, {str(m) for m in missing}
+        self.other_seller = {str(m) for m in other_seller}     # ids whose buy box a marketplace seller holds
         self.calls = 0
         self.requested = []
 
@@ -71,7 +72,9 @@ class FakeWM:
         self.calls += 1
         ids = [str(i) for i in ids]
         self.requested.append(ids)
-        return [{"itemId": int(i), "salePrice": self.price[i], "stock": "Available"} for i in ids if i in self.price and i not in self.missing]
+        return [{"itemId": int(i), "salePrice": self.price[i], "stock": "Available",
+                 **({"marketplace": True, "sellerInfo": "Some Seller LLC"} if i in self.other_seller else {"marketplace": False})}
+                for i in ids if i in self.price and i not in self.missing]
 
 
 class StoreCase:

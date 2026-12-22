@@ -47,7 +47,11 @@ def build():
     depts = {d["id"]: d for d in cfg["departments"]}
     run_dir = store.ROOT / "raw" / state["run_id"]
     # state order, not a set: an item listed in two departments always lands in the same one
-    crawled_depts = [d["id"] for d in state["departments"] if d["status"] == "done"]
+    # a department the gates set aside (state.set_aside, qa.set_aside_suggestion) is treated as not crawled: its
+    # published rows are carried over whole, so the rest of the run can publish without it
+    aside = set(state.get("set_aside") or {})
+    crawled_depts = [d["id"] for d in state["departments"]
+                     if d["status"] == "done" and (depts.get(d["id"]) or {}).get("name") not in aside]
 
     # the last published snapshot: a department crawled this run needs only each row's last prices (promo guard, price
     # change); every other row is carried over whole. Holding every published row in full beside this run's rows

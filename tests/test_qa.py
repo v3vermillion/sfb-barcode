@@ -168,6 +168,29 @@ class Gates(StoreCase, unittest.TestCase):
         x = self.gates()["gates"]["live_match"]
         self.assertFalse(x["pass"]); self.assertIn("live_missing_max", x["detail"])
 
+    def test_another_sellers_offer_is_not_walmarts_price(self):
+        # 2026-12-22: the crawl keeps Walmart's own offers; a plain lookup answers with whoever holds the buy box. On the
+        # snapshot held on 2026-10-22, 39 of the 51 "wrong" prices were a marketplace seller's offer for a row whose
+        # Walmart price had not changed. Such a row is neither right nor wrong: reported on its own, like a gone listing.
+        sellers = [r["id"] for r in self.rows[:10]]
+        wrong = {i: 99.0 for i in sellers}                                # the marketplace price is nothing like Walmart's
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices=wrong, other_seller=sellers)), "review")
+        x = self.gates()["gates"]["live_match"]
+        self.assertTrue(x["pass"]); self.assertEqual(x["value"], 1.0)
+        self.assertIn("171/171 within", x["detail"]); self.assertIn("another seller's offer: 10 (5.5%, not counted)", x["detail"])
+        live = self.gates()["extras"]["live"]
+        self.assertEqual((live["found"], live["other_seller"], live["other_seller_rate"], live["missing"]), (171, 10, round(10 / 181, 4), 0))
+        self.assertEqual(sum(v == "other_seller" for v in live["by_row"].values()), 10)
+        self.assertEqual(live["by_tier"]["consumable"]["found"] + live["by_tier"]["durable"]["found"], 171)
+        self.assertFalse(any(e["id"] in sellers for e in live["examples"]), "not listed among the price differences")
+        # the same wrong prices from Walmart itself still hold the snapshot
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices=wrong)), "hold")
+        # what counts as another seller: the marketplace flag, or a seller named that is not Walmart.com
+        o = self.qa.other_seller
+        self.assertTrue(o({"marketplace": True})); self.assertTrue(o({"marketplace": False, "sellerInfo": "Pharmapacks"}))
+        self.assertFalse(o({"marketplace": False, "sellerInfo": "Walmart.com"})); self.assertFalse(o({"salePrice": 1.0}))
+        self.assertFalse(o({"marketplace": "true"}), "only a real true counts")
+
     def test_small_differences_count_as_matches_within_the_tolerance(self):
         changed = {r["id"]: round(r["price"] + 0.02, 2) for r in self.rows[:3]}
         self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices=changed)), "review")
@@ -626,6 +649,123 @@ _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_by
     serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
 
 
+class SetAside(StoreCase, unittest.TestCase):
+    """A hold that belongs to some of the run's departments only (2026-12-22): they keep their published rows and the
+    rest of the run is built and judged again, so one department cannot hold the others' fresh prices back."""
+    def setUp(self):
+        self.setup_store()
+        self.rows = snapshot_rows()                       # Food 121 rows, Pets 60
+        self.write_candidate(self.rows)
+
+    def tearDown(self):
+        self.teardown_store()
+
+    def far_pets(self):
+        return FakeWM(self.rows, prices={r["id"]: r["price"] * 2 for r in self.rows if r["dept"] == "Pets"})
+
+    def test_blame_departments(self):
+        blame = self.qa.blame_departments
+        d = lambda **kw: {k: {"found": f, "close": c} for k, (f, c) in kw.items()}
+        self.assertEqual(blame(d(Food=(100, 97), Office=(40, 20)), 0.9), ["Office"])
+        self.assertEqual(blame(d(Food=(100, 97), Office=(40, 20), Toys=(30, 15), Pets=(60, 58)), 0.9), ["Office", "Toys"], "worst first")
+        self.assertEqual(blame(d(Food=(100, 97), Office=(40, 38)), 0.9), [], "the check passed: nobody to blame")
+        self.assertEqual(blame(d(Food=(100, 85), Office=(40, 34)), 0.9), [], "every department a little short: the crawl's problem")
+        self.assertEqual(blame(d(Food=(100, 80), Office=(19, 0)), 0.9), [], "under 20 compared rows is never singled out")
+        self.assertEqual(blame(d(Food=(40, 39), Office=(60, 30)), 0.9), [], "more than half the sample: not a department's problem")
+        self.assertEqual(blame(d(Office=(60, 30)), 0.9), [], "nothing would remain")
+        self.assertEqual(blame({}, 0.9), []); self.assertEqual(blame(d(Food=(10, 1)), None), [])
+
+    def test_a_live_check_one_department_fails_suggests_setting_it_aside(self):
+        self.assertEqual(self.qa.check(wm=self.far_pets()), "hold")
+        g = self.gates()
+        self.assertFalse(g["gates"]["live_match"]["pass"])
+        self.assertEqual(g["extras"]["live_by_department"], {"Food": {"found": 121, "close": 121}, "Pets": {"found": 60, "close": 0}})
+        self.assertEqual(set(g["set_aside_suggested"]), {"Pets"})
+        self.assertEqual(g["set_aside_suggested"]["Pets"]["gate"], "live_match"); self.assertIn("0/60", g["set_aside_suggested"]["Pets"]["detail"])
+        report = (self.qa.CAND / "report.md").read_text()
+        self.assertIn("This hold belongs to some departments only", report); self.assertIn("| Pets | 60 | 0 | 0.0% |", report)
+        self.assertEqual(set(g["crawled"]), {"Food", "Pets"})
+
+    def test_the_rest_publishes_and_the_manifest_remembers_what_was_set_aside(self):
+        self.write_published(self.rows)
+        self.assertEqual(self.qa.check(wm=self.far_pets()), "hold")
+        # what ci._set_aside and the rebuild do: the state names the department, its rows come back carried over
+        st = self.state()
+        st["set_aside"] = {"Pets": {**self.gates()["set_aside_suggested"]["Pets"], "at": "2026-10-07T12:30:00+00:00"}}
+        st["held_over"] = {"Toys": {"since": "2026-10-05T00:00:00+00:00", "run_id": "run-0", "gate": "live_match"}}
+        rows = [dict(r, flags=["carried_over"]) if r["dept"] == "Pets" else r for r in self.rows]
+        self.write_candidate(rows, state=st, stats=make_stats(rows))
+        wm = self.far_pets()
+        self.assertEqual(self.qa.check(wm=wm), "review")
+        g = self.gates()
+        self.assertEqual(sum(len(c) for c in wm.requested), 121, "only the rows crawled into this snapshot are compared")
+        self.assertNotIn("set_aside_suggested", g); self.assertEqual(set(g["set_aside"]), {"Pets"}); self.assertEqual(set(g["crawled"]), {"Food"})
+        self.assertIn("set aside (published rows kept): Pets", g["gates"]["departments_complete"]["detail"])
+        self.assertIn("## Departments set aside", (self.qa.CAND / "report.md").read_text())
+        self.verdict(); self.assertEqual(self.qa.finalize(), "ready"); self.assertTrue(self.qa.publish())
+        man = self.store.read_json(self.qa.PUB / "manifest.json")
+        self.assertEqual(set(man["departments"]), {"Food"}, "the set-aside department keeps its old crawl date")
+        self.assertEqual(man["held"]["Pets"], {"since": "2026-10-07T12:30:00+00:00", "run_id": RUN_ID, "gate": "live_match",
+                                               "detail": g["set_aside"]["Pets"]["detail"]})
+        self.assertEqual(man["held"]["Toys"]["run_id"], "run-0", "held over from the candidate this crawl replaced")
+        # the next run crawls Pets and Toys is still waiting: Pets leaves the list, Toys stays
+        st2 = make_state(run_id="run-2"); st2["departments"] = [st2["departments"][1]]
+        self.write_candidate(self.rows, state=st2, stats=make_stats(self.rows, run_id="run-2"))
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "ready", "nothing new to review")
+        self.assertTrue(self.qa.publish())
+        man2 = self.store.read_json(self.qa.PUB / "manifest.json")
+        self.assertEqual(set(man2["held"]), {"Toys"}); self.assertEqual(set(man2["departments"]), {"Food", "Pets"})
+
+    def test_a_full_run_with_a_department_set_aside_is_not_a_full_publish(self):
+        full = "20261101-060000-full"
+        st = make_state(run_id=full); st["set_aside"] = {"Pets": {"gate": "departments_complete", "detail": "status truncated", "at": "x"}}
+        rows = [dict(r, flags=["carried_over"]) if r["dept"] == "Pets" else r for r in self.rows]
+        self.write_published(self.rows)
+        self.write_candidate(rows, state=st, stats=make_stats(rows, run_id=full))
+        self.write_gates(sample_review={"required": False})
+        self.assertEqual(self.qa.check(wm=FakeWM(rows)), "ready"); self.assertTrue(self.qa.publish())
+        man = self.store.read_json(self.qa.PUB / "manifest.json")
+        self.assertEqual(man["full_published"], "2026-09-01T00:00:00+00:00", "the previous full date stays")
+
+    def test_an_unfinished_department_is_set_aside_and_the_gate_then_ignores_it(self):
+        st = make_state(); st["departments"][1]["status"] = "truncated"
+        self.write_candidate(self.rows, state=st)
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "hold")
+        g = self.gates()
+        self.assertFalse(g["gates"]["departments_complete"]["pass"])
+        self.assertEqual(g["set_aside_suggested"], {"Pets": {"gate": "departments_complete", "detail": "status truncated"}})
+        st["set_aside"] = {"Pets": {"gate": "departments_complete", "detail": "status truncated", "at": "x"}}
+        self.write_candidate(self.rows, state=st)
+        self.qa.check(wm=FakeWM(self.rows))
+        self.assertTrue(self.gates()["gates"]["departments_complete"]["pass"])
+
+    def test_no_set_aside_when_the_hold_is_not_a_departments_alone(self):
+        # another gate fails too (the corn sentinel is gone)
+        rows = [r for r in self.rows if r["id"] != 15544057]
+        self.write_candidate(rows)
+        self.assertEqual(self.qa.check(wm=FakeWM(rows, prices={r["id"]: r["price"] * 2 for r in rows if r["dept"] == "Pets"})), "hold")
+        self.assertNotIn("set_aside_suggested", self.gates())
+        # the run crawled one department only: nothing would be left to publish
+        st = make_state(); st["departments"] = [st["departments"][1]]
+        rows = [dict(r, flags=["carried_over"]) if r["dept"] == "Food" else r for r in self.rows]
+        self.write_candidate(rows, state=st, stats=make_stats(rows))
+        self.assertEqual(self.qa.check(wm=self.far_pets()), "hold")
+        self.assertNotIn("set_aside_suggested", self.gates())
+        # prices off everywhere: the whole candidate holds, as before
+        self.write_candidate(self.rows)
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices={r["id"]: r["price"] * 2 for r in self.rows[::3]})), "hold")
+        self.assertNotIn("set_aside_suggested", self.gates())
+        # a run that already set departments aside is never trimmed a second time
+        st = make_state(); st["set_aside"] = {"Toys": {"gate": "live_match", "detail": "x", "at": "x"}}
+        self.write_candidate(self.rows, state=st)
+        self.assertEqual(self.qa.check(wm=self.far_pets()), "hold")
+        self.assertNotIn("set_aside_suggested", self.gates())
+        # the live check could not run: a transient hold, nothing to blame
+        self.write_candidate(self.rows)
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows, fail_after=0)), "hold")
+        self.assertTrue(self.gates()["transient"]); self.assertNotIn("set_aside_suggested", self.gates())
+
+
 class _Resp:
     def __init__(self, payload):
         self.status_code, self.payload, self.text = 200, payload, ""
@@ -728,6 +868,19 @@ class PublishDuringCrawl(unittest.TestCase):
         state = self.store.read_json(Path(self.tmp) / "state" / "run.json")
         self.assertEqual(state["run_id"], "run-B"); self.assertEqual(state["status"], "crawling")
         self.assertEqual(state["departments"][0]["pages"], 649)
+
+    def test_an_approved_candidate_dates_its_departments_from_its_own_record(self):
+        # the state belongs to the newer crawl; gates.json (written by check) says what the candidate crawled and when
+        from pathlib import Path
+        root = Path(self.tmp)
+        g = self.store.read_json(root / "build" / "candidate" / "gates.json")
+        g["crawled"] = {"Office Supplies": "2026-10-21T17:00:00+00:00", "Toys": None}; g["checked"] = "2026-10-22T08:00:00+00:00"
+        self.store.write_json(root / "build" / "candidate" / "gates.json", g)
+        self.assertTrue(self.qa.publish(approve=True))
+        man = self.store.read_json(root / "build" / "published" / "manifest.json")
+        self.assertEqual(man["departments"], {"Office Supplies": {"crawled": "2026-10-21T17:00:00+00:00", "run_id": "run-A"},
+                                              "Toys": {"crawled": "2026-10-22T08:00:00+00:00", "run_id": "run-A"}})
+        self.assertNotIn("Food", man["departments"], "the newer run's department is not this snapshot's")
 
     def test_publish_marks_its_own_run(self):
         from pathlib import Path

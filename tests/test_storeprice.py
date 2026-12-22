@@ -76,6 +76,29 @@ class Probe(unittest.TestCase):
         self.assertEqual([p for _, p in self.sp.lookup_forms("10045300001217", "2266")],
                          ["/items?gtin=10045300001217", "/items?gtin=10045300001217&storeId=2266"])
 
+    def test_probe_with_ids_reports_whose_offer_a_plain_lookup_answers_with(self):
+        # the gate's live check and the audit read salePrice from this call; the crawl keeps Walmart's own offers only
+        class Offers:
+            paths = []
+            def get(self, path):
+                self.paths.append(path)
+                ids = path.split("ids=")[1].split(",")
+                rows = {"1": {"salePrice": 2.0, "marketplace": False, "sellerInfo": "Walmart.com", "stock": "Available"},
+                        "2": {"salePrice": 9.0, "marketplace": True, "sellerInfo": "A Seller LLC", "stock": "Available"},
+                        "3": {"salePrice": 4.0, "marketplace": False, "sellerInfo": "Another | Seller"}}
+                return {"items": [{"itemId": int(i), **rows[i]} for i in ids if i in rows]}
+        wm = Offers()
+        r = self.sp.probe(wm, ids=["1", "2", "3", "4", "junk"])
+        self.assertEqual(wm.paths, ["/items?ids=1,2,3,4"], "one call, no store, sample or page calls; a non-numeric id is left out")
+        o = r["offers"]
+        self.assertEqual((o["asked"], o["returned"], o["own_offer"], o["marketplace"], o["other_seller"]), (4, 3, 1, 1, 1))
+        self.assertIsNone(o["rows"]["4"])
+        md = self.sp.markdown(r)
+        self.assertIn("1 Walmart's own offer, 1 marketplace, 1 another seller or no price", md)
+        self.assertIn("| 2 | 9.0 | True | A Seller LLC |", md); self.assertIn("| 4 | not returned |", md)
+        self.assertIn("Another / Seller", md, "a pipe in a seller name cannot break the table")
+        self.assertEqual(len(self.sp.offers(Offers(), [str(i) for i in range(45)])["rows"]), 45)   # 20 ids a call
+
 
 if __name__ == "__main__":
     unittest.main()
