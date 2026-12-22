@@ -44,6 +44,10 @@ DEFAULTS = {
     "unit_outliers_max": None,          # share of unit-priced rows outside [median/10, median*10]: measure-only until
                                         # size parsing improves (first real Food crawl measured 0.075); the rows are flagged
     "unit_outlier_group_min": 50,
+    # measured by the build, reported on every candidate, never holding one until the owner sets a value (2026-12-22):
+    "line_outliers_max": None,          # share of consumable rows far above the other listings of their own line
+    "aisle_units_max": None,            # share of size-field sizes in fl oz found in aisles sold by weight
+    "carried_rejudged_max": None,       # share of carried-over rows today's listing rules no longer keep as they were
     "price_drift_max": 0.02,            # share of rows whose price moved > 50% since the published snapshot
     "item_count_min_ratio": 0.90,
     "category_count_tolerance": 0.20,
@@ -58,7 +62,7 @@ DEFAULTS = {
 }
 LIVE_CHUNK = 20
 DETERMINISTIC = ("departments_complete", "sentinels", "live_match", "size_parse", "unit_outliers",
-                 "price_drift", "item_count", "category_counts")
+                 "line_outliers", "aisle_units", "carried_rejudged", "price_drift", "item_count", "category_counts")
 TRANSIENT_ERRORS = (Throttled, requests.RequestException, RuntimeError)
 # candidate files that belong to one run's check; removed before a new check so nothing stale is read
 CHECK_ARTIFACTS = ("gates.json", "report.md", "review-sample.jsonl", "review-verdict.json")
@@ -392,6 +396,40 @@ def gate_unit_outliers(rows, cfg, stats=None):
     return _measured(share <= (mx if mx is not None else 1), share, mx, detail), outliers[:25]
 
 
+def gates_oddities(cfg, stats):
+    """Three kinds of listing error the build corrects by rule and counts in stats.json (docs/DECISIONS.md 2026-12-22),
+    each measured here so a candidate in which one suddenly grows is seen before it publishes:
+      line_outliers     rows this build found priced far above the other listings of their own line (a case price under
+                        one can's name), over the rows that have a line; the detail says what the build did with them
+                        (a carried-over row an earlier build withheld or re-read as a pack is not found again)
+      aisle_units       sizes Walmart's size field gave in fl oz in aisles sold by weight (relabelled oz, this build or
+                        an earlier one), over the consumable rows sized from that field
+      carried_rejudged  carried-over rows today's listing rules no longer keep (dropped) or now read as placeholders:
+                        zero unless a rule changed since their last build
+    All three are measure-only while their threshold is null. A candidate built before the rules has no record."""
+    stats, out = stats or {}, {}
+    lo, au, cr = stats.get("line_outliers"), stats.get("aisle_units"), stats.get("carried_rejudged")
+    for name, rec, total, count, detail in (
+            ("line_outliers", lo, "judged", "rows", lambda r: (
+                f"{r['rows']} of {r['judged']} rows far above the other listings of their line: {r['pack_resolved']} read as the "
+                f"pack their name states, {r['suspect']} flagged unit_price_suspect, {r['withheld']} withheld, "
+                f"{r['current_left']} sold today and left as they are")),
+            ("aisle_units", au, "size_field_rows", "flagged", lambda r: (
+                f"{r['flagged']} of {r['size_field_rows']} size-field sizes in fl oz in aisles sold by weight, relabelled oz "
+                f"({r['rows']} by this build)")),
+            ("carried_rejudged", cr, "carried", "changed", lambda r: (
+                f"{r['changed']} of {r['carried']} carried-over rows changed by today's listing rules: "
+                + (", ".join(f"{k} {v}" for k, v in r["reasons"].items()) or "none")
+                + ("" if r.get("judged", True) else " (not judged again: the rules are those of the published snapshot)")))):
+        mx = cfg.get(name + "_max")
+        if not rec or not rec.get(total) or count not in rec:
+            out[name] = _gate(True, None, mx, "not measured: no rows to judge, or a candidate built before 2026-12-22")
+            continue
+        share = round(rec[count] / rec[total], 5)
+        out[name] = _measured(share <= (mx if mx is not None else 1), share, mx, detail(rec))
+    return out
+
+
 def gates_vs_previous(rows, stats, prev, prev_stats, cfg, rules=None):
     """price_drift, item_count, category_counts against the published snapshot (measure nothing without one).
     rules: {"consumable": cap, "durable": cap, "consumable_depts": {names}, "exclude_paths": [keywords]} from
@@ -660,6 +698,8 @@ def check(wm=None):
     extras["live"] = live
     gates["size_parse"] = gate_size_parse(rows, cfg.get("size_parse_min"))
     gates["unit_outliers"], extras["unit_outliers"] = gate_unit_outliers(rows, cfg, stats)
+    gates.update(gates_oddities(cfg, stats))
+    extras["line_outliers"] = list(((stats or {}).get("line_outliers") or {}).get("examples") or [])[:25]
     rules = {"consumable": (config.get("consumable_rules") or {}).get("max_price"), "durable": (config.get("durable_rules") or {}).get("max_price"),
              "consumable_depts": {d["name"] for d in config["departments"] if d.get("consumable")}, "exclude_paths": config.get("exclude_path_keywords") or []}
     vs, extras["drift"], extras["unstable"] = gates_vs_previous(rows, stats, prev, prev_stats, cfg, rules)
@@ -859,6 +899,9 @@ def _report(state, stats, g):
     if ex.get("unit_outliers"):
         L += ["", "## Unit-price outliers (worst 25)"]
         L += [f"- {o['id']} {o['name']}: {o['unit_price']}/{o['unit']} vs median {o['median']} (x{o['ratio']}), cat {o['cat']}" for o in ex["unit_outliers"]]
+    if ex.get("line_outliers"):
+        L += ["", f"## Far above the other listings of their own line (first {len(ex['line_outliers'])})"]
+        L += [f"- {o['id']} {o['name']}: ${o['price']} as pack {o['pack']} vs ${o['line']} on its line -> {o['action']}" for o in ex["line_outliers"]]
     if ex.get("unstable"):
         L += ["", "## Category count changes over tolerance"]
         for u in ex["unstable"]:
