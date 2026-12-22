@@ -158,6 +158,17 @@ but the iOS behaviour itself can only be seen on a device). The check column giv
 | S5 | Settings stuttered while it was swiped down. Measured in Chromium (390×844 at 3×, CPU 4× slower), every finger movement repainted the whole screen (390×844): about 80 full-screen paints and about 100ms of painting per swipe. Once its opening animation ends, the sheet has no compositing layer of its own, so moving it redraws everything under it, the blurred page included. Style work was not a cause (2 elements, about 1ms per move) | From the touch on the header until the sheet comes to rest, it is lifted onto its own layer (`will-change: transform`). Measured the same way: 8–12 small paints, 12–20ms. The layer is given back at rest, so no full-screen bitmap is held while the sheet sits open | S4 |
 | S1 | The flashlight button stayed on screen with no camera behind it, so tapping it did nothing. Leaving the app releases the camera; on return iOS can refuse the restart, and the button kept showing | The button shows only while a camera with a light is running. It hides when the camera stops, restarts or is refused | S1 |
 
+### Review of the live app (2026-12-22)
+
+| Id | Finding | Fix | Check |
+|---|---|---|---|
+| K1 | A second Enter added the item: the result sheet opened with Add to tally focused (`autofocus`), and a reviewer added 23 items that way without noticing | A sheet opens with the focus on the sheet itself (named by the item, described by its label, price and notes); nothing in it asks for the focus; Enter there does nothing | K1, R9 |
+| K2 | With a USB or Bluetooth scanner (it types the digits and presses Enter) scanning the next item added the previous one | Characters keyed outside a text box and ended by Enter are a code: the Enter never reaches a button and the code is looked up; the scanned item takes the place of the one on screen, in the same history entry | K2 |
+| K3, K4 | Adding by keyboard must stay quick without a bare second Enter | The first Tab from the open sheet goes to Add to tally; Tab then Enter adds once; a click or tap adds once. Where there is a keyboard and a mouse the sheet says so in one line | K3, K4 |
+| K5 | The volunteer tabs to Add to tally, then scans the next item instead of pressing Enter | Same rule as K2, wherever the focus is, at any scanner speed (4 ms or 60 ms a character) | K5 |
+| K6 | A scan with no sheet open and the focus outside the search box was lost; with the tally open it pressed whatever had the focus | Looked up from the home screen too; the tally, Settings or the walkthrough close first and the item opens (never stacked) | K6 |
+| K7 | Escape and focus return after the change | Escape closes the sheet; the focus returns to what opened it, or the page heading | K7 |
+
 ## Check on a real iPhone before merging
 
 These behaviours depend on iOS itself and cannot be produced in Chromium:
@@ -171,6 +182,10 @@ These behaviours depend on iOS itself and cannot be produced in Chromium:
 5. Type a query longer than the search box and, with the keyboard up, hold the cursor (long press the text) and drag
    it left and right for a few seconds, then let the thumb slide down onto the keyboard. Only the cursor moves: the
    header, the list and the search bar stay where they are (F75, S12 to S14).
+6. With VoiceOver on, open an item (scan or search). VoiceOver reads the item's name, its label ("Exact item"), the
+   price and any note, and does not land on Add to tally; a swipe right walks the sheet from its top (K1).
+7. With a Bluetooth barcode scanner paired to the phone (it works as a keyboard), scan an item, then scan a second one
+   without touching the screen. The second item opens and nothing is added to the tally (K2).
 
 ## Screens
 

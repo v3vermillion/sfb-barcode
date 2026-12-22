@@ -6,6 +6,7 @@ import { classifyCode, formatGtin } from "./barcode.js";
 import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, fmtNum, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
 import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
+import { keyedRun, keyedVerdict } from "./keyed.js";
 
 // ------------------------------------------------------------------ setup
 const $ = (id) => document.getElementById(id);
@@ -182,6 +183,21 @@ function applyTheme() {
 }
 applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+// ------------------------------------------------------------------ a code keyed outside a text box (keyed.js)
+// A USB or Bluetooth scanner types its digits and presses Enter wherever the focus happens to be. With a result on
+// screen that Enter used to land on "Add to tally" and add the previous item. Now characters keyed outside a text box
+// and ended by Enter are a code: the Enter never reaches a button, and the code is looked up (lookUpKeyed). Registered
+// before the focus-ring listener below and stopped here, so a scan does not turn the keyboard's focus rings on.
+const keyed = keyedRun();
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const text = keyed.feed(e.key, e.timeStamp, e.ctrlKey || e.metaKey || e.altKey);
+  if (text == null) return;
+  const field = !!e.target?.matches?.("input, textarea, select, [contenteditable]");
+  if (keyedVerdict(text, field ? "search" : "elsewhere") !== "lookup") return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  lookUpKeyed(text);
+}, true);
 // keyboard or touch: focus rings show only for a keyboard (app.css)
 // Navigation keys mean a keyboard is in use: Tab and Escape anywhere; the arrows, Enter, Space and "/" outside a text
 // field. Typing into a field (the phone's own keyboard, its Go key, Backspace) never turns the focus rings on.
@@ -374,9 +390,11 @@ const modals = {
     dialogToasts(dlg);   // the live region exists before its first toast, so screen readers announce it
     if (state.scanOpen) state.scan?.pause();
     if (!dlg.open) dlg.showModal();
-    history.pushState({ modal: dlg.id, n: (history.state?.n || 0) + 1 }, "");
+    // one history entry per open sheet: a result that replaces the one on screen (the next code keyed) reuses it
+    if (history.state?.modal !== dlg.id) history.pushState({ modal: dlg.id, n: (history.state?.n || 0) + 1 }, "");
     dlg.querySelector(".sheet-inner").scrollTop = 0;
     dlg.querySelector(".x-btn")?.addEventListener("click", () => modals.close(dlg));
+    focusSheet(dlg);
   },
   close(dlg, { fromPop = false, instant = false } = {}) {
     if (!dlg.open) return;
@@ -393,10 +411,28 @@ const modals = {
     if (!instant && matchMedia("(prefers-reduced-motion: no-preference)").matches) { dlg.classList.add("is-closing"); dlg._closeTimer = setTimeout(finish, 220); } else finish();
   },
 };
+/** A sheet opens with the focus on the sheet itself, never on one of its buttons: Enter does nothing there, so a second
+ * Enter after a typed barcode, or a scanner's Enter, cannot add the item or close the sheet (the result sheet used to
+ * open with "Add to tally" focused; a reviewer added 23 items that way without noticing). A screen reader lands on
+ * the dialog and reads its name and description. The first Tab from there goes to the sheet's main button
+ * ([data-primary]: Add to tally), so a keyboard adds with Tab, then Enter; from the button, Tab and Shift+Tab reach
+ * everything else in the order it is drawn. */
+function focusSheet(dlg) {
+  dlg.tabIndex = -1;
+  dlg._tabToPrimary = true;
+  dlg.focus({ preventScroll: true });
+}
 for (const dlg of [el.sheet, el.tallySheet, el.settings]) {
   sheetDrag(dlg);
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); modals.close(dlg); });
   dlg.addEventListener("click", (e) => { if (e.target === dlg) modals.close(dlg); });
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.shiftKey || !dlg._tabToPrimary || document.activeElement !== dlg) return;
+    const primary = dlg.querySelector("[data-primary]");
+    if (!primary) return;
+    e.preventDefault(); dlg._tabToPrimary = false; primary.focus();
+  });
+  dlg.addEventListener("focusin", (e) => { if (e.target !== dlg) dlg._tabToPrimary = false; });
 }
 window.addEventListener("popstate", () => {
   const top = history.state?.modal;
@@ -918,6 +954,15 @@ async function openCode(raw, { source = "typed", format, scanned = false, prefer
   openResolution(res, { source });
   return res;
 }
+/** Look up a code keyed outside a text box (a keyboard-wedge scanner, or typing with a sheet open). A result on screen
+ * is replaced by the new item's; the walkthrough, the tally or Settings close first (a result is never stacked on
+ * them). Nothing is added to the tally on the way. */
+function lookUpKeyed(text) {
+  if (state.tourOpen) { closeTour({ after: () => lookUpKeyed(text) }); return; }
+  const over = [el.tallySheet, el.settings].find((d) => d.open);
+  if (over) { over.addEventListener("closed", () => lookUpKeyed(text), { once: true }); modals.close(over); return; }
+  openCode(text, { source: state.scanOpen ? "scan" : "typed" });
+}
 
 // ------------------------------------------------------------------ result sheet
 function unitCents(res) { return res.unitCents ?? res.priceCents; }
@@ -980,16 +1025,20 @@ function sheetHtml(res) {
     ? `<div class="stepper" role="group" aria-label="Weight"><button class="st-btn" type="button" data-step="-0.25" aria-label="Decrease weight">${icon("minus")}</button><span class="st-val counting" aria-live="polite" aria-atomic="true"><span id="qtyVal">${fmtNum(state.qty)}</span> <small>lb</small></span><button class="st-btn" type="button" data-step="0.25" aria-label="Increase weight">${icon("plus")}</button></div>`
     : `<div class="stepper" role="group" aria-label="Quantity"><button class="st-btn" type="button" data-step="-1" aria-label="Decrease quantity">${icon("minus")}</button><span class="st-val counting" aria-live="polite" aria-atomic="true"><span id="qtyVal">${state.qty}</span> <small>${state.qty === 1 ? "item" : "items"}</small></span><button class="st-btn" type="button" data-step="1" aria-label="Increase quantity">${icon("plus")}</button></div>`;
 
-  // the primary action is described by the match label, the price line and the notes, so a screen reader that lands on
-  // it first still hears "Closest match" and any warning
-  const desc = `aria-describedby="sheetKind sheetPriceNote${notes.length ? " sheetNotes" : ""}"`;
+  // the primary action is described by the match label, the price line and the notes, so a screen reader that goes
+  // straight to it still hears "Closest match" and any warning. It never has the focus when the sheet opens
+  // (focusSheet): the first Tab goes to it ([data-primary]).
+  const desc = `data-primary aria-describedby="sheetKind sheetPriceNote${notes.length ? " sheetNotes" : ""}"`;
+  const adds = res.kind !== "not-ready" && res.priceCents != null;
   const primary = res.kind === "not-ready"
     ? `<button class="btn btn--accent btn--block" type="button" data-act="close" ${desc}>Close</button>`
     : res.priceCents == null
       ? `<button class="btn btn--accent btn--block" type="button" data-act="find" ${desc}>${icon("search")}<span>Search by name</span></button>`
       : res.kind === "store-label" && res.label.needsConfirm
-        ? `<button class="btn btn--accent btn--block" type="button" data-act="add" autofocus ${desc}>${icon("check")}<span>Confirm <span id="addTotal" class="counting">${money(lineTotal(res))}</span> and add to tally</span></button>`
-        : `<button class="btn btn--accent btn--block" type="button" data-act="add" autofocus ${desc}>${icon("receipt")}<span>Add <span id="addTotal" class="counting">${money(lineTotal(res))}</span> to tally</span></button>`;
+        ? `<button class="btn btn--accent btn--block" type="button" data-act="add" ${desc}>${icon("check")}<span>Confirm <span id="addTotal" class="counting">${money(lineTotal(res))}</span> and add to tally</span></button>`
+        : `<button class="btn btn--accent btn--block" type="button" data-act="add" ${desc}>${icon("receipt")}<span>Add <span id="addTotal" class="counting">${money(lineTotal(res))}</span> to tally</span></button>`;
+  // shown where there is a keyboard and a mouse (app.css): adding takes Tab, then Enter, never a bare second Enter
+  const kbdHint = adds ? `<p class="fine kbd-hint">Keyboard: press Tab, then Enter to add.</p>` : "";
   // the second row says where the sheet leads: the next scan, back to the results, or (from home) the scanner alone
   const secondary = state.source === "scan"
     ? `<button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan next</span></button><button class="btn btn--ghost" type="button" data-act="close">Done scanning</button>`
@@ -1023,7 +1072,7 @@ function sheetHtml(res) {
     </div><div class="sheet-side">
     ${packSeg}
     ${stepper}
-    <div class="actions">${primary}${secondary}${again}</div>
+    <div class="actions">${primary}${secondary}${again}</div>${kbdHint}
     </div></div>
     ${basisCard}${also}<div class="sizes-slot">${sizesHtml(res)}</div>
     ${facts.length ? `<ul class="facts">${facts.map(([k, v]) => `<li><span>${k}</span><span>${v}</span></li>`).join("")}</ul>` : ""}
@@ -1060,6 +1109,9 @@ function basisCardHtml(heading, item) {
   return `<section class="also"><h2 class="h2">${esc(heading)}</h2><button class="basis-card" type="button" data-rank="${item.rank}"><span><span class="name">${boldTitle(item)}</span><span class="sub">${esc([sizeText(item), item.pack > 1 ? `Pack of ${item.pack}` : ""].filter(Boolean).join(" · ") || item.catName || "")}</span></span><span class="price">${money(item.priceCents)}${item.basis === "lb" ? "<small>per lb</small>" : ""}</span></button></section>`;
 }
 
+// The sheet is named by the item's title (index.html) and described by the match label, the price and the notes: what a
+// screen reader reads when the sheet opens with the focus on the sheet itself (ids that a sheet lacks are skipped).
+el.sheet.setAttribute("aria-describedby", "sheetKind sheetPrice sheetPriceNote sheetNotes");
 function openResolution(res, { source = "search" } = {}) {
   const t0 = performance.now();
   state.sheetRes = res; state.source = source; state.qty = 1;
@@ -1078,6 +1130,7 @@ function rerenderSheet(res) {
   el.sheet.querySelector(".x-btn")?.addEventListener("click", () => modals.close(el.sheet));
   wireSheet(el.sheet, res);
   el.sheet.querySelector(".sheet-inner").scrollTop = 0;
+  focusSheet(el.sheet);   // the control that had the focus went with the old content
   loadSizes(res).catch(() => {});
 }
 function refreshPrice(dlg, res) {

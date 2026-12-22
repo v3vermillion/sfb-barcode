@@ -19,6 +19,7 @@ app/
     js/resolve.js    resolution engine (exact → label → PLU → equivalent → closest)
     js/scanner.js    camera (1080p, full-resolution decode, try-harder) + native BarcodeDetector (self-tested) or zxing-cpp wasm in a worker; zooms in by itself after 4 s without a read where the camera can; UPC-E in every form a detector reports it
     js/staleness.js  how old the prices are (fresh / amber from 40 days / red from 60) in a volunteer's words
+    js/keyed.js      a barcode keyed outside a text box (a keyboard-wedge scanner): its Enter looks the code up and never presses a button
     vendor/          zxing-wasm 3.1.5 reader (ESM, MIT; the wasm is zxing-cpp, Apache-2.0: both licence texts alongside)   fonts/  Geist + Geist Mono, Manrope for the boot screen wordmark (all OFL)
   tools/
     make_fixture.py  760k-row synthetic snapshot in the crawler's row format (through crawler/normalize.py); its
@@ -259,4 +260,7 @@ dialogs are real `<dialog>` elements with focus trapping and Escape/back-button 
 `aria-live`; the scanner makes the page behind it inert and closes on Escape; the dock precedes the list in the DOM so
 Tab order follows the thumb (search → Scan → best result). The whole app works one-handed from the bottom of the
 screen and with an external keyboard (`/` focuses search, Enter opens the best result, digits + Enter from a
-keyboard-wedge scanner resolve the code directly).
+keyboard-wedge scanner resolve the code directly). A sheet opens with the focus on the sheet itself, never on a button:
+Enter does nothing there, the first Tab goes to **Add to tally**, and Tab then Enter (or a tap) adds. A scanner's Enter
+never adds: characters keyed outside a text box and ended by Enter are looked up as a code, wherever the focus is
+(`js/keyed.js`; with a result on screen the scanned item replaces it, and the tally or Settings close first).

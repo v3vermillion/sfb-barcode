@@ -962,11 +962,12 @@ await scenario(["R9", "A2"], "keyboard flow: type a code, Enter, then Tab", asyn
   const { page } = env;
   await page.click("#q"); await page.keyboard.type("201234928751"); await page.keyboard.press("Enter");
   await page.waitForSelector("#sheet[open]"); await settle(page, 600);
-  const st = await page.evaluate(() => { const b = document.querySelector("#sheet [data-act=add]"); return { kbd: document.documentElement.hasAttribute("data-kbd"), focused: document.activeElement === b, outline: b && getComputedStyle(b).outlineStyle, label: b?.getAttribute("aria-label") }; });
-  check("R9", "typing and the keyboard's Go key do not turn the focus rings on (a phone)", !st.kbd && st.focused && st.outline === "none", JSON.stringify(st));
+  // the sheet itself has the focus when it opens, never "Add to tally" (K1): the rings stay off, on the sheet too
+  const st = await page.evaluate(() => { const b = document.querySelector("#sheet [data-act=add]"), a = document.activeElement; return { kbd: document.documentElement.hasAttribute("data-kbd"), focused: a?.id || a?.tagName, outline: a && getComputedStyle(a).outlineStyle, label: b?.getAttribute("aria-label") }; });
+  check("R9", "typing and the keyboard's Go key do not turn the focus rings on (a phone)", !st.kbd && st.focused === "sheet" && st.outline === "none", JSON.stringify(st));
   check("A2", "the Add button's name is its visible words", !st.label, JSON.stringify(st));
   await page.keyboard.press("Tab"); await settle(page, 200);
-  const t = await page.evaluate(() => ({ kbd: document.documentElement.hasAttribute("data-kbd"), outline: getComputedStyle(document.activeElement).outlineStyle }));
+  const t = await page.evaluate(() => ({ kbd: document.documentElement.hasAttribute("data-kbd"), outline: getComputedStyle(document.activeElement).outlineStyle, on: document.activeElement?.dataset?.act || document.activeElement?.tagName }));
   check("R9", "Tab turns them on: the focused control is ringed", t.kbd && t.outline !== "none", JSON.stringify(t));
 });
 
@@ -1117,6 +1118,94 @@ await scenario(["D7", "A1", "D6"], "tally sheet", async (set) => {
   check("D6", "Undo puts the removed line back", (await page.evaluate(() => JSON.parse(localStorage.getItem("sfb.tally")).length)) === 3);
   await page.click("#tallySheet [data-act=clear]"); await settle(page, 200);
   check("D6", "Clear asks inside the sheet before clearing", await page.evaluate(() => !!document.querySelector("#tallySheet .confirm-row") && JSON.parse(localStorage.getItem("sfb.tally")).length === 3));
+});
+
+// ---------------------------------------------------------------- review of the live app, 2026-12: Enter never adds an item
+/** Barcodes of the list that open as an exact single item priced each (typed as 12 digits or more), with the item's id. */
+const someCodes = (page, n = 3) => page.evaluate(async (want) => {
+  const out = [];
+  for (let i = 0; i < 600 && out.length < want; i++) {
+    const it = await window.__sfb.db.item(i);
+    if (!it?.upc || !(it.priceCents > 0)) continue;
+    const code = String(it.upc).padStart(12, "0");
+    const res = await window.__sfb.resolveCode(code);
+    if (res?.kind === "exact" && res.item?.id === it.id && res.unit === "each" && !res.listing && !res.others?.length && !out.some((o) => o.id === it.id)) out.push({ code, id: it.id, cents: res.priceCents });
+  }
+  return out;
+}, n);
+const tallyLines = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("sfb.tally") || "[]"));
+const sheetNow = (page) => page.evaluate(() => { const s = document.getElementById("sheet"), a = document.activeElement; return { open: s.open && !s.classList.contains("is-closing"), id: s.open ? window.__sfb.state.sheetRes?.item?.id ?? null : null, focus: a === s ? "sheet" : a?.dataset?.act || a?.id || a?.tagName, modal: history.state?.modal || null, n: history.state?.n || 0 }; });
+/** Type a barcode in the search box and press Enter, as a volunteer at a keyboard does. */
+const typeCode = async (page, code) => { await page.click("#q"); await page.keyboard.type(code); await page.keyboard.press("Enter"); await page.waitForSelector("#sheet[open]"); await settle(page, 600); };
+/** A keyboard-wedge scanner: the digits a few milliseconds apart, then Enter, wherever the focus is. */
+const wedge = async (page, code, delay = 4) => { await page.keyboard.type(code, { delay }); await page.keyboard.press("Enter"); await settle(page, 900); };
+
+await scenario(["K1", "K3", "K4", "K7"], "a second Enter never adds the item; Tab then Enter, or a click, adds it once", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a] = await someCodes(page, 1);
+  await typeCode(page, a.code);
+  let st = await sheetNow(page);
+  check("K1", "the sheet opens with the focus on the sheet itself, not on Add to tally", st.open && st.id === a.id && st.focus === "sheet", JSON.stringify(st));
+  const armed = await page.evaluate(() => ({ auto: document.querySelectorAll("#sheet [autofocus]").length, name: document.getElementById("sheet").getAttribute("aria-labelledby"), desc: document.getElementById("sheet").getAttribute("aria-describedby"), price: document.getElementById("sheetPrice")?.textContent || "" }));
+  check("K1", "nothing in the sheet asks for the focus, and the dialog is named by the item and described by its label and price", armed.auto === 0 && armed.name === "sheetTitle" && /sheetKind/.test(armed.desc) && /sheetPrice/.test(armed.desc) && /\$/.test(armed.price), JSON.stringify(armed));
+  for (let i = 0; i < 5; i++) { await page.keyboard.press("Enter"); await settle(page, 120); }
+  st = await sheetNow(page);
+  check("K1", "Enter pressed five more times adds nothing and leaves the sheet open", st.open && (await tallyLines(page)).length === 0, `${JSON.stringify(st)} tally ${(await tallyLines(page)).length}`);
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  st = await sheetNow(page);
+  check("K3", "the first Tab goes to Add to tally", st.focus === "add", JSON.stringify(st));
+  await page.keyboard.press("Enter"); await settle(page, 700);
+  let lines = await tallyLines(page);
+  check("K3", "Tab, then Enter, adds the item once", lines.length === 1 && lines[0].qty === 1 && lines[0].cents === a.cents && !(await sheetNow(page)).open, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  await page.evaluate(() => localStorage.setItem("sfb.tally", "[]")); await page.reload(); await page.waitForSelector("html[data-ready='1']"); await settle(page);
+  await typeCode(page, a.code);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("K4", "a click on Add to tally adds the item once", lines.length === 1 && lines[0].qty === 1, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // Escape closes the sheet and the focus goes back to the page (the heading, never the search box: no keyboard uninvited)
+  await typeCode(page, a.code);
+  await page.keyboard.press("Escape"); await settle(page, 700);
+  const back = await page.evaluate(() => ({ open: document.getElementById("sheet").open, focus: document.activeElement?.id || document.activeElement?.tagName }));
+  check("K7", "Escape closes the sheet and the focus returns to the page", !back.open && back.focus !== "BODY" && back.focus !== "sheet", JSON.stringify(back));
+});
+
+await scenario(["K2", "K5", "K6"], "a keyboard-wedge scanner's Enter never adds: the code is looked up", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a, b, c] = await someCodes(page, 3);
+  await typeCode(page, a.code);
+  const before = await sheetNow(page);
+  await wedge(page, b.code);
+  let st = await sheetNow(page);
+  check("K2", "a scan with a result on screen adds nothing and opens the scanned item", st.open && st.id === b.id && (await tallyLines(page)).length === 0, `${JSON.stringify(st)} wanted ${b.id}, tally ${(await tallyLines(page)).length}`);
+  check("K2", "the new result takes the old one's place: still one history entry, and the focus is on the sheet", st.n === before.n && st.modal === "sheet" && st.focus === "sheet", `${JSON.stringify(before)} -> ${JSON.stringify(st)}`);
+  // the volunteer moved to Add to tally (Tab), then scanned the next item instead of pressing Enter
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  const onAdd = (await sheetNow(page)).focus;
+  await wedge(page, c.code);
+  st = await sheetNow(page);
+  check("K5", "a scan with the focus on Add to tally still adds nothing and opens the scanned item", onAdd === "add" && st.open && st.id === c.id && (await tallyLines(page)).length === 0, `focus ${onAdd}, ${JSON.stringify(st)} wanted ${c.id}, tally ${(await tallyLines(page)).length}`);
+  // a slow scanner (60 ms a character) is read the same way
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  await wedge(page, a.code, 60);
+  st = await sheetNow(page);
+  check("K5", "a slow scanner (60 ms a character) is read the same way", st.open && st.id === a.id && (await tallyLines(page)).length === 0, `${JSON.stringify(st)} wanted ${a.id}`);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  check("K2", "the item on screen is the one a click then adds", (await tallyLines(page)).length === 1 && (await tallyLines(page))[0].cents === a.cents, JSON.stringify(await tallyLines(page)));
+  // no sheet open and the focus on the page (not in the search box): the scan is looked up, not lost
+  await page.evaluate(() => document.getElementById("pageTitle").focus());
+  await wedge(page, b.code);
+  st = await sheetNow(page);
+  check("K6", "a scan from the home screen opens the item", st.open && st.id === b.id, JSON.stringify(st));
+  await page.keyboard.press("Escape"); await settle(page, 600);
+  // the tally is open: it closes and the item opens (a result is never stacked on the tally), and Clear is not pressed
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600);
+  await page.focus("#tallySheet [data-act=clear]");
+  await wedge(page, c.code);
+  st = await sheetNow(page);
+  const tallyOpen = await page.evaluate(() => document.getElementById("tallySheet").open);
+  check("K6", "a scan with the tally open closes it and opens the item; nothing in the tally is pressed", st.open && st.id === c.id && !tallyOpen && (await tallyLines(page)).length === 1, `${JSON.stringify(st)} tally open ${tallyOpen}, lines ${(await tallyLines(page)).length}`);
 });
 
 // ---------------------------------------------------------------- summary
