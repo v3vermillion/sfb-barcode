@@ -168,6 +168,29 @@ class Gates(StoreCase, unittest.TestCase):
         x = self.gates()["gates"]["live_match"]
         self.assertFalse(x["pass"]); self.assertIn("live_missing_max", x["detail"])
 
+    def test_another_sellers_offer_is_not_walmarts_price(self):
+        # 2026-12-22: the crawl keeps Walmart's own offers; a plain lookup answers with whoever holds the buy box. On the
+        # snapshot held on 2026-10-22, 39 of the 51 "wrong" prices were a marketplace seller's offer for a row whose
+        # Walmart price had not changed. Such a row is neither right nor wrong: reported on its own, like a gone listing.
+        sellers = [r["id"] for r in self.rows[:10]]
+        wrong = {i: 99.0 for i in sellers}                                # the marketplace price is nothing like Walmart's
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices=wrong, other_seller=sellers)), "review")
+        x = self.gates()["gates"]["live_match"]
+        self.assertTrue(x["pass"]); self.assertEqual(x["value"], 1.0)
+        self.assertIn("171/171 within", x["detail"]); self.assertIn("another seller's offer: 10 (5.5%, not counted)", x["detail"])
+        live = self.gates()["extras"]["live"]
+        self.assertEqual((live["found"], live["other_seller"], live["other_seller_rate"], live["missing"]), (171, 10, round(10 / 181, 4), 0))
+        self.assertEqual(sum(v == "other_seller" for v in live["by_row"].values()), 10)
+        self.assertEqual(live["by_tier"]["consumable"]["found"] + live["by_tier"]["durable"]["found"], 171)
+        self.assertFalse(any(e["id"] in sellers for e in live["examples"]), "not listed among the price differences")
+        # the same wrong prices from Walmart itself still hold the snapshot
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices=wrong)), "hold")
+        # what counts as another seller: the marketplace flag, or a seller named that is not Walmart.com
+        o = self.qa.other_seller
+        self.assertTrue(o({"marketplace": True})); self.assertTrue(o({"marketplace": False, "sellerInfo": "Pharmapacks"}))
+        self.assertFalse(o({"marketplace": False, "sellerInfo": "Walmart.com"})); self.assertFalse(o({"salePrice": 1.0}))
+        self.assertFalse(o({"marketplace": "true"}), "only a real true counts")
+
     def test_small_differences_count_as_matches_within_the_tolerance(self):
         changed = {r["id"]: round(r["price"] + 0.02, 2) for r in self.rows[:3]}
         self.assertEqual(self.qa.check(wm=FakeWM(self.rows, prices=changed)), "review")

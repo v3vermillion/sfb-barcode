@@ -99,7 +99,7 @@ def run(wm=None, n=None) -> dict:
     res = {
         "status": "ok", "checked": now.isoformat(timespec="seconds"), "date": date, "version": manifest.get("version"),
         "published": manifest.get("published"), "sample": len(sample), "checked_rows": live["checked"],
-        "calls": live["calls"], "exact": live["exact"], "missing": live["missing"],
+        "calls": live["calls"], "exact": live["exact"], "missing": live["missing"], "other_seller": live.get("other_seller", 0),
         "match_rate": live["match_rate"], "within_5pct": live["within_5pct_rate"],
         "close_rate": live["close_rate"], "tolerance": tol, "found": live["found"], "by_tier": live["by_tier"],
         "drift_examples": live["examples"], "live_error": live["error"],
@@ -123,7 +123,8 @@ def run(wm=None, n=None) -> dict:
     store.write_json(AUDIT / "latest.json", res)
     fmt = lambda v: f"{v:.1%}" if isinstance(v, (int, float)) else "-"
     print(f"audit {date} of {res['version']}: within {tol:.0%} {fmt(res['close_rate'])}, exact {fmt(res['match_rate'])} of "
-          f"{res['found']} still listed, no longer listed {res['missing']}, unit outliers {share:.2%}"
+          f"{res['found']} still listed, no longer listed {res['missing']}, another seller's offer {res['other_seller']}, "
+          f"unit outliers {share:.2%}"
           + (" -> ALERT" if res["alert"] else ""))
     return res
 
@@ -153,6 +154,8 @@ def _by_department(rows, manifest, samples, lives, now):
             d = out.setdefault(r.get("dept"), {"rows": counts.get(r.get("dept"), 0), "found": 0, "close": 0, "missing": 0})
             if o == "missing":
                 d["missing"] += 1
+            elif o == "other_seller":      # the lookup answered with a marketplace seller's offer: not Walmart's price
+                d["other_seller"] = d.get("other_seller", 0) + 1
             else:
                 d["found"] += 1
                 if o in ("exact", "close"):
