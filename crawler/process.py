@@ -9,7 +9,7 @@
 - Picks one primary row per UPC for barcode lookups.
 Output: store/build/candidate/{items.jsonl.gz, stats.json}
 """
-import hashlib, json, math, statistics, sys
+import hashlib, json, math, re, statistics, sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
@@ -147,6 +147,10 @@ def build():
 
     names_filled = fill_placeholder_names(rows)
 
+    # Walmart's size field says "fl oz" on goods their aisle sells by weight (a can of green beans): ounces (2026-12-22)
+    consumable_depts = {d["name"] for d in cfg["departments"] if d.get("consumable")}
+    aisle_units = relabel_aisle_units(rows.values(), consumable_depts)
+
     # categories: the name's noun decided against how coherent each Walmart path is across the whole snapshot
     # (classify.PathStats); rows carried over from an earlier snapshot are classified again with today's rules
     cfg_depts = {d["name"]: d for d in cfg["departments"]}
@@ -171,7 +175,6 @@ def build():
     from .qa import unit_outlier_stats, gates_config
     group_min = int(gates_config().get("unit_outlier_group_min") or 50)
     # a stale out-of-stock variant takes the price its in-stock siblings agree on, before any price is judged
-    consumable_depts = {d["name"] for d in cfg["departments"] if d.get("consumable")}
     family_rows, family_lines = valuation.apply_family_prices(rows.values(), consumable_depts)
     bounds, dropped_placeholders = valuation.withhold(rows, gates_config(), group_min)
     for _, dept_name, why in dropped_placeholders:
@@ -235,6 +238,7 @@ def build():
         "store_prices": {"rows": store_priced, "store": (storeprice.config() or {}).get("name")},
         "family_prices": {"rows": family_rows, "lines": family_lines,
                           "rule": "an out-of-stock variant takes the price at least 3 in-stock variants of its line agree on"},
+        "aisle_units": aisle_units,
         "rules_hash": rules,
         "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k != "placeholder"), "judged": rejudge,
                              "changed": sum(rejudged.values()), "reasons": {k: v for k, v in sorted(rejudged.items()) if v}},
@@ -297,6 +301,57 @@ def rejudge_carried(r, dept, cfg):
         r["flags"] = list(fl) + ["placeholder"]
         r["unit_price"] = None                 # a placeholder has no per-unit price (normalize)
     return None
+
+
+AISLE_MIN = 50             # name-sized rows before an aisle says how its goods are measured
+AISLE_VOLUME_MAX = 0.05    # ... by weight, when no more than this share of them state a volume
+# a name that says the item is a liquid keeps the size field's fl oz wherever Walmart files it (pizza sauce among the
+# crusts, lemon juice among Indian foods); "Drink Mix" and "Tea Bags" are powders and leaves
+LIQUID_RX = re.compile(r"\b(?:fl|fluid|liquid|juices?|shampoos?|conditioners?|lotions?|body\s+wash|dressings?|vinaigrettes?|"
+                       r"vinegars?|syrups?|sauces?|salsas?|marinades?|broths?|sprays?|mists?|serums?|waters?|sodas?|"
+                       r"cold\s+brew|(?:energy|sports)\s+drinks?)\b", re.I)
+
+
+def _aisle_levels(r):
+    parts = [p for p in str(r.get("path") or "").split("/") if p][2:]           # drop "Home Page/<Department>"
+    return ["/".join(parts[:i]) for i in range(len(parts), 0, -1)]
+
+
+def relabel_aisle_units(rows, consumable_depts=None):
+    """Walmart's size field labels weight goods in fluid ounces ("Libby's Whole Green Beans" with size "14.5 fl oz",
+    Pop-Tarts at "28.2 fl oz", oatmeal, crackers): 934 rows in aisles sold by weight on the 2026-10-21 list, 770 of them Food. A size
+    in fl oz that came from the size field, never from the name, on a row whose aisle sells by weight is that many
+    ounces: the aisle is the most specific Walmart path level with at least AISLE_MIN rows sized by their NAME in oz or
+    fl oz, and it sells by weight when at most AISLE_VOLUME_MAX of those state a volume. The number stays (a can
+    labelled 14.5 is 14.5 oz net weight), the unit becomes oz, the row is flagged `unit_by_aisle`. A name that says
+    "fl oz" is never changed, nor a name that calls the item a liquid (LIQUID_RX), nor millilitres, litres or gallons:
+    nobody writes those for a weight. Rows of `consumable_depts` only (elsewhere no per-unit price depends on it).
+    Returns {"rows" (relabelled now), "flagged" (rows carrying the flag, carried-over ones included), "size_field_rows",
+    "examples"}."""
+    rows = [r for r in rows if consumable_depts is None or r.get("dept") in consumable_depts]
+    named = defaultdict(lambda: [0, 0])                # aisle -> [rows sized by name, of them by volume]
+    for r in rows:
+        if r.get("size_src") == "name" and r.get("base_unit") in ("oz", "fl oz") and "placeholder" not in (r.get("flags") or ()):
+            for lvl in _aisle_levels(r):
+                named[(r.get("dept"), lvl)][0] += 1
+                named[(r.get("dept"), lvl)][1] += r["base_unit"] == "fl oz"
+    changed, examples, from_field, flagged = 0, [], 0, 0
+    for r in rows:
+        from_field += r.get("size_src") == "size_field" and r.get("size") is not None
+        flagged += "unit_by_aisle" in (r.get("flags") or ())               # relabelled by an earlier build, carried over
+        if r.get("unit") != "fl oz" or r.get("size_src") != "size_field" or LIQUID_RX.search(r.get("name") or ""):
+            continue
+        for lvl in _aisle_levels(r):
+            n, vol = named.get((r.get("dept"), lvl), (0, 0))
+            if n >= AISLE_MIN:
+                if vol <= AISLE_VOLUME_MAX * n:
+                    r["unit"], r["base_unit"] = "oz", "oz"
+                    r["flags"] = list(r.get("flags") or []) + ["unit_by_aisle"]
+                    changed += 1
+                    if len(examples) < 25:
+                        examples.append({"id": r["id"], "name": r.get("name"), "size": r.get("size"), "aisle": lvl})
+                break
+    return {"rows": changed, "flagged": flagged + changed, "size_field_rows": from_field, "examples": examples}
 
 
 def derive_pack_listing(r):

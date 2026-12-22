@@ -1,5 +1,6 @@
-"""Decision of 2026-12-22: a row carried over from the last snapshot is judged by today's listing rules at every build
-("RAGU'" by RAGÚ at $19.49, carried since the first crawl as a product: a name that is only the brand)."""
+"""Decision of 2026-12-22, the owner's data oddities traced to their source: a carried-over row is judged by today's
+listing rules ("RAGU'" by RAGÚ at $19.49), and a size Walmart's size field gives in fl oz is ounces in an aisle sold by
+weight (canned green beans)."""
 import importlib, os, shutil, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -117,6 +118,50 @@ class RulesHash(Base):
         other.write_text(self.store.CONFIG.read_text().replace('"max_price": 150', '"max_price": 120'))
         with mock.patch.object(self.store, "CONFIG", other):
             self.assertNotEqual(self.process.rules_hash(), today, "a ceiling or an exclusion edited in data/categories.json")
+
+
+class AisleUnits(Base):
+    def aisle(self, n=60, volume=0, path=VEG, dept="Food", start=1000):
+        rows = [prev(start + i, f"Del Monte Cut Green Beans {i}, 14.5 oz Can", 1.28, brand="Del Monte", size=14.5, unit="oz", path=path, dept=dept)
+                for i in range(n - volume)]
+        return rows + [prev(start + 500 + i, f"V8 Vegetable Juice {i}, 11.5 fl oz", 1.0, brand="V8", size=11.5, unit="fl oz", path=path, dept=dept)
+                       for i in range(volume)]
+
+    def field(self, i, name, size=14.5, unit="fl oz", **kw):
+        return prev(i, name, 1.52, brand="Libby's", size=size, unit=unit, size_src="size_field", **kw)
+
+    def test_a_size_field_in_fluid_ounces_is_ounces_in_an_aisle_sold_by_weight(self):
+        beans = self.field(10312181, "Libby's Whole Green Beans")          # the owner's row: Walmart's size field says "14.5 fl oz"
+        rows = self.aisle() + [beans]
+        res = self.process.relabel_aisle_units(rows, {"Food"})
+        self.assertEqual((beans["size"], beans["unit"], beans["base_qty"], beans["base_unit"]), (14.5, "oz", 14.5, "oz"))
+        self.assertEqual(beans["flags"], ["unit_by_aisle"]); self.assertEqual(beans["unit_price"], round(1.52 / 14.5, 4))
+        self.assertEqual((res["rows"], res["flagged"], res["size_field_rows"]), (1, 1, 1)); self.assertEqual(res["examples"][0]["id"], 10312181)
+        again = self.process.relabel_aisle_units(rows, {"Food"})
+        self.assertEqual((again["rows"], again["flagged"]), (0, 1), "a carried row is relabelled once and still counted")
+
+    def test_what_is_left_alone(self):
+        named = prev(1, "Great Value Vegetable Broth, 14.5 fl oz", 1.0, size=14.5, unit="fl oz")           # the name says fl oz
+        sauce = self.field(2, "Contadina Roma Style Pizza Sauce", size=8.0)                               # the name says liquid
+        metric = self.field(3, "Goya Green Beans", size=411.0, unit="ml")
+        metric["base_qty"], metric["base_unit"] = 13.897, "fl oz"
+        home = self.field(4, "Mainstays Green Glass Vase", dept="Home", path="Home Page/Home/Decor/Vases")
+        rows = self.aisle() + self.aisle(dept="Home", path="Home Page/Home/Decor/Vases", start=3000) + [named, sauce, metric, home]
+        before = [dict(r) for r in (named, sauce, metric, home)]
+        self.assertEqual(self.process.relabel_aisle_units(rows, {"Food"})["rows"], 0)
+        self.assertEqual([named, sauce, metric, home], before)
+        # an aisle where more than 5% of the names state a volume does not say "weight" (soup, sauces, canned milk)
+        beans = self.field(5, "Libby's Whole Green Beans")
+        self.assertEqual(self.process.relabel_aisle_units(self.aisle(60, volume=6) + [beans], {"Food"})["rows"], 0)
+        self.assertEqual(beans["unit"], "fl oz")
+
+    def test_a_small_aisle_asks_the_level_above(self):
+        deep = VEG + "/Canned green beans"
+        beans = self.field(6, "Libby's Whole Green Beans", path=deep)
+        rows = self.aisle(20, path=deep) + self.aisle(40, start=2000) + [beans]       # 20 under the leaf, 60 under "Canned vegetables"
+        self.assertEqual(self.process.relabel_aisle_units(rows, {"Food"})["rows"], 1)
+        self.assertEqual(self.process.relabel_aisle_units(self.aisle(20, path=deep) + [self.field(7, "Libby's Whole Green Beans", path=deep)],
+                                                          {"Food"})["rows"], 0, "fewer than 50 sized names anywhere: no verdict")
 
 
 if __name__ == "__main__":
