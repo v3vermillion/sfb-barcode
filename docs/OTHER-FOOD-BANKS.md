@@ -6,6 +6,12 @@ about sharing the data. Repository facts carry `file:line` (at this document's c
 the date read. The main text reads in about ten minutes; the appendices hold the full lists. It replaces the sketch
 under "Another food bank" in docs/READINESS.md.
 
+**Owner's answers, 2026-12-22** (questions 1, 2, 5, 6, 7, 8 and 9 below; 3 and 4 are still open). They change the plan
+in five ways, each marked where it applies: plan as if Walmart says yes, with **one generic app** and a database broad
+enough that almost no scanned barcode lacks a price; **nothing is given to another food bank until Walmart's yes is in
+writing**; the verse stays for every food bank, with no setting; remembered matches are shared, and the
+unknown-barcode loop is built (docs/DECISIONS.md 2026-12-22); Kroger waits.
+
 ## The short version
 
 1. **Walmart's terms come first.** The terms I could read say the API is "solely for the purpose of advertising
@@ -47,13 +53,15 @@ Three findings from making the list:
   app's own banner.
 - **"The food bank's phones" has no definition.** Remembered matches go to one store that any caller of the Worker can
   read and write (pipeline/src/index.js:80 answers every origin; pipeline/wrangler.toml:25-27).
-- **Two stale names.** The Worker's watchdog still names `v3vermillion/sfb-valuation` (pipeline/wrangler.toml:12; the
-  repository is now `sfb-barcode`), and so does the alert text that says where to add the token
-  (crawler/ci.py:1044-1045). GitHub may redirect the old name; I did not test it. Worth a look in the stalled-pipeline
-  work.
+- **One stale name, corrected 2026-12-22.** The Worker's watchdog named `v3vermillion/sfb-valuation`
+  (pipeline/wrangler.toml `GH_REPO`; the repository is `sfb-barcode`). It now names this repository; the Worker's cron
+  also reads the daily lookup's answers from that repository's `data-store` branch, so the name matters twice. The
+  alert text in crawler/ci.py that says where to add the token names the **Worker** `sfb-valuation`, which is still
+  the Worker's name (pipeline/wrangler.toml:1), so it was right and is unchanged. The screenshot tool's default
+  address was the app's earlier one and is corrected too (app/tools/readme-shots.mjs).
 
 **Where the settings would live:** one file per food bank, for example `data/foodbanks/strongsville.json`, holding
-the name, app name, verse line (may be empty), contact, address, Walmart store (id, label, ZIP), volunteer hours,
+the name, app name, contact, address, Walmart store (id, label, ZIP), volunteer hours,
 regional brands and who is told when prices are late.
 
 **Build time, not run time.** The phone reads the Home Screen name, icon and launch image when the app is installed;
@@ -132,6 +140,52 @@ loses the tally on the phone. Strongsville's own permanent address is still open
 
 B, in small steps, **only after Walmart's written answer**. If Walmart says each organisation must hold its own key,
 fall back to A and make the copy as easy as the settings file allows. Not C.
+
+### The plan after the owner's answers (2026-12-22): one generic app, one broad database
+
+The owner: "No specific food banks yet. Plan as if Walmart says yes: one generic app with a database broad enough
+that almost no scanned barcode lacks a price. Don't give it to another food bank until Walmart's yes is in writing."
+This is shape B with one app for everyone instead of one address per food bank. **A plan; only the loop in point 2 is
+built.**
+
+1. **One generic app.** The same build for every food bank: the same name, icon and verse, no per-food-bank address
+   or branding. What still differs per food bank is small: which Walmart store's shelf prices it sees (a choice on
+   first launch, default Walmart.com prices) and nothing else. The settings file of section 1 shrinks to the store
+   list; Appendix A's branding rows (kind B) stay as they are.
+2. **"Almost no scanned barcode lacks a price" is a number to measure, not a scope to guess.** Built 2026-12-22: every
+   barcode the app finds nowhere is sent to the Worker (the number only), and once a day the pipeline looks it up
+   (the price list, Walmart by barcode, USDA, Open Food Facts) and gives every phone what it found
+   (crawler/lookup.py). How many barcodes are reported a day, and how often each, is the measure of what the list
+   lacks (the Worker keeps a count per barcode, `/lookup` shows the totals), and the kinds of answers say where the
+   gaps are:
+   - *Walmart lists it, the price list does not hold it* → a crawl-scope gap. Today's scope is 15 departments
+     (data/categories.json: nine consumable ones, and Party & Occasions, Seasonal, Home, Toys, Office Supplies, Home
+     Improvement), 2.36 million items, with a price ceiling of $150 for consumables and $100 for durables. Not crawled:
+     Clothing, Electronics, Sports & Outdoors, Books, Auto & Tires and the rest of `not_crawled`. A department is added
+     only when the reports show donors give its items, because every department costs calls from the same 4,500 a
+     day, and the whole list must still be re-crawled every 30 days. **data/categories.json is not changed now.**
+   - *Another source names it, Walmart does not sell it* → an equivalent value, by the rules of the monthly
+     equivalents. The monthly files hold USDA Branded Foods only for the chains of data/brands.json and Open Facts
+     rows tagged as sold in the US; the daily lookup also asks the Open Facts API for single barcodes (and USDA's with
+     a key). For many food banks the next step is the whole USDA Branded Foods file as a slim barcode-to-name index
+     written by the monthly identify job (no key needed; not built, because it could not be tested at full size here),
+     and the lookup's answers joining the monthly pack so they leave the Worker's list of 5,000.
+   - *Nothing knows it* → it spreads only as a match two volunteers agree on. That remainder is the honest floor.
+3. **Calls.** The lookup is held to 200 Walmart calls in any 24 hours, inside the pipeline's 4,500
+   (`walmart_calls.lookup_per_day`). More food banks mean more unknown barcodes a day, not more crawl; the allowance
+   is the one number to raise, and it comes out of the crawl's share.
+4. **Nothing goes to another food bank until Walmart's yes is in writing.** The generic app is built and tested on
+   Strongsville alone. The Worker's routes are public by design (the app holds no secret), so "not giving it to
+   another food bank" means not telling anyone the address and not listing the app anywhere; it does not rely on a
+   lock.
+5. **The verse stays for every food bank, with no setting** (owner: "Keep the verse for every food bank. No
+   setting."). Appendix A's three verse rows stay hard-coded.
+6. **Kroger waits** (owner: "No Kroger near Cleveland that I know of, so Kroger waits."). Section 3 stays as research.
+7. **Alerts.** Owner: "Nobody should have to answer alerts. For every alert type, make the pipeline fix it itself, or
+   change the design so it can't happen (for example, credentials that never expire). Name any that truly need a
+   person (money, a Walmart decision), and make sure those never stop the app from working on the last good list."
+   That answers question 5 for a central pipeline too: there is no operator to find. The work is tracked in
+   docs/DECISIONS.md, not here.
 
 ## 3. Kroger
 
@@ -229,13 +283,14 @@ Each step is small and can be undone.
 2. **Settle Strongsville's own permanent address** before any volunteer installs. It is the first case of "one
    address per food bank".
 3. **Move the Strongsville specifics into one settings file**, with a test that the built app is byte-for-byte what it
-   is today, and correct the two stale names. Useful under A and B alike.
+   is today. Useful under A and B alike. (The stale repository name was corrected on 2026-12-22. After the owner's
+   answers the file holds the store choice only: the verse and the app's name stay as they are for everyone.)
 4. **If Walmart allows sharing:** split the store prices out of the list into a file per store and prove it with a
    second Walmart store for two weeks, measuring the real calls a day. This touches quota and crawl scope, so it is
    proposed to the owner first.
-5. **Then one pilot food bank** that knows it is a pilot, on its own address, with a named person there who is told
-   when prices are late.
-6. **Kroger:** register a free application and ask Kroger the four questions. Build nothing until a food bank with a
+5. **Then one pilot food bank** that knows it is a pilot, with the same generic app, **only after Walmart's yes is in
+   writing** (owner, 2026-12-22). Nobody there is asked to answer alerts (owner's answer 5).
+6. **Kroger waits** (owner, 2026-12-22: none near Cleveland). Nothing is registered or built until a food bank with a
    Kroger nearby asks.
 
 ## Open questions for the owner
@@ -243,15 +298,31 @@ Each step is small and can be undone.
 1. Whose name is on the Walmart I/O account, and should it be the food bank's rather than a person's? **Answered
    (owner, 2026-12-22): the key is registered on walmart.io under Strongsville Emergency Food Bank.**
 2. Is the account also enrolled in Walmart's affiliate programme through Impact? (Decides whether T2 applies.)
+   **Answered (owner, 2026-12-22): "Not enrolled in Walmart's affiliate program through Impact."** So the Impact
+   programme's terms (T2) do not bind the account; the walmart.io terms (T1) are the ones to read and ask about.
 3. What daily limit does the walmart.io dashboard show for this key?
 4. Should the `data-store` branch and the Releases stay public while Walmart is asked? A private repository would
    cost roughly $50 a month in GitHub minutes for one store (my arithmetic: about 10,700 pipeline minutes at GitHub's
    listed $0.006, less the $12 included); moving only the data elsewhere would avoid that.
 5. Who would operate a central pipeline for other food banks, and who answers its alerts when the owner is away?
+   **Answered (owner, 2026-12-22): "Nobody should have to answer alerts. For every alert type, make the pipeline fix it
+   itself, or change the design so it can't happen (for example, credentials that never expire). Name any that truly
+   need a person (money, a Walmart decision), and make sure those never stop the app from working on the last good
+   list."** Being built as its own piece of work.
 6. Does a food bank you have in mind share Strongsville's Walmart? That one costs no quota at all.
+   **Answered (owner, 2026-12-22): "No specific food banks yet. Plan as if Walmart says yes: one generic app with a
+   database broad enough that almost no scanned barcode lacks a price. Don't give it to another food bank until
+   Walmart's yes is in writing."** The plan is under section 2.
 7. Should the verse line be a setting that another food bank can leave empty or replace?
+   **Answered (owner, 2026-12-22): "Keep the verse for every food bank. No setting."**
 8. Should remembered matches be shared between food banks or kept apart?
+   **Answered (owner, 2026-12-22): "Yes, share remembered matches. Also: (a) Every barcode the app can't find is sent to
+   the Worker (the number only). Each day the pipeline looks it up automatically (Walmart by barcode, USDA, Open Food
+   Facts) and adds what it finds for everyone. (b) A volunteer's match spreads only when it agrees with the barcode's
+   product name from those sources. When no source knows the barcode, it spreads after a second volunteer agrees."**
+   Built 2026-12-22 (docs/DECISIONS.md, that date; docs/RUNBOOK.md "Unknown barcodes").
 9. Is there a food bank near a Kroger store asking for this? If not, Kroger can wait.
+   **Answered (owner, 2026-12-22): "No Kroger near Cleveland that I know of, so Kroger waits."**
 
 ## Appendix A: everything specific to this food bank
 
@@ -266,9 +337,9 @@ section 1; "shared" means one value for everyone.
 | Icons (5 files) | app/public/icons/, app/public/manifest.webmanifest:16-20, app/public/index.html:14-15 | B | A folder per food bank, or one neutral icon |
 | Launch images (62 pictures with the name in them) | app/public/splash/, app/public/index.html:22-83, app/tools/icon/ | B | Regenerated per food bank by the existing tool |
 | App store icons | app/store-icons/ | B | Per food bank, only if listed in a store |
-| "1 John 4:19" on the home screen | app/public/index.html:171 | B | Settings `tagline` (may be empty) |
-| "1 John 4:19" under the tally | app/public/js/app.js:1263 | B | Settings `tagline` |
-| The verse in full under About | app/public/js/app.js:1478 | B | Settings `tagline_full` |
+| "1 John 4:19" on the home screen | app/public/index.html:171 | B | Stays for every food bank, no setting (owner, 2026-12-22) |
+| "1 John 4:19" under the tally | app/public/js/app.js:1263 | B | Stays, no setting |
+| The verse in full under About | app/public/js/app.js:1478 | B | Stays, no setting |
 | The tally's shared text header | app/public/js/app.js:1293 | B | Settings `name` |
 | About text (name, store, the store's street) | app/public/js/app.js:1477 | B | Settings `name`, `walmart_store` |
 | "SFB Value" in the camera help text | app/public/js/app.js:1861 | B | Settings `app_name` |
@@ -293,7 +364,7 @@ section 1; "shared" means one value for everyone.
 | The app's address | .github/workflows/deploy-app.yml:17, 56 (`APP_URL`) | I | Settings `address`; one deployment per food bank |
 | App Worker name | app/wrangler.toml:3 (`sfb-barcode`) | I | One per food bank |
 | Pipeline Worker name | pipeline/wrangler.toml:1 (`sfb-valuation`); also pipeline/src/index.js:137, 248, 280 | I | One, central (B), or one per copy (A) |
-| Repository the watchdog starts | pipeline/wrangler.toml:12 (stale: `v3vermillion/sfb-valuation`), crawler/ci.py:1044-1045 | I | The pipeline's own repository; correct now |
+| Repository the watchdog starts | pipeline/wrangler.toml `GH_REPO` (corrected 2026-12-22 to `v3vermillion/sfb-barcode`; the cron also reads the lookup's answers from its data-store branch) | I | The pipeline's own repository |
 | Live check address given to the app | .github/workflows/deploy-app.yml:76, 201 (`LIVE_CHECK_URL`) | I | Central (B) or per copy (A) |
 | Android asset links | .github/workflows/deploy-app.yml:77, 202; docs/RUNBOOK.md:200 (example package name) | I | Per food bank, only if listed on Google Play |
 | Cloudflare account and token | .github/workflows/deploy-app.yml:241-242 (secrets) | I | The operator's (B) or each food bank's (A) |

@@ -50,6 +50,7 @@ def live_state():
 
 
 STORE_FRESH = {"store_id": "2266", "due": 0, "next_due": "2026-12-31"}     # store prices all current
+LOOKUP_FRESH = {"checked": iso(0.1), "status": "ok"}                      # the daily barcode lookup ran today
 
 
 def dec(st=None, man=None, siz=None, audit=None, g=None, cfg=CFG, identify=None, depts=DEPTS, h=HASH, now=NOW, store=STORE_FRESH):
@@ -306,7 +307,8 @@ class Decide(unittest.TestCase):
         plan = {"departments": {"Food": {"interval_days": 6}, "Home": {"interval_days": 6}}}
         man = {**manifest(7), "full_published": iso(7), "departments": {"Food": {"crawled": iso(7)}, "Home": {"crawled": iso(7)}}}
         work = ci.decide(state("published"), man, None, {"checked": iso(1)}, None, cfg, NOW, current_hash=HASH,
-                         identify_latest={"refreshed": iso(1)}, scope=scope, cadence=plan, store_latest=STORE_FRESH)
+                         identify_latest={"refreshed": iso(1)}, scope=scope, cadence=plan, store_latest=STORE_FRESH,
+                         lookup_latest=LOOKUP_FRESH)
         self.assertEqual(work, "none", "a week after a crawl nothing is due under the monthly interval")
         self.assertEqual(ci.due_departments(man, plan, cfg, scope, NOW + timedelta(days=24)), (["Food", "Home"], True))
         with tempfile.TemporaryDirectory() as d:                     # a schedule file that is not an object: the defaults
@@ -484,6 +486,9 @@ class PlanBase(unittest.TestCase):
         self.depts = [str(d["id"]) for d in self.store.config()["departments"]]
         self.sized = ci._departments()          # what sizing.json covers: departments and the child nodes of split ones
         self.size_calls = len(self.sized) - sum(1 for d in self.store.config()["departments"] if d.get("split"))
+        # the daily barcode lookup ran today, so a test about another job is not handed the lookup once that job is done;
+        # the lookup's own tests (class Lookup) take the file away
+        self.write("lookup/latest.json", LOOKUP_FRESH)
 
     def tearDown(self):
         self.env.stop()
@@ -639,6 +644,7 @@ class Peek(PlanBase):
         self.write("audit/latest.json", {"checked": iso(1)})
         self.write("identify/latest.json", {"refreshed": iso(1)})
         self.write("store_prices/latest.json", STORE_FRESH)
+        self.write("lookup/latest.json", LOOKUP_FRESH)
         with mock.patch.object(ci, "utcnow", lambda: NOW):
             o, _ = self.run_plan("--plan", "peek")
         self.assertEqual(o["work"], "none")
@@ -944,6 +950,7 @@ class Continue(PlanBase):
             n: {"crawled": iso(dates.get(n.split()[0], 3))} for n in names}})
         self.write("audit/latest.json", {"checked": iso(1)}); self.write("identify/latest.json", {"refreshed": iso(1)})
         self.write("store_prices/latest.json", STORE_FRESH)
+        self.write("lookup/latest.json", LOOKUP_FRESH)
         return names
 
     def test_a_refresh_of_the_other_departments_starts_beside_a_held_candidate(self):
@@ -1191,6 +1198,7 @@ class Continue(PlanBase):
         with mock.patch.object(ci, "utcnow", lambda: NOW):
             self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "store")      # store prices next
         self.write("store_prices/latest.json", STORE_FRESH)
+        self.write("lookup/latest.json", LOOKUP_FRESH)
         with mock.patch.object(ci, "utcnow", lambda: NOW):
             self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "none")
 
@@ -1651,6 +1659,124 @@ class LiveState(PlanBase):
         self.write("sizing.json", sizing(1, depts=self.sized))
         self.run_plan("--plan", "continue", "--budget-min", "5")
         self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "build")
+
+class Lookup(PlanBase):
+    """The daily lookup of barcodes the app found nowhere (crawler/lookup.py): the last job, once a day."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "lookup" / "latest.json").unlink()            # never run, unless a test writes it
+
+    def fresh(self, **over):
+        files = {"state/run.json": state("published"), "build/published/manifest.json": manifest(1), "audit/latest.json": {"checked": iso(1)},
+                 "identify/latest.json": {"refreshed": iso(1)}, "store_prices/latest.json": STORE_FRESH, **over}
+        for rel, obj in files.items():
+            self.write(rel, obj)
+
+    def test_it_is_the_last_kind_before_none_and_needs_the_setting(self):
+        cfg = {**CFG, "lookup": {"every_hours": 24}}
+        fresh = dict(audit={"checked": iso(1)}, identify={"refreshed": iso(1)})
+        d = lambda **k: ci.decide(state("published"), manifest(1), sizing(1), k.get("audit", fresh["audit"]), None, k.get("cfg", cfg), NOW, current_hash=HASH,
+                                  identify_latest=fresh["identify"], departments=DEPTS, store_latest=k.get("store", STORE_FRESH), lookup_latest=k.get("lookup"))
+        self.assertEqual(d(), "lookup", "never run: due")
+        self.assertEqual(d(lookup={"checked": iso(0.5), "status": "ok"}), "none")
+        self.assertEqual(d(lookup={"checked": iso(1.01), "status": "ok"}), "lookup")
+        self.assertEqual(d(lookup={"checked": iso(0.2), "status": "waiting"}), "lookup", "barcodes left waiting: again after a few hours")
+        self.assertEqual(d(lookup={"checked": iso(0.1), "status": "waiting"}), "none")
+        self.assertEqual(d(audit=None), "audit"); self.assertEqual(d(store={"due": 5}), "store", "every other job comes first")
+        self.assertEqual(d(cfg=CFG), "none", "without a lookup block in data/schedule.json the job does not exist")
+        self.assertEqual(ci.decide(state("published"), None, sizing(1), None, None, cfg, NOW, current_hash=HASH, departments=DEPTS), "start-full")
+        self.assertIsInstance(ci.schedule().get("lookup"), dict, "data/schedule.json carries the block")
+        self.assertIn("lookup", ci.PLANS)
+
+    def test_the_peek_and_the_run_do_it_once_a_day(self):
+        from crawler import lookup
+        self.fresh()
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "lookup")
+        with mock.patch.object(lookup, "OUT", self.root / "lookup"), mock.patch.dict(os.environ, {"LIVE_CHECK_URL": ""}):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "lookup"); self.assertEqual(o["alert"], "none"); self.assertEqual(o["next"], "")
+        latest = self.read("lookup/latest.json")
+        self.assertEqual((latest["status"], latest["checked"]), ("no worker address", NOW.isoformat(timespec="seconds")))
+        self.assertIn("barcode lookup", (self.tmp / "summary.md").read_text())
+        self.assertEqual(self.wm.calls, 0)
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "none", "done for today")
+
+    def test_its_walmart_calls_are_counted_as_lookup_inside_its_allowance(self):
+        from crawler import lookup, quota
+        self.fresh()
+        seen = {}
+
+        def fake_run(wm_factory, cfg, now, walmart_room=None, want=None):
+            seen["room"] = walmart_room(); seen["cfg"] = cfg
+            wm = wm_factory()
+            seen["kind"] = ci._meter().kind
+            want(3)
+            res = {"checked": now.isoformat(timespec="seconds"), "status": "waiting"}
+            self.write("lookup/latest.json", res)
+            return res
+        meter = quota.Meter(clock=lambda: NOW)
+        self.wm.meter = meter
+        with mock.patch.object(lookup, "run", fake_run), mock.patch.object(ci, "_METER", meter):
+            self.run_plan("--plan", "lookup")
+        self.assertEqual((seen["room"], seen["kind"]), (200, "lookup")); self.assertEqual(seen["cfg"]["every_hours"], 24)
+        self.assertEqual(self.read("state/calls.json")["lookup_wants"], 3, "the ledger says how many calls wait, for the next crawl to leave room")
+
+    def test_it_takes_the_turn_of_a_job_that_waits_for_walmarts_limit(self):
+        from crawler import lookup
+        self.fresh(**{"store_prices/latest.json": {"store_id": "2266", "due": 900}})          # store prices are due
+        self.write("state/calls.json", {"hours": {NOW.strftime("%Y-%m-%dT%H"): {"store": 4500}}})
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "lookup"); self.assertIn("work=store waits: Walmart call limit", text)
+        with mock.patch.object(lookup, "OUT", self.root / "lookup"), mock.patch.dict(os.environ, {"LIVE_CHECK_URL": ""}):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "lookup"); self.assertIn("store needs room", (self.tmp / "summary.md").read_text())
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "none", "the lookup ran: the waiting job waits on"); self.assertIn("work=store waits", text)
+
+    def test_a_lookup_that_crashed_twice_is_stepped_over_and_takes_nobodys_turn(self):
+        from crawler import health, quota
+        self.assertIn("lookup", health.WALMART_JOBS); self.assertIn("lookup", quota.WALMART_JOBS)
+        self.fresh()
+        crashes = {"crashes": {"lookup": {"count": 2, "first": iso(1), "last": iso(0.01), "error": "x"}}}
+        inp = ci.inputs()
+        self.assertEqual(ci._next_work(inp, NOW, {}), ("lookup", [], []))
+        self.assertEqual(ci._next_work(inp, NOW, crashes), ("none", ["lookup"], []), "its input reads as done: what comes after it is next")
+        self.assertTrue(ci._lookup_turn(inp, NOW, {})); self.assertFalse(ci._lookup_turn(inp, NOW, crashes))
+        # the same from the outside: store prices wait for the limit, and the crashed lookup does not take their turn
+        self.write("store_prices/latest.json", {"store_id": "2266", "due": 900})
+        self.write("state/calls.json", {"hours": {NOW.strftime("%Y-%m-%dT%H"): {"store": 4500}}})
+        self.write("state/health.json", crashes)
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "none"); self.assertIn("work=store waits", text)
+
+    def test_a_full_ledger_does_not_keep_the_lookup_from_starting(self):
+        from crawler import quota
+        cfg = quota.config()
+        self.assertEqual(quota.need("lookup", cfg), 0, "it has its own allowance and lets the barcodes wait by itself")
+        self.assertIsNone(quota.blocked("lookup", {NOW.strftime("%Y-%m-%dT%H"): {"crawl": 4500}}, cfg, NOW))
+        self.assertIsNotNone(quota.blocked("store", {NOW.strftime("%Y-%m-%dT%H"): {"crawl": 4500}}, cfg, NOW))
+
+    def test_a_key_walmart_refuses_during_the_lookup_is_remembered_and_the_lookup_waits(self):
+        from crawler import health, lookup, quota
+        self.fresh()
+
+        def refused_run(wm_factory, cfg, now, walmart_room=None, want=None):
+            wm_factory(); ci._meter().spend()                                     # one call was made, and refused
+            res = {"checked": now.isoformat(timespec="seconds"), "status": "waiting", "walmart_error": "RuntimeError: HTTP 401 for /items?upc=1: unauthorized"}
+            self.write("lookup/latest.json", res)
+            return res
+        meter = quota.Meter(clock=lambda: NOW)
+        with mock.patch.object(lookup, "run", refused_run), mock.patch.object(ci, "_METER", meter):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "lookup")
+        self.assertIn("HTTP 401", self.health()["walmart"]["refused"]["error"], "not taken for a run in which Walmart answered")
+        self.assertEqual(o["alert"], "walmart-key")
+        later = NOW + timedelta(hours=4)                                          # due again after 3 hours, but the key is refused
+        with mock.patch.object(ci, "utcnow", lambda: later):
+            o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "none"); self.assertIn("lookup waits: Walmart refuses the key", text)
+
 
 class CallLimit(PlanBase):
     """Walmart's daily call limit (crawler/quota.py): a job waits for room, nothing is chained, nothing fails."""

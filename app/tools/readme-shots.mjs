@@ -1,13 +1,13 @@
 // readme-shots.mjs — the README's four screens (home with Recent, results, the item sheet, the tally), dark, at iPhone
 // 15/16 size, taken from the live site with its real price list (the synthetic fixture has made-up items).
-//   node tools/readme-shots.mjs [out-dir, default ../docs/screens] [--url https://sfb-value.forgetraining.workers.dev/]
+//   node tools/readme-shots.mjs [out-dir, default ../docs/screens] [--url https://sfb-barcode.forgetraining.workers.dev/]
 // CHROMIUM_EXECUTABLE points at a preinstalled Chromium; HTTPS_PROXY, when set, is used for the page's requests.
 import { chromium } from "playwright";
 import fs from "node:fs";
 import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 const argv = process.argv.slice(2);
 const urlAt = argv.indexOf("--url");
-const URL_ = urlAt >= 0 ? argv[urlAt + 1] : "https://sfb-value.forgetraining.workers.dev/";
+const URL_ = urlAt >= 0 ? argv[urlAt + 1] : "https://sfb-barcode.forgetraining.workers.dev/";
 const OUT = argv.find((a, i) => !a.startsWith("--") && argv[i - 1] !== "--url") || "../docs/screens";
 fs.mkdirSync(OUT, { recursive: true });
 const proxy = process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY } } : {};

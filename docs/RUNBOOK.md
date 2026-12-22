@@ -10,7 +10,7 @@ Each request carries four headers:
 Public key format accepted by the portal: base64 body only (no BEGIN/END lines).
 
 ## Deploying the pipeline Worker (phone-only)
-1. Cloudflare → Workers & Pages → Create → Continue with GitHub → select v3vermillion/sfb-valuation.
+1. Cloudflare → Workers & Pages → Create → Continue with GitHub → select v3vermillion/sfb-barcode (the repository's name since the rename; the Worker itself is still called `sfb-valuation`).
 2. Root directory: `pipeline`. Deploy command: `npx wrangler deploy` (default).
 3. Worker → Settings → Variables and Secrets → add (type Secret):
    - WM_PRIVATE_KEY — full PEM from password manager (BEGIN/END lines included)
@@ -20,7 +20,8 @@ Public key format accepted by the portal: base64 body only (no BEGIN/END lines).
      token (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained) for this repository only,
      permission *Actions: Read and write*, Expiration "No expiration" so it is created once ("Phone steps" below).
      Without it the watchdog does nothing; the schedule, the pipeline's own chaining and the weekly keepalive still start runs.
-   WM_KEY_VERSION=1, GH_REPO, GH_BRANCH and WATCHDOG_GAP_MIN are set in wrangler.toml.
+   WM_KEY_VERSION=1, GH_REPO (this repository: the watchdog starts its runs and the cron reads the lookup's answers
+   from its data-store branch), GH_BRANCH, WATCHDOG_GAP_MIN, STORE_ID and WM_DAILY_RESERVE are set in wrangler.toml.
 4. Redeploy (or push any commit) so secrets apply. `/watchdog?token=<ADMIN_TOKEN>&dry=1` shows what the watchdog sees.
 5. Nothing else to create: the Durable Object behind /v1/learned comes from the migration in wrangler.toml on the first
    deploy that carries it (2026-10-20). `/health` should show `LEARNED: true` and `STORE_ID: "2266"` (until 2026-10-20 the
@@ -34,13 +35,35 @@ Public key format accepted by the portal: base64 body only (no BEGIN/END lines).
   Returns `{ok:true, price, name, brand, upc, stock, listings[], checkedAt}` or `{ok:false, reason}`;
   429 when limited, 503 (`retry-after`) when Walmart throttles/fails or the bindings are missing.
   Local dev without bindings: set `ALLOW_UNLIMITED_DEV=1` in `.dev.vars` (never in production).
-- GET|POST /v1/learned — PUBLIC (no token): the volunteers' shared remembered matches (a barcode nothing knew, matched to a
-  Walmart item by a search by name on one phone). GET returns `{ok, count, learned:[{gtin, upc, title, n, at}]}` (newest
-  first, at most 5,000); POST `{gtin, upc, title}` adds a vote for the match (`forget: true` takes one back: the app's
-  Undo), rate limited 30/min per IP (PRICE_LIMITER). The table lives in the SQLite-backed Durable Object `Learned`
-  (`[[durable_objects.bindings]]` + `[[migrations]]` in wrangler.toml, created on deploy; the Free plan allows SQLite-backed
-  objects). Without the binding the route answers 503 and every phone keeps only its own matches.
-- GET /health?token=ADMIN_TOKEN — config check, never prints secret values (shows STORE_ID and whether LEARNED is bound)
+  It also answers 429 (`retry-after: 3600`, `daily: true`) once the Worker's own Walmart calls of the last 24 hours reach
+  `WM_DAILY_RESERVE` (500): no new call is made, cached answers still go out, and the app shows "Live price check
+  unavailable. Showing the saved price." Without the Durable Object binding no call is made (503).
+- GET /v1/calls — PUBLIC (no token): the Walmart calls this Worker made, `{"days": {"YYYY-MM-DD": n, ...}, "last24h": n}`
+  (UTC days, 45 kept; the last 24 hours are the current hour and the 24 before it, as the pipeline counts). Every Walmart
+  request of the Worker is counted before it is made (the live check and the token-gated routes below); an answer from
+  the edge cache is not a call.
+- POST /v1/unknown — PUBLIC (no token): `{gtins: [...]}` (20 at most; or `{gtin}`), barcodes a phone found nowhere. Each
+  must pass the barcode check (8, 12, 13 or 14 digits with a valid check digit; a store's 2-prefixed number is refused);
+  nothing else in the body is read; no Walmart call. 30 a minute per caller and 20 reports a minute in all. Answers
+  `{ok, stored, known}`. GET /v1/unknown returns what the daily lookup reads: `{ok, count, unknown: [{gtin, n, state}],
+  matches: [{gtin, upc, n}]}` (1,000 of each at most; `matches` are volunteers' matches no source has judged yet).
+- GET|POST /v1/learned — PUBLIC (no token). POST `{gtin, upc, title, tag}` is one phone's match of a barcode to a Walmart
+  item (`tag`: 8 to 64 hex digits the phone works out from a random number of its own and the barcode; `forget: true`
+  takes the phone's match back: the app's Undo), 30 a minute per caller. A match does not spread by itself. GET
+  returns only what may spread, `{ok, version, count, learned, found, names}`: `learned` holds `{gtin, kind: "match",
+  upc, title, why, at}` (`why`: the source whose product name the match agrees with, or "two volunteers") and
+  `{gtin, kind: "item", upc, id, title, why}` (Walmart lists the barcode under that item); `found` holds equivalents
+  (`{gtin, src, brand, name, quantity, est (cents), conf, tier, basis (the basis item's barcode), basis_id}`); `names`
+  holds a product name without a value. `?v=<version>` answers `{ok, version, same: true}` when nothing changed.
+  Everything lives in the SQLite-backed Durable Object `Learned` (`[[durable_objects.bindings]]` + `[[migrations]]` in
+  wrangler.toml; its tables are made by the class itself, so a new table needs no migration); every table is capped
+  (5,000 rows, oldest out; `calls` 45 days). Without the binding the routes answer 503 and every phone keeps only its
+  own matches.
+- GET /lookup?token=ADMIN_TOKEN[&sync=1] — the unknown-barcode store: rows per table and their caps, the Worker's Walmart
+  calls of the last 24 hours, where the pipeline's answers are read from and how far (`gen`, `seq`, `synced`); `sync=1`
+  reads the next answers now instead of at the next cron tick.
+- GET /health?token=ADMIN_TOKEN — config check, never prints secret values (shows STORE_ID, whether LEARNED is bound,
+  GH_REPO, ANSWERS: the address the lookup's answers are read from, and WM_DAILY_RESERVE)
 - GET /taxonomy?token=ADMIN_TOKEN — signed Walmart Taxonomy call; top-level departments
 - GET /taxonomy/<id>?token=ADMIN_TOKEN — children of one category node
 - GET /items/<id>?token=ADMIN_TOKEN&pages=N&raw=1 — test pull of product catalog for a node (read-only)
@@ -189,12 +212,39 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
 Walmart's terms allow 5,000 calls a day on the key. The pipeline counts every call it makes (every HTTP attempt, a 429
 or a retry included) in `state/calls.json` on the data-store branch, per UTC hour and kind of work, and stops before
 `per_day - reserve` (4,500) in any `window_hours` (24) in a row; the reserve (500) is left to the app's live check and
-manual probes, which the ledger cannot see. At the limit a crawl or a store-price pass saves what it has and waits; the
+manual probes, which the Worker counts itself (below). At the limit a crawl or a store-price pass saves what it has and waits; the
 gate's live check, the audit and sizing do not start without room for all of their calls. Nothing is chained and nothing
 alerts: the 30-minute peek reads the ledger and the run summary says "Walmart call limit: N of 4500 ... waits until about
 <time> UTC". `plan=status` prints calls per day for the last 14 days; the file's `days` object holds 45. To change the
-limit, edit `walmart_calls.per_day` or `reserve` (the owner's decision). The Worker's live check is not counted and has
-no daily cap of its own; Cloudflare's dashboard (Workers, sfb-valuation, Metrics, Subrequests by hostname) shows its calls.
+limit, edit `walmart_calls.per_day` or `reserve` (the owner's decision). The Worker counts its own calls and stops at
+the same reserve (since 2026-12-22: `WM_DAILY_RESERVE` in pipeline/wrangler.toml, kept equal to `reserve`; `GET /v1/calls`
+shows them per day; the weekly look of watch.yml, crawler/repair.py `_watch_calls`, adds them to the pipeline's days),
+so the two together stay under 5,000. The daily barcode lookup may use `lookup_per_day` (200) of
+the 4,500; when barcodes wait for a Walmart lookup the ledger says how many (`lookup_wants`) and every other job stops
+that many calls short of the limit, otherwise nothing is held back.
+
+### Unknown barcodes (crawler/lookup.py, `lookup` in data/schedule.json; docs/DECISIONS.md 2026-12-22)
+
+The app sends every barcode it finds nowhere to the Worker (the number only). The pipeline's last job, `lookup`, runs
+once a day (`plan=lookup` runs it by hand; it also takes the turn of a job that waits for Walmart's call limit):
+it reads `GET /v1/unknown` from the Worker (address: the `LIVE_CHECK_URL` repository variable, the one the app is built
+with; without it the job only says "no worker address"), looks each barcode up (the published list; Walmart by barcode
+inside its allowance; identify's monthly product files; the Open Facts API, no key; USDA's API only with the optional
+`FDC_API_KEY` secret) and judges volunteers' matches against the product name it found. On the data-store branch:
+`lookup/state.json` (every barcode followed, 4,000 at most), `lookup/latest.json` (the last run: counts, calls, notes,
+status `ok` | `waiting` | `unreachable` | `no worker address`) and the public log the Worker's cron reads
+(`lookup/answers.json` = `{gen, seq, page_size}`, `lookup/log/g<gen>-<page>.json`). The run summary has one line,
+"barcode lookup: N waiting at the Worker, N looked up (...)". Nothing alerts (the job raises no alert kind of its own): a
+source that is down, a full allowance or an unreachable Worker leaves the barcodes waiting and the job comes back in 3
+hours instead of 24. It is one of the jobs that call Walmart (`WALMART_JOBS` in crawler/health.py and crawler/quota.py):
+while Walmart refuses the key it waits like the others, a refusal met during its own calls is remembered
+(`walmart_error` in `lookup/latest.json`, `[walmart-key]`), and a lookup that crashes twice in a row is stepped over for
+6 hours. Walmart's daily limit never keeps it from starting: it has its own allowance and lets the barcodes wait. To see what phones are
+given: `GET /v1/learned`. To see whether the Worker follows the log: `/lookup?token=...` (`seq` equals
+`lookup/answers.json`'s `seq` within 20 minutes of a run, 60 answers a tick).
+Optional USDA key (the job works without it): on a phone, open api.data.gov/signup, enter a name and e-mail, copy the key
+from the e-mail; GitHub → the repository → Settings → Secrets and variables → Actions → New repository secret, name
+`FDC_API_KEY`, paste, Add secret.
 
 
 Publishing what is finished first: while the published prices are older than `stale_days`, a crawl that is paused at the limit
@@ -302,7 +352,8 @@ deploy. Owner actions, all from a phone or a browser:
    fingerprint). The next deploy writes it to `APP_URL/.well-known/assetlinks.json`; without it the TWA shows a browser bar.
    When Play's own signing replaces the upload key, add Play Console's fingerprint to the same array.
 4. Upload the .aab in Play Console. Listing needs: the privacy policy URL `APP_URL/privacy.html` (the app stores everything
-   on the phone; only the barcode leaves it, for the live check and the shared matches), the camera permission declared as
+   on the phone; only a barcode number leaves it: for the live check, for a barcode found nowhere, and with a match a
+   volunteer makes, which also carries the matched item's name and a tag that names nobody), the camera permission declared as
    "barcode scanning", icons (`app/public/icons/`) and screenshots (`docs/screens/`). Data safety: no personal data collected.
 5. Volunteers who installed from Chrome keep working; the Play app and the browser install share nothing (separate storage),
    so a phone should use one or the other.
@@ -316,7 +367,7 @@ snapshot and the equivalents table). After a pipeline run it deploys only when t
 deploy is verified by polling `build.json` and `db/current.json` for the new build; a failed deploy is run again once (retry.yml); after that mismatches open `[deploy-mismatch]`,
 failures `[deploy-failed]`, and a missing or rejected Cloudflare token opens `[cloudflare-token]` at once. Deploys queue rather than cancel each other. The pack version is `<snapshot>-<hash>`, so an
 equivalents refresh or a builder change reaches phones as a new version.
-Optional repository variable: APP_URL — the app's address (default `https://sfb-value.forgetraining.workers.dev`); change it
+Optional repository variable: APP_URL — the app's address (default `https://sfb-barcode.forgetraining.workers.dev`); change it
 when the Worker moves to the food bank's account and custom domain.
 Required repository secrets (Settings → Secrets and variables → Actions):
 - CLOUDFLARE_API_TOKEN — API token with "Workers Scripts: Edit" (Cloudflare dashboard → My Profile → API Tokens → Edit Cloudflare Workers template)
@@ -329,7 +380,7 @@ If none is published yet the workflow builds the synthetic 760k fixture (nothing
 and Recent items priced from it are dropped when a real price list opens).
 Manual run: Actions → deploy-app → Run workflow → data = auto | fixture | snapshot, deploy = true/false.
 
-After the first deploy the app is at `https://sfb-value.<account>.workers.dev` (rename or add a custom domain in the
+After the first deploy the app is at `https://sfb-barcode.<account>.workers.dev` (rename or add a custom domain in the
 Cloudflare dashboard). Volunteers open it once online and "Add to Home Screen"; everything then works offline.
 The app checks `db/current.json` on each launch and downloads a new snapshot in the background: food and essentials always, the other departments as the volunteer's download choice allows (Settings › Prices; by default only on a reported Wi-Fi or after "Download now", docs/DECISIONS.md 2026-12-22). It shows the price date,
 turns the banner amber after 40 days without new prices and red after 60 (the list is rebuilt monthly), with an "Update now" button; it asks the browser for

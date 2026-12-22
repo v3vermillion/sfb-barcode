@@ -330,35 +330,40 @@ def group_value(scored, base, pack):
     return round(med * base * pack, 2), basis, len(group), has_store_brand
 
 
-def match():
-    pub = store.ROOT / "build" / "published" / "items.jsonl.gz"
-    cand = store.ROOT / "build" / "candidate" / "items.jsonl.gz"
-    src = pub if store.jsonl_exists(pub) else cand
-    wm = [r for r in store.iter_jsonl_gz(src) if r.get("unit_price") and r.get("base_unit")
-          and "placeholder" not in (r.get("flags") or []) and not r.get("price_withheld")]
-    wm_upcs = {r["upc"] for r in store.iter_jsonl_gz(src) if r.get("upc")}
-    index = defaultdict(list)
-    tok_of = {}
-    for i, r in enumerate(wm):
-        tk = tokens(r["name"], r.get("brand"))
-        tok_of[i] = tk
-        for t in tk:
-            index[t].append(i)
-    df = Counter({t: len(v) for t, v in index.items()})
+class Matcher:
+    """The equivalents rules over the Walmart rows of one snapshot: an index of the rows that carry a unit price, and
+    one(product) -> the equivalent for a product Walmart does not list. match() below runs it over the monthly product
+    files; the daily barcode lookup (crawler/lookup.py) runs it for single barcodes, so both value a product the same way."""
 
-    out, stats = [], Counter()
-    others = other_store_brands()
-    tiers = store_tier_factors(wm)
-    for p in store.iter_jsonl_gz(OUT / "products_us.jsonl.gz"):
-        if p["upc"] in wm_upcs:
-            stats["exact_in_walmart"] += 1; continue
+    def __init__(self, rows):
+        self.wm, self.upcs = [], set()
+        for r in rows:
+            if r.get("upc"):
+                self.upcs.add(r["upc"])
+            if (r.get("unit_price") and r.get("base_unit") and "placeholder" not in (r.get("flags") or [])
+                    and not r.get("price_withheld")):
+                self.wm.append(r)
+        self.index = defaultdict(list)
+        self.tok_of = {}
+        for i, r in enumerate(self.wm):
+            tk = tokens(r["name"], r.get("brand"))
+            self.tok_of[i] = tk
+            for t in tk:
+                self.index[t].append(i)
+        self.df = Counter({t: len(v) for t, v in self.index.items()})
+        self.others = other_store_brands()
+        self.tiers = store_tier_factors(self.wm)
+
+    def one(self, p):
+        """("unparseable" | "no_equivalent" | "matched", record or None) for a product {upc, name, brand, quantity}."""
+        wm, df, index, tok_of = self.wm, self.df, self.index, self.tok_of
         size, unit, pack = parse_quantity(p["quantity"] or p["name"])
         base, dim = to_base(size, unit)
         pt = tokens(p["name"], p["brand"])
         if not pt or not base:
-            stats["unparseable"] += 1; continue
+            return "unparseable", None
         brand = (p["brand"] or "").lower()
-        other_store = brand in others
+        other_store = brand in self.others
         cands = set()
         for t in sorted(pt, key=lambda t: df.get(t, 0))[:3]:
             if df.get(t, 0) and df[t] < 20000:
@@ -379,22 +384,41 @@ def match():
             if j >= 0.45:
                 scored.append((j, r))
         if not scored:
-            stats["no_equivalent"] += 1; continue
+            return "no_equivalent", None
         price, best, n_group, has_store_brand = group_value(scored, base, pack or 1)
         factor = None
         if other_store and not has_store_brand:
-            factor = tiers.get((best.get("cat"), best.get("base_unit")), STORE_TIER_DEFAULT)
+            factor = self.tiers.get((best.get("cat"), best.get("base_unit")), STORE_TIER_DEFAULT)
             price = round(price * factor, 2)
-            stats["store_tier_applied"] += 1
         best_score = scored[0][0]
         conf = "high" if best_score >= 0.7 else "medium" if best_score >= 0.55 else "low"
-        stats[f"matched_{conf}"] += 1
+        return "matched", {"upc": p["upc"], "name": p["name"], "brand": p["brand"], "quantity": p["quantity"],
+                           "base_qty": base, "base_unit": dim, "pack": pack or 1, "est_price": price,
+                           "basis_id": best["id"], "basis_name": best["name"], "basis_price": best["price"], "basis_count": n_group,
+                           "store_brand_factor": factor, "confidence": conf, "score": round(best_score, 3)}
+
+
+def snapshot_path():
+    """The snapshot the equivalents are matched against: the published one, or the candidate before the first publish."""
+    pub = store.ROOT / "build" / "published" / "items.jsonl.gz"
+    return pub if store.jsonl_exists(pub) else store.ROOT / "build" / "candidate" / "items.jsonl.gz"
+
+
+def match():
+    m = Matcher(store.iter_jsonl_gz(snapshot_path()))
+    out, stats = [], Counter()
+    for p in store.iter_jsonl_gz(OUT / "products_us.jsonl.gz"):
+        if p["upc"] in m.upcs:
+            stats["exact_in_walmart"] += 1; continue
+        status, rec = m.one(p)
+        if not rec:
+            stats[status] += 1; continue
+        if rec["store_brand_factor"] is not None:
+            stats["store_tier_applied"] += 1
+        stats[f"matched_{rec['confidence']}"] += 1
         if p.get("source") == "usda":
             stats["matched_usda"] += 1
-        out.append({"upc": p["upc"], "name": p["name"], "brand": p["brand"], "quantity": p["quantity"],
-                    "base_qty": base, "base_unit": dim, "pack": pack or 1, "est_price": price,
-                    "basis_id": best["id"], "basis_name": best["name"], "basis_price": best["price"], "basis_count": n_group,
-                    "store_brand_factor": factor, "confidence": conf, "score": round(best_score, 3)})
+        out.append(rec)
     n = store.write_jsonl_gz(OUT / "equivalents.jsonl.gz", out)
     store.write_json(OUT / "equivalents_stats.json", dict(stats))
     print(f"equivalents: {n}  {dict(stats)}")

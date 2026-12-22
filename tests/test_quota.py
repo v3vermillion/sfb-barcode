@@ -226,5 +226,72 @@ class CrawlStops(Base):
             self.assertEqual(self.crawl.close_done(), [], "a finished run is left alone")
 
 
+class LookupAllowance(Base):
+    """The daily barcode lookup (crawler/lookup.py) has a small allowance of its own inside the same limit."""
+    CFG = {"lookup_per_day": 200}
+
+    def test_the_allowance_is_inside_the_limit_and_off_without_the_setting(self):
+        q = self.quota
+        self.assertEqual(q.config({})["lookup_per_day"], 0)
+        self.assertEqual(json.loads(q.SCHEDULE.read_text())["walmart_calls"]["lookup_per_day"], 200)
+        c = q.config(self.CFG)
+        self.assertEqual((c["limit"], c["lookup_per_day"], c["lookup_wants"]), (4500, 200, 0))
+        self.assertEqual(q.config({"per_day": 100, "reserve": 50, "lookup_per_day": 999})["lookup_per_day"], 50, "never more than the limit")
+        self.assertIn("lookup", q.KINDS)
+        hours = {"2026-12-22T10": {"crawl": 1000, "lookup": 150}}
+        self.assertEqual(q.room(hours, c, T0, "lookup"), 50, "what is left of its 200")
+        self.assertEqual(q.room(hours, c, T0), 3350, "nothing waits: nothing is held back from the other jobs")
+        self.assertEqual(q.room({"2026-12-22T10": {"crawl": 4480}}, c, T0, "lookup"), 20, "and never past the limit")
+        self.assertEqual(q.room(hours, q.config({}), T0, "lookup"), 0)
+
+    def test_calls_the_lookup_waits_to_make_are_kept_back_from_the_other_jobs(self):
+        q = self.quota
+        c = q.config(self.CFG, wants=120)
+        hours = {"2026-12-22T10": {"crawl": 4300}}
+        self.assertEqual(q.held(hours, c, T0), 120); self.assertEqual(q.room(hours, c, T0), 80); self.assertEqual(q.room(hours, c, T0, "lookup"), 200)
+        self.assertEqual(q.held({"2026-12-22T10": {"lookup": 150}}, c, T0), 50, "only what is left of the allowance")
+        self.assertEqual(q.held(hours, q.config(self.CFG, wants=5000), T0), 200)
+        self.assertIn(", 120 for the daily barcode lookup", q.blocked("crawl", hours, c, T0))
+        self.assertIn("Walmart call limit: 4300 of 4500 calls used in the last 24 hours", q.blocked("crawl", hours, c, T0))
+        self.assertIsNone(q.blocked("crawl", hours, q.config(self.CFG), T0), "with nothing waiting the crawl has its room")
+        # a crawl's meter stops that many calls short; the lookup's meter then finds its room
+        m = self.quota.Meter(cfg=c, kind="crawl", clock=lambda: self.now, hours={"2026-12-22T10": {"crawl": 4378}})
+        m.cfg["lookup_wants"] = 120
+        m.spend(); m.spend()
+        with self.assertRaises(wm.DailyLimit) as e:
+            m.spend()
+        self.assertIn("120 of them kept for the daily barcode lookup", str(e.exception)); self.assertEqual(m.spent, 2)
+        m.kind = "lookup"
+        for _ in range(120):
+            m.spend()
+        with self.assertRaises(wm.DailyLimit):
+            m.spend()                                                    # the limit itself
+        self.assertEqual(q.used(m.hours, T0), 4500)
+
+    def test_the_lookup_stops_at_its_allowance_while_the_other_jobs_go_on(self):
+        m = self.meter(self.CFG, kind="lookup", hours={"2026-12-22T10": {"lookup": 198}})
+        m.spend(); m.spend()
+        with self.assertRaises(wm.DailyLimit) as e:
+            m.spend()
+        self.assertIn("the barcode lookup's 200 Walmart calls", str(e.exception))
+        m.kind = "crawl"; m.spend()
+        self.assertEqual(self.quota.by_day(m.hours)["2026-12-22"], {"total": 201, "lookup": 200, "crawl": 1})
+        self.assertIn(" lookup ", self.quota.table(m.hours, days=1, now=T0).splitlines()[0], "the calls-per-day table has its column")
+
+    def test_the_waiting_count_travels_in_the_ledger_file(self):
+        m = self.meter(self.CFG, kind="lookup", hours={})
+        m.want(37); m.save()
+        self.assertEqual(self.store.read_json(self.quota.path())["lookup_wants"], 37)
+        self.assertEqual(self.quota.lookup_wants(), 37)
+        again = self.quota.Meter(clock=lambda: self.now)                  # the next run: settings and the count from the files
+        self.assertEqual((again.wants, again.cfg["lookup_wants"], again.cfg["lookup_per_day"]), (37, 37, 200))
+        self.assertEqual(self.quota.config()["lookup_wants"], 37)
+        again.want(0); again.save()
+        self.assertNotIn("lookup_wants", self.store.read_json(self.quota.path()))
+        self.assertEqual(self.quota.lookup_wants(), 0)
+        self.store.write_json(self.quota.path(), {"hours": {}, "lookup_wants": "many"})
+        self.assertEqual(self.quota.lookup_wants(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -70,8 +70,8 @@ CONFIG_FILES = (DATA / "gates.json", DATA / "sentinels.json", DATA / "categories
 SCHEDULE_DEFAULTS = {"full_every_days": 30, "core_every_days": 30, "audit_every_days": 7, "identify_every_days": 30,
                      "sizing_every_days": 30, "stale_days": 45, "budget_min": 300,
                      "rollback_pause_days": 7, "hold_recrawl_days": 7}
-KINDS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "identify", "store", "none")
-PLANS = ("continue", "full", "core", "approve", "identify", "audit", "size", "status", "peek", "finish", "rollback", "store")
+KINDS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "identify", "store", "lookup", "none")
+PLANS = ("continue", "full", "core", "approve", "identify", "audit", "size", "status", "peek", "finish", "rollback", "store", "lookup")
 # gates.json statuses that mean "held, waiting for a decision" (new qa: hold; old qa: needs_review / awaiting_approval)
 HOLD_STATUSES = ("hold", "needs_review", "awaiting_approval")
 CANDIDATE_STATES = ("built", "needs_review", "awaiting_approval")
@@ -180,6 +180,8 @@ def schedule():
             cfg[k] = v
     if isinstance(raw.get("refresh"), dict):
         cfg["refresh"] = raw["refresh"]
+    if isinstance(raw.get("lookup"), dict):
+        cfg["lookup"] = raw["lookup"]       # the daily barcode lookup (crawler/lookup.py config() validates it)
     return cfg
 
 
@@ -263,7 +265,7 @@ def inputs():
     """Everything decide() needs, read from the store (missing or unreadable files become None)."""
     files = {"state": _state_path(), "manifest": _manifest_path(), "sizing": _sizing_path(), "audit": _audit_path(),
              "gates": _gates_path(), "identify": _identify_path(), "store_prices": _store_prices_path(),
-             "cadence": _cadence_path()}
+             "cadence": _cadence_path(), "lookup": store.ROOT / "lookup" / "latest.json"}
     objs, status = {}, {}
     for k, p in files.items():
         objs[k], status[k] = _load(p)
@@ -438,7 +440,7 @@ def due_departments(manifest, cadence, cfg, scope, now, held=None):
 
 
 def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_hash=None, identify_latest=None,
-           departments=None, store_latest=None, cadence=None, scope=None):
+           departments=None, store_latest=None, cadence=None, scope=None, lookup_latest=None):
     """Pure: pick the one kind of work the next run should do.
 
     Inputs are the parsed JSON files (or None when missing/unreadable): state/run.json, build/published/manifest.json,
@@ -447,7 +449,7 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
     identify_latest (identify/latest.json, written by the identify plan), departments (ids that sizing must cover).
     Missing or unreadable inputs bias towards doing work, never towards "none".
 
-    Returns one of: size, crawl, build, recheck, start-full, start-refresh, start-core, audit, identify, store, none
+    Returns one of: size, crawl, build, recheck, start-full, start-refresh, start-core, audit, identify, store, lookup, none
     (ci.KINDS).
      1. crawling: "size" when sizing is missing/stale, else "crawl"
      2. crawled: "build"
@@ -473,7 +475,11 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
      6. "identify" when a manifest exists and identify/latest.json is missing or older than identify_every_days
      7. "store" when a manifest exists and store prices are due (crawler/storeprice.due: rows left from the last pass,
         or the day the first row of the list comes due again, next_due); data/store.json absent: never
-     8. "none"
+     8. "lookup" when a manifest exists, data/schedule.json has a `lookup` block and the daily lookup of the barcodes
+        the app found nowhere is due (crawler/lookup.due: lookup/latest.json older than lookup.every_hours, or
+        waiting_retry_hours after a run that left barcodes waiting). It also takes the turn of a job that waits for
+        Walmart's call limit (_peek, _continue): behind a crawl it would otherwise not run for weeks
+     9. "none"
     """
     cfg = {**SCHEDULE_DEFAULTS, **(cfg or {})}
     state = state if isinstance(state, dict) else None
@@ -537,13 +543,22 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
         return "identify"
     if manifest is not None and storeprice.due(store_latest, now):
         return "store"
+    if lookup_due(cfg, lookup_latest, now):
+        return "lookup"                         # the daily barcode lookup (crawler/lookup.py): after everything else
     return "none"
+
+
+def lookup_due(cfg, lookup_latest, now):
+    """True when data/schedule.json has a `lookup` block and the daily barcode lookup is due (lookup/latest.json)."""
+    from . import lookup
+    return isinstance((cfg or {}).get("lookup"), dict) and lookup.due(lookup_latest, cfg["lookup"], now)
 
 
 def decide_from(inp, now=None):
     return decide(inp["state"], inp["manifest"], inp["sizing"], inp["audit"], inp["gates"], inp["cfg"], now or utcnow(),
                   current_hash=inp["config_hash"], identify_latest=inp["identify"], departments=inp["departments"],
-                  store_latest=inp.get("store_prices"), cadence=inp.get("cadence"), scope=inp.get("scope"))
+                  store_latest=inp.get("store_prices"), cadence=inp.get("cadence"), scope=inp.get("scope"),
+                  lookup_latest=inp.get("lookup"))
 
 
 def due_now(inp, now):
@@ -680,6 +695,8 @@ def _around(inp, work, now):
         inp["identify"] = {"refreshed": stamp}
     elif work == "store":
         inp["store_prices"] = {"due": 0, "next_due": "9999-12-31"}
+    elif work == "lookup":
+        inp["lookup"] = {"status": "stepped-over", "checked": stamp}
     elif work in health.RUN_JOBS and isinstance(inp.get("manifest"), dict):
         inp["state"] = None
         inp["manifest"] = {**inp["manifest"], "rolled_back_at": stamp}
@@ -1489,6 +1506,12 @@ def _peek(inp, now):
         print(f"{job} waits: {why}")
         summary(why)
     wait = _quota_blocked(work, now)
+    if wait and _lookup_turn(inp, now, h):
+        # the daily barcode lookup takes the turn of a job that waits for Walmart's limit (it has its own small
+        # allowance, crawler/quota.py): behind a crawl it would otherwise wait for weeks
+        print(f"work={work} waits: {wait}")
+        summary(wait)
+        work, wait = "lookup", None
     if wait:
         print(f"work={work} waits: {wait}")
         summary(wait)
@@ -1567,6 +1590,39 @@ def _store(budget_min, wm=None):
     return res.get("status")
 
 
+def _lookup_turn(inp, now, h):
+    """True when the daily barcode lookup may take the turn of a job that waits for Walmart's daily call limit: a price
+    list is published, the lookup is due, it did not crash twice in a row and Walmart is not refusing the key."""
+    return bool(inp.get("manifest") and lookup_due(inp["cfg"], inp.get("lookup"), now)
+                and not health.stepped_over(h, "lookup", now) and not _walmart_wait("lookup", now, h))
+
+
+def _lookup():
+    """The daily lookup of the barcodes the app found nowhere (crawler/lookup.py). Its Walmart calls are counted as kind
+    `lookup` inside their own allowance; with no room the barcodes wait and the ledger says how many, so the next crawl
+    leaves that much room. Walmart refusing the key is remembered like any job's (health.refused): the barcodes wait."""
+    from . import lookup
+    meter = _meter()
+
+    def client():
+        wm = _wm()
+        _kind(wm, "lookup")
+        return wm
+
+    res = lookup.run(client, schedule().get("lookup"), utcnow(), want=meter.want,
+                     walmart_room=lambda: quota.room(meter.hours, meter.cfg, utcnow(), "lookup"))
+    meter.save()
+    store.checkpoint("barcode lookup")
+    summary(lookup.summary_line(res))
+    err = res.get("walmart_error")
+    if err and health.is_refusal(err):
+        health.refused(_h(), err, utcnow())
+        _RUN["refused"] = True
+    elif err:
+        _RUN["throttled"] = True    # Walmart stopped the lookups: this run is no proof that Walmart answers again
+    return res
+
+
 def finished_first(state, manifest, cfg, now):
     """Under Walmart's daily call limit a crawl of every department takes days. While the published prices are older
     than `stale_days`, a crawl that is paused at the limit between two departments ends there, so what it has finished
@@ -1608,6 +1664,11 @@ def _continue(budget_min):
     if health.archive_due(h, (inp["manifest"] or {}).get("version"), now):
         _archive_published(retry=True)           # the release copy of the live snapshot failed earlier: upload it now
     wait = _quota_blocked(work, now)
+    if wait and _lookup_turn(inp, now, h):
+        summary(wait)                    # the job waits for Walmart's limit; the daily barcode lookup takes its turn
+        work, wait = "lookup", None
+        _RUN["work"] = work
+        set_out("work", work)
     if wait:
         # Walmart's daily call limit (crawler/quota.py): the job waits, nothing is chained, and the ledger is written so
         # the next peek can read it without a checkout
@@ -1633,6 +1694,8 @@ def _continue(budget_min):
         _identify()
     elif work == "store":
         _store(budget_min)
+    elif work == "lookup":
+        _lookup()
     else:
         summary("Nothing to do.")
     return work
@@ -1677,6 +1740,8 @@ def main(argv=None):
             _rollback(a.rollback_to)
         elif a.plan == "store":
             _store(budget)
+        elif a.plan == "lookup":
+            _lookup()
         if a.plan not in ("peek", "status"):
             _size_watch()
             _ended_well(utcnow(), a.plan)

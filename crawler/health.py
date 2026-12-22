@@ -44,7 +44,7 @@ REPEAT_BEFORE_ALERT = 2     # crawls in a row that end with the same department 
                             # (1 = at the first; then a passing blip on Walmart's side opens an issue as well)
 ARCHIVE_ALERT_AFTER = 4     # failed uploads of one snapshot (RETRY_HOURS apart) before [snapshot-archive] opens
 # the jobs that call Walmart (crawler/quota.py WALMART_JOBS, kept equal by a test)
-WALMART_JOBS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "store")
+WALMART_JOBS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "store", "lookup")
 # jobs tied to the run in state/run.json: stepping over one parks the run, it never starts another crawl in its place
 RUN_JOBS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh")
 
