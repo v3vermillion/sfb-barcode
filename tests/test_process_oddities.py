@@ -74,6 +74,23 @@ class CarriedRows(Base):
         self.assertIsNone(self.judge(prev(11, "Purina Dog Chow, 44 lb", 155.0, online_price=140.0, **shelf)))
         self.assertEqual(self.judge(prev(12, "Purina Dog Chow, 44 lb", 140.0, online_price=180.0, **shelf)), "consumable_over_cap")
 
+    def test_a_bundle_listing_is_judged_under_the_name_walmart_gave_it(self):
+        # normalize() judged "(2 pack) The Dodo: ..." with its wrapper; the row carries the item inside. Judged again
+        # without the wrapper, "The Dodo: ..." read as the title of a film: 19 bundle rows left the list as "media"
+        for i, name, brand, n, price, kw in (
+                (13511966048, "The Dodo: Adjustable Blue Mesh Dog Harness - Large", "The Dodo", 2, 13.99, dict(dept="Pets", path="Home Page/Pets/Dogs/Dog Collars, Leashes & Harnesses", cat="19")),
+                (5008812250, "Star Wars: The Mandalorian The Black Series Koska Reeves Kids Toy Action Figure for Boys and Girls", "Star Wars", 2, 26.04,
+                 dict(dept="Toys", path="Home Page/Toys/Action Figures", cat="24")),
+                (15322674609, "Copper Compression PRO+ Performance Full Arm Sleeve: Compression for Tendonitis, Arthritis", "Copper Compression", 2, 14.88,
+                 dict(dept="Health and Medicine", path="Home Page/Health and Medicine/Home Health Care/Braces & Supports", cat="13"))):
+            r = prev(i, name, price, brand=brand, flags=["no_size", "pack_listing", "carried_over"], listing_pack=n, listing_price=round(price * n, 2), **kw)
+            before = dict(r, flags=list(r["flags"]))
+            self.assertIsNone(self.judge(r), name); self.assertEqual(r, before)
+            from crawler.normalize import junk_reason
+            item = {"name": name, "brandName": brand, "categoryPath": r["path"], "upc": r["upc"], "salePrice": price, "size": True}
+            self.assertEqual(junk_reason(item, r["dept"], self.cfg, self.depts[r["dept"]].get("consumable", True), price=price), "media",
+                             "the name inside the wrapper alone is what the media rule reads as a title")
+
     def test_rows_already_judged_or_outside_the_scope_are_left(self):
         named = prev(13, "(name not provided)", 4.0, brand="RAGÚ", flags=["placeholder"], listed_name="RAGU'")
         before = dict(named, flags=list(named["flags"]))

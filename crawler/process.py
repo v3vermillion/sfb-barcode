@@ -290,7 +290,11 @@ def rejudge_carried(r, dept, cfg):
     unit = r["online_price"] if "store_price" in fl and isinstance(r.get("online_price"), (int, float)) and r["online_price"] > 0 else r["price"]
     # the listing's size field is not carried, so "food_without_upc_or_size" is never re-judged ("size": True)
     name = r.get("listed_name") or r.get("name")       # what Walmart called it, not the name a placeholder was given
-    item = {"name": name, "brandName": r.get("brand"), "categoryPath": r.get("path"), "upc": r.get("upc"),
+    # normalize() judged the listing under the name Walmart gave it, the "(N pack)" wrapper of a bundle listing included,
+    # and only the placeholder rules on the name inside: "(2 pack) The Dodo: ... Dog Harness" is no title of a film
+    n = r.get("listing_pack") if "pack_listing" in fl else None
+    listed = f"({n} pack) {name}" if isinstance(n, int) and n > 1 else name
+    item = {"name": listed, "brandName": r.get("brand"), "categoryPath": r.get("path"), "upc": r.get("upc"),
             "salePrice": unit, "size": True}
     why = junk_reason(item, dept["name"], cfg, dept.get("consumable", True), price=unit)
     if why:
