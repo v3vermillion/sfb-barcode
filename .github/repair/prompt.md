@@ -19,7 +19,8 @@ The message that started you names the alert issue, the attempt number and the b
 
 ### A. It can be fixed in the repository
 
-- Work on the branch named in your start message (create it from `main`). Fix the cause, not the symptom. Add a test
+- Work on the branch named in your start message (create it from `main`; if it already exists on GitHub, an earlier
+  session was cut off before it finished: continue from what that branch holds). Fix the cause, not the symptom. Add a test
   that fails without the fix, in a NEW file (`tests/test_repair_<issue>_<attempt>.py` or
   `app/tests/repair-<issue>-<attempt>.test.mjs`); leave every existing test file as it is. Add a dated entry to
   `docs/DECISIONS.md` when the fix is a decision.

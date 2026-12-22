@@ -27,7 +27,8 @@ An alert starts `.github/workflows/repair.yml`: `crawler/repair.py` (plain code)
 Claude Code session on the owner's Claude plan (scheduled task `SFB repair`, secret `CLAUDE_ROUTINE_TOKEN`; no money is spent), which follows
 `.github/repair/prompt.md` and opens a `claude/repair-<issue>-<attempt>` pull request. The `land` job merges it only when the tests pass and the
 change stays inside what data/repair.json allows; otherwise the owner is mentioned. Two attempts per alert, a merged fix that makes things worse
-is reverted, `watch.yml` follows up daily and looks weekly at Walmart calls per day and a stopped pipeline. The owner is mentioned only for
+is reverted, a session the Claude plan's usage limit cut off (it ends with no pull request and no answer) is not an attempt and is started again after the reset,
+`watch.yml` follows up every six hours and looks weekly at Walmart calls per day and a stopped pipeline. The owner is mentioned only for
 money, a credential only they can create, a Walmart decision, or a fix that may not merge by itself. `enabled` in data/repair.json switches it.
 
 ## What the owner decides (everything else is automatic)

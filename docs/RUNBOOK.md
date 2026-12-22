@@ -192,7 +192,7 @@ No alert waits for a person unless it is theirs (docs/DECISIONS.md 2026-12-22). 
 `repair.yml`; `python -m crawler.repair plan --issue N` decides (run an attempt, wait, revert, mention the owner) and an
 attempt is one Claude Code session on the owner's Claude plan, started through the scheduled task `SFB repair`
 (claude.ai/code/routines). It costs no money. The session opens a pull request from `claude/repair-<issue>-<attempt>`;
-when the test suites finish on it, the `land` job merges it or mentions the owner. `watch.yml` follows up daily and
+when the test suites finish on it, the `land` job merges it or mentions the owner. `watch.yml` follows up every six hours and
 looks weekly at Walmart calls per day and at a stopped pipeline.
 
 - Switch: `enabled` in data/repair.json. Off: no session starts and nobody is told; alerts stay open issues.
@@ -203,8 +203,10 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
   merged, pr (waiting for the owner), failed, no_change, owner, reverted, revert_failed, unstarted, mention.
 - What may merge without the owner: only files in `auto_paths`, never `owner_paths` or `owner_json_keys`, no existing
   test file (`test_paths`), code (`code_paths`) only with a new test file, within `max_files` and `max_lines` in data/repair.json. `python -m crawler.repair gate` prints the decision for the working tree.
-- Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that says nothing for `stale_hours`
-  counts as failed.
+- Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that opened a pull request and then says
+  nothing for `stale_hours` counts as failed. A session that ends with nothing to show (no pull request, no answer) was
+  cut off, most likely by the Claude plan's usage limit: it is recorded as `lost`, counts as no attempt and is started
+  again, at once the first time and then once every `lost_wait_hours`; after `lost_max` of them it counts.
 - By hand: Actions, repair, Run workflow, issue number. Actions, watch, Run workflow for the weekly look.
 - New alert kinds from the weekly look: `[calls-over-limit]`, `[pipeline-stopped]`.
 
