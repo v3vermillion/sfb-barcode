@@ -51,7 +51,7 @@ BRANCH = re.compile(r"^claude/repair-(\d+)-(\d+)$")
 FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/{id}/fire"
 DEFAULTS = {
     "enabled": False, "routine_id": "", "max_attempts": 2, "runs_per_month": 20,
-    "stale_hours": 6, "check_after_hours": 48, "check_after_hours_max": 336, "revert_window_hours": 72,
+    "stale_hours": 6, "lost_max": 8, "lost_wait_hours": 24, "check_after_hours": 48, "check_after_hours_max": 336, "revert_window_hours": 72,
     "worse_kinds": ["tests-failed", "pipeline-failed", "deploy-failed", "deploy-mismatch", "search-gold"],
     # kinds whose condition is only looked at again after days: a fix or a "no change" is not judged before this many hours
     "slow_kinds": {"gates-hold": 240, "crawl-truncated": 240, "calls-over-limit": 192, "pipeline-stopped": 192, "stale-prices": 72},
@@ -165,12 +165,17 @@ def ledger(comments):
     return out
 
 
-def state(entries, now, cfg, prs=None, key=None):
+def state(entries, now, cfg, prs=None, key=None, tried=None):
     """What the record says about a problem. `prs`: {number: "open" | "merged" | "closed"} for pull requests it names.
+    `tried`: the attempt numbers that opened a pull request (None: not known: every silent end counts as failed).
 
     failed       attempts that are over without fixing it (failed, reverted, crashed, a pull request the owner closed,
                  a fix or a "nothing to change" the alert outlived)
     busy         an attempt is running now (started less than stale_hours ago)
+    cut          the attempt whose session ended without a pull request or a word: it was cut off, most likely by the
+                 Claude plan's usage limit (owner, 2026-12-22: that is not an attempt; wait for the reset and try
+                 again). `lost`/`lost_at`: how many sessions of this alert ended so, and when the last was recorded;
+                 past lost_max the next one counts as failed, since a limit resets within a week
     waiting      "owner" (a pull request or a question is with the owner) or "check" (a merged fix, or a "nothing to
                  change", has not had its time: check_after_hours, and for a kind in slow_kinds at least its hours)
     """
@@ -178,12 +183,13 @@ def state(entries, now, cfg, prs=None, key=None):
     last = {}
     for e in entries:
         if isinstance(e.get("attempt"), int) and e["attempt"] > 0:
-            if e["state"] == "unstarted":
-                last.pop(e["attempt"], None)                  # the session was refused before it began: not an attempt
+            if e["state"] in ("unstarted", "lost"):
+                last.pop(e["attempt"], None)                  # refused before it began, or cut off: not an attempt
             else:
                 last[e["attempt"]] = e
     floor = float((cfg.get("slow_kinds") or {}).get(key, 0))
-    failed, busy, waiting, merged = 0, False, None, None
+    failed, busy, waiting, merged, cut = 0, False, None, None, None
+    lost = [e for e in entries if e["state"] == "lost"]
 
     def had_its_time(e, at):
         hours = min(max(float(e.get("check_after_hours") or cfg["check_after_hours"]), floor), max(cfg["check_after_hours_max"], floor))
@@ -194,8 +200,10 @@ def state(entries, now, cfg, prs=None, key=None):
         if st == "started":
             if now - at < timedelta(hours=cfg["stale_hours"]):
                 busy = True
+            elif tried is not None and n not in tried and len(lost) < cfg["lost_max"]:
+                cut = n                                       # no pull request, no word: cut off, not an attempt
             else:
-                failed += 1                                   # the run died without a word
+                failed += 1                                   # its pull request never passed, or it keeps dying
         elif st in ("failed", "reverted"):
             failed += 1
         elif st == "pr":
@@ -217,20 +225,22 @@ def state(entries, now, cfg, prs=None, key=None):
             else:
                 waiting = waiting or "check"
     return {"attempts": len(last), "failed": failed, "busy": busy, "waiting": waiting, "merged": merged, "last": last,
+            "cut": cut, "lost": len(lost), "lost_at": (_ts(lost[-1].get("at")) or now) if lost else None,
             "mentions": {e.get("why") for e in entries if e["state"] == "mention"},
             "reverts": {e.get("sha") for e in entries if e["state"] in ("reverted", "revert_failed")}}
 
 
-def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
+def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None, tried=None):
     """One decision for one alert issue. No side effects.
 
     `merges`: repair merges on main, newest first: {"sha", "issue", "at", "reverted": bool}.
+    `tried`: the attempt numbers of this alert that opened a pull request (see state()).
     Returns {"action", "why", ...}: run (attempt) | revert (sha) | mention (why: owner-kind | attempts | usage)
-    | wait | none.
+    | lost (attempt: its session was cut off; it is recorded and does not count) | wait | none.
     """
     key = alerts.key_of(issue.get("title"))
     entries = ledger(comments)
-    s = state(entries, now, cfg, prs, key)
+    s = state(entries, now, cfg, prs, key, tried)
     if issue.get("state") == "closed":
         return {"action": "none", "why": "the alert has cleared"}
     if not key:
@@ -258,6 +268,9 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
                 return {"action": "revert", "sha": m["sha"], "of_issue": m.get("issue"),
                         "why": f"opened {(born - mt).total_seconds() / 3600:.1f} h after repair {m['sha'][:9]} was merged"}
             break
+    if s["cut"]:
+        return {"action": "lost", "attempt": s["cut"],
+                "why": "its session ended without a pull request or an answer, most likely at the Claude plan's usage limit"}
     if s["waiting"] == "owner":
         return {"action": "wait", "why": "a pull request or a question is with the owner"}
     if s["failed"] >= cfg["max_attempts"]:
@@ -266,6 +279,9 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
         return {"action": "wait", "why": "a merged fix has not had its time yet"}
     if month_runs >= cfg["runs_per_month"]:
         return mention("usage")
+    if s["lost"] >= 2 and now - s["lost_at"] < timedelta(hours=cfg["lost_wait_hours"]):
+        # cut off twice or more: a weekly limit, not the five-hour one. One try a day until it has reset.
+        return {"action": "wait", "why": f"{s['lost']} sessions were cut off; the next try is {cfg['lost_wait_hours']:g} h after the last"}
     return {"action": "run", "attempt": s["attempts"] + 1, "key": key,
             "why": f"attempt {s['attempts'] + 1} of {cfg['max_attempts']}"}
 
@@ -510,7 +526,7 @@ def month_runs(hub, now):
         for e in ledger(hub.comments(i["number"])):
             t = _ts(e.get("at"))
             if t and t >= first:
-                n += {"started": 1, "unstarted": -1}.get(e["state"], 0)
+                n += {"started": 1, "unstarted": -1, "lost": -1}.get(e["state"], 0)
     return max(n, 0)
 
 
@@ -525,7 +541,7 @@ TOKEN_STEPS = ("the automatic repair cannot start Claude Code: the `CLAUDE_ROUTI
                "2. In the Trigger row tap +, choose API, tap Generate token and copy the token (it is shown once).\n"
                "3. In this repository on GitHub: Settings, Secrets and variables, Actions, New repository secret. "
                "Name `CLAUDE_ROUTINE_TOKEN`, paste the token, Add secret.\n"
-               "Nothing else is needed; the daily check then starts the repair.")
+               "Nothing else is needed; the next check (every six hours) then starts the repair.")
 MENTION_TEXT = {
     "owner-kind": "this one needs you; nothing else can clear it. The steps are in the alert above. The app keeps working on the last good price list meanwhile.",
     "attempts": "two automatic attempts did not fix this, so the repair has stopped. What was tried is in the comments above.",
@@ -544,6 +560,16 @@ def _out(**kv):
     print("\n".join(lines))
 
 
+def tried_attempts(hub, issue_n):
+    """The attempt numbers of an alert that opened a pull request (any state), from the newest 100 pull requests."""
+    out = set()
+    for p in hub.get("pulls", state="all", sort="created", direction="desc", per_page=100) or []:
+        m = BRANCH.match(((p.get("head") or {}).get("ref")) or "")
+        if m and int(m.group(1)) == issue_n:
+            out.add(int(m.group(2)))
+    return out
+
+
 def _inputs(hub, issue_n, cfg, now, git=None):
     git = git or _git
     issue = hub.issue(issue_n)
@@ -556,7 +582,7 @@ def _inputs(hub, issue_n, cfg, now, git=None):
                                     "--format=%H%x1f%cI%x1f%B%x1e", check=False))
     except (RuntimeError, OSError):
         merges = []
-    return issue, comments, prs, merges
+    return issue, comments, prs, merges, tried_attempts(hub, issue_n)
 
 
 def fire_text(issue, attempt, repo, history):
@@ -620,9 +646,22 @@ def _token_told(hub, issue_n, entries):
 def plan(issue_n, hub=None, cfg=None, now=None, env=None, post=None, git=None):
     """Decide for one alert issue and do it: the mention, the revert, or the start of a Claude Code session."""
     hub, cfg, now, env = hub or Hub(), cfg or config(), now or _now(), os.environ if env is None else env
-    issue, comments, prs, merges = _inputs(hub, issue_n, cfg, now, git)
+    issue, comments, prs, merges, tried = _inputs(hub, issue_n, cfg, now, git)
     entries = ledger(comments)
-    d = decide(issue, comments, cfg, now, month_runs(hub, now) if cfg["enabled"] else 0, prs, merges)
+    spent = month_runs(hub, now) if cfg["enabled"] else 0
+    d = decide(issue, comments, cfg, now, spent, prs, merges, tried)
+    if d["action"] == "lost":
+        # Owner, 2026-12-22: a session the plan's usage limit cut off is not an attempt. Record it, then decide again:
+        # the first time the next session starts at once (the five-hour limit has reset by now), later once a day.
+        print(f"#{issue_n} attempt {d['attempt']}: {d['why']}; not counted")
+        entry = {"state": "lost", "attempt": d["attempt"], "at": _iso(now)}
+        text = (f"Automatic repair, attempt {d['attempt']}: the session ended without a pull request or an answer, most likely "
+                "because the Claude plan's usage limit was reached. This is not counted as an attempt; it is started again "
+                "when the limit has reset.")
+        hub.record(issue_n, entry, text)
+        comments = list(comments) + [{"user": {"login": BOT}, "body": marker(entry, text), "created_at": entry["at"]}]
+        entries = ledger(comments)
+        d = decide(issue, comments, cfg, now, max(spent - 1, 0), prs, merges, tried)
     if cfg.get("invalid") and d["action"] == "none" and issue.get("state") == "open" and "settings" not in state(entries, now, cfg)["mentions"]:
         d = {"action": "mention", "why": "settings"}
     print(f"#{issue_n} {issue.get('title')!r}: {d['action']} ({d['why']})")
@@ -646,7 +685,7 @@ def plan(issue_n, hub=None, cfg=None, now=None, env=None, post=None, git=None):
                 d = {"action": "mention", "why": "token"}
                 print(f"the session could not be started: {detail}")
             else:
-                d = {"action": "wait", "why": f"the session could not be started ({detail}); the daily follow-up tries again"}
+                d = {"action": "wait", "why": f"the session could not be started ({detail}); the follow-up (every six hours) tries again"}
                 print(f"::warning::{d['why']}")
     if d["action"] == "mention":
         hub.record(issue_n, {"state": "mention", "why": d["why"]}, f"{_mention(env)} {MENTION_TEXT[d['why']]}".strip())
@@ -863,11 +902,16 @@ def watch(weekly=False, hub=None, cfg=None, now=None, env=None, out=None, fetch=
         except RuntimeError as err:
             print(f"::warning::#{n} was not looked at: {err}")
             continue
-        d = decide(i, comments, cfg, now, spent or 0, prs, None)
+        try:
+            tried = tried_attempts(hub, n)
+        except RuntimeError as err:
+            print(f"::warning::#{n} was not looked at: {err}")
+            continue
+        d = decide(i, comments, cfg, now, spent or 0, prs, None, tried)
         if cfg.get("invalid") and d["action"] == "none" and "settings" not in state(entries, now, cfg)["mentions"]:
             d = {"action": "mention", "why": "settings"}
         print(f"#{n} {i.get('title')!r}: {d['action']} ({d['why']})")
-        if d["action"] in ("run", "mention"):
+        if d["action"] in ("run", "mention", "lost"):
             try:
                 hub.dispatch(WORKFLOW, "main", issue=n)
                 res["started"].append(n)

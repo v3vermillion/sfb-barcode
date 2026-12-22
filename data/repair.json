@@ -5,6 +5,8 @@
   "max_attempts": 2,
   "runs_per_month": 20,
   "stale_hours": 6,
+  "lost_max": 8,
+  "lost_wait_hours": 24,
   "check_after_hours": 48,
   "check_after_hours_max": 336,
   "revert_window_hours": 72,
