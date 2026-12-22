@@ -35,6 +35,11 @@ another Walmart listing's name for the same UPC, else the Open Facts name for th
 `name_src`); with neither, the name is `(name not provided)`, shown after the brand. A real product name carrying a
 `***Discontinued***` marker is not a placeholder: the marker is removed and the item is flagged `discontinued`.
 
+These rules, the exclusions above and the price ceilings are applied at every build to every row, also to the rows
+carried over from the last snapshot because their department was not crawled this run (crawler/process.rejudge_carried,
+2026-12-22): a rule adopted after a department's last crawl no longer waits for its next one. `stats.json`
+`carried_rejudged` counts what it changed, and the `carried_rejudged` gate reports it.
+
 ## Food
 
 | id | Category | Includes | Boundaries |
