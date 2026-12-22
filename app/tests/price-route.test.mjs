@@ -119,9 +119,11 @@ test("every Walmart call the live check makes is counted per UTC hour; a cache h
   assert.equal(h.learned().requests(), 2, "one Durable Object request per Walmart call, none for a cache hit or a refused barcode");
   const c = await h.hit("/v1/calls");
   assert.equal(c.status, 200); assert.equal(c.cors, "*"); assert.equal(c.cc, "no-store");
-  assert.equal(c.body.ok, true); assert.equal(c.body.last24, 2); assert.equal(c.body.limit, 500); assert.equal(c.body.window_hours, 24); assert.equal(c.body.keep_days, 45);
+  assert.deepEqual(Object.keys(c.body).sort(), ["days", "last24h"], "exactly the shape the weekly check reads: calls per UTC day, and the last 24 hours");
+  assert.equal(c.body.last24h, 2);
   assert.deepEqual(Object.values(c.body.days).reduce((a, n) => a + n, 0), 2);
-  assert.deepEqual(Object.keys(c.body).sort(), ["at", "days", "hours", "keep_days", "last24", "limit", "ok", "window_hours"], "numbers and dates only");
+  assert.ok(Object.keys(c.body.days).every((d) => /^\d{4}-\d\d-\d\d$/.test(d)) && Object.values(c.body.days).every(Number.isInteger));
+  assert.equal((await h.hit("/health?token=secret")).body.WM_DAILY_RESERVE, 500, "the limit is on /health");
   assert.equal((await h.hit("/v1/calls", "POST")).status, 405);
   assert.equal((await h.hit("/v1/calls", "OPTIONS")).status, 204);
 });
@@ -135,8 +137,7 @@ test("at the reserve the live check makes no new Walmart call: a rate-limited an
   assert.equal(stopped.retry, "3600"); assert.equal(stopped.cache, null, "the stop is not cached: the check works again when calls age out");
   assert.equal(h.calls.length, 2, "no third Walmart call");
   assert.equal((await h.hit("/v1/price/078742054261")).cache, "hit", "an answer already cached still goes out");
-  const c = (await h.hit("/v1/calls")).body;
-  assert.equal(c.last24, 2); assert.equal(c.limit, 2);
+  assert.equal((await h.hit("/v1/calls")).body.last24h, 2);
   // the token-gated test routes are counted against the same share and stop with it
   const t = await h.hit("/search?q=corn&token=secret");
   assert.equal(t.status, 502); assert.equal(t.body.walmart_status, 429); assert.match(t.body.response, /daily call limit/);
@@ -154,7 +155,7 @@ test("the count is a rolling 24 hours: calls age out by the hour, and old hours 
   assert.equal(obj.spend({ limit: 5, now: T + H }).ok, true, "an hour later the oldest hour has left the window");
   assert.equal(obj.spend({ limit: 0, now: T + 40 * H }).ok, false, "a reserve of 0 switches the Worker's Walmart calls off");
   const j = JSON.parse(obj.callsJson(T + H));
-  assert.deepEqual(j.days, { "2026-12-21": 7, "2026-12-22": 2 }); assert.equal(j.hours["2026-12-22T14"], 1); assert.equal(j.last24, 2);
+  assert.deepEqual(j, { days: { "2026-12-21": 7, "2026-12-22": 2 }, last24h: 2 });
   storage.db.prepare("INSERT INTO calls (hour, n) VALUES ('2026-10-01T00', 9)").run();
   globalThis.fetch = async () => new Response("", { status: 404 });
   await obj.sync("https://raw.example/lookup", T);

@@ -391,12 +391,13 @@ export class Learned {
     this.cache.calls = null;
     return { ok: true, used: used + 1, limit };
   }
-  // {ok, last24, days: {"YYYY-MM-DD": calls}, hours: {"YYYY-MM-DDTHH": calls}} for the kept days, as JSON text (kept a minute)
+  // {"days": {"YYYY-MM-DD": calls, ...}, "last24h": calls} for the kept days (UTC), as JSON text (kept a minute). The
+  // weekly check in GitHub Actions reads exactly this shape.
   callsJson(now = Date.now()) {
     if (!this.cache.calls || now - this.cache.calls.at > 60000) {
-      const hours = {}, days = {};
-      for (const r of this.rows("SELECT hour, n FROM calls WHERE hour >= ? ORDER BY hour", hourKey(now - CALLS_KEEP_DAYS * 86400000))) { hours[r.hour] = r.n; days[r.hour.slice(0, 10)] = (days[r.hour.slice(0, 10)] || 0) + r.n; }
-      this.cache.calls = { at: now, json: JSON.stringify({ ok: true, at: new Date(now).toISOString(), window_hours: CALLS_WINDOW_HOURS, last24: this.callsUsed(now), keep_days: CALLS_KEEP_DAYS, days, hours }) };
+      const days = {};
+      for (const r of this.rows("SELECT hour, n FROM calls WHERE hour >= ? ORDER BY hour", hourKey(now - CALLS_KEEP_DAYS * 86400000))) days[r.hour.slice(0, 10)] = (days[r.hour.slice(0, 10)] || 0) + r.n;
+      this.cache.calls = { at: now, json: JSON.stringify({ days, last24h: this.callsUsed(now) }) };
     }
     return this.cache.calls.json;
   }
@@ -619,14 +620,14 @@ async function unknownRoute(req, env) {
   return pub({ ok: true, ...(await r.json()) });
 }
 
-// GET /v1/calls: the Walmart calls this Worker made, per UTC day and hour for the kept days, and in the last 24 hours,
-// with its limit. Numbers only, no credential: the weekly check adds them to the pipeline's own ledger.
+// GET /v1/calls: the Walmart calls this Worker made, {"days": {"YYYY-MM-DD": n, ...}, "last24h": n}: per UTC day for the
+// kept days (45) and in the last 24 hours. Numbers only, no credential: the weekly check adds them to the pipeline's
+// own ledger. The limit they are held to is WM_DAILY_RESERVE (/health shows it).
 async function callsRoute(req, env) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method !== "GET") return pub({ ok: false, reason: "method" }, 405);
   if (!env.LEARNED) return pub({ ok: false, reason: "not configured" }, 503, { "retry-after": "300" });
-  const d = await (await learnedCall(env, "/calls", { method: "GET" })).json();
-  return pub({ ...d, limit: callReserve(env) });
+  return pubText((await learnedCall(env, "/calls", { method: "GET" })).body);
 }
 
 // Where the pipeline publishes its answers: the lookup folder of the public data-store branch (ANSWERS_URL replaces it).
