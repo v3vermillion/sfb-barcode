@@ -1105,6 +1105,62 @@ await scenario(["D3", "D16"], "result sheet in phone landscape", async (set) => 
   check("D16", "a price under $1 is one size (no small cents)", await page.evaluate(() => !document.querySelector("#sheet .price-big .cents")));
 });
 
+// ---------------------------------------------------------------- the date of a price (2026-12-22)
+// A department that was not crawled for the price list is carried over from an earlier one. Its items say which day
+// their price was last updated, in the note and in the line under the price; an older pack that states no such date
+// keeps the undated sentence. The fixture carries one department over (tools/make_fixture.py CARRIED_DEPT).
+const longDate = (page, iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }), iso);
+const midDate = (page, iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }), iso);
+/** The first shard with carried-over rows, once it is open: { si, id, name, date, list } (null when the pack has none). */
+const carriedShard = async (page) => {
+  await page.waitForFunction(() => { const db = window.__sfb.db, sh = db.manifest?.shards?.find((s) => s.carried); return !sh || db.stats?.shards?.includes(sh.id); }, null, { timeout: 30000 });
+  return page.evaluate(() => { const m = window.__sfb.db.manifest, si = m.shards.findIndex((s) => s.carried); return si < 0 ? null : { si, id: m.shards[si].id, name: m.shards[si].name, date: m.shards[si].carried.date, list: m.priceDate }; });
+};
+const sheetDates = (page) => page.evaluate(() => ({ line: document.getElementById("sheetPriceNote")?.innerText.replace(/\s+/g, " ").trim() || "", notes: document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "" }));
+await scenario(["PD1"], "a carried-over item says which day its price was last updated", async (set) => {
+  const env = set(await open());
+  const { page } = env;
+  const sh = await carriedShard(page);
+  check("PD1", "the fixture carries one department over, dated before the price list", !!sh && sh.date < sh.list, JSON.stringify(sh));
+  if (!sh) return;
+  const [dLong, dMid, listLong, listMid] = [await longDate(page, sh.date), await midDate(page, sh.date), await longDate(page, sh.list), await midDate(page, sh.list)];
+  await page.evaluate((r) => window.__sfb.openRank(r), sh.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const old = await sheetDates(page);
+  check("PD1", "the note names the update the department was not part of and the day its price was last updated", old.notes.includes(`was not part of the ${listLong} update. Its price was last updated on ${dLong}.`) && !/previous price list/.test(old.notes), old.notes.slice(0, 200));
+  check("PD1", "the line under the price carries that day, not the price list's", old.line.includes(`Updated ${dMid}`) && !old.line.includes(listMid), old.line);
+  const v = await vp(page), add = await rect(page, "#sheet [data-act=add]");
+  check("PD1", "with the note the primary action is still on screen", inside(add, v), `add ${fmt(add)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // an item of a department that was crawled for this list keeps the list's date and has no such note
+  await page.evaluate(() => window.__sfb.openRank(0)); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const fresh = await sheetDates(page);
+  check("PD1", "an item crawled for this list shows the list's date and no carried-over note", fresh.line.includes(`Updated ${listMid}`) && !/last updated on|previous price list/.test(fresh.notes), `${fresh.line} | ${fresh.notes.slice(0, 80)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // Settings and the tally state the older date beside the list's own
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const note = await visibleText(page, "#settings [data-note=carried]");
+  check("PD1", "Settings names the departments that were not part of the update and their date", note.includes(sh.name) && note.includes(`last updated on ${dLong}`) && note.includes(`Not part of the ${listLong} update`), note);
+  await page.click("#settings .x-btn"); await settle(page, 500);
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 500);
+  const fine = await visibleText(page, "#tallySheet .fine");
+  check("PD1", "the tally says which date the other departments' prices are from", fine.includes(`price list updated ${listLong}.`) && fine.includes(`Departments not in that update use prices from ${dLong}.`), fine);
+});
+await scenario(["PD2"], "a pack that states no date for its carried-over rows keeps the undated wording", async (set) => {
+  // the manifest as a pack built before 2026-12-22 has it: no `carried` on any shard
+  const strip = async (route) => { const res = await route.fetch(); const m = await res.json(); for (const sh of m.shards || []) delete sh.carried; await route.fulfill({ response: res, json: m }); };
+  const env = set(await open({ routes: [["**/db/*/manifest.json", strip]] }));
+  const { page } = env;
+  await page.waitForFunction(() => window.__sfb.db.stats?.shards?.includes("office-supplies"), null, { timeout: 30000 });
+  const at = await page.evaluate(() => { const m = window.__sfb.db.manifest; return { si: m.shards.findIndex((s) => s.id === "office-supplies"), list: m.priceDate, dated: m.shards.some((s) => s.carried) }; });
+  const listMid = await midDate(page, at.list);
+  await page.evaluate((r) => window.__sfb.openRank(r), at.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const got = await sheetDates(page);
+  check("PD2", "the sheet still opens, with the undated sentence and the price list's date", !at.dated && /so its price is from the previous price list\./.test(got.notes) && got.line.includes(`Updated ${listMid}`), `${got.line} | ${got.notes.slice(0, 160)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  check("PD2", "Settings says nothing about dates the pack does not state", !(await page.evaluate(() => !!document.querySelector("#settings [data-note=carried]"))));
+});
+
 await scenario(["D7", "A1", "D6"], "tally sheet", async (set) => {
   const env = set(await open({ init: TALLY3 }));
   const { page } = env;

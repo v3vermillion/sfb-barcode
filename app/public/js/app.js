@@ -6,6 +6,7 @@ import { classifyCode, formatGtin } from "./barcode.js";
 import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, fmtNum, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
 import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
+import { priceDateOf, priceDatesOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
 
 // ------------------------------------------------------------------ setup
 const $ = (id) => document.getElementById(id);
@@ -120,6 +121,13 @@ const icon = (name, cls = "ico") => `<svg class="${cls}" aria-hidden="true"><use
 }
 const haptic = (ms = 12) => { if (prefs.haptics && navigator.vibrate) { try { navigator.vibrate(ms); } catch { /* ignore */ } } };
 const priceDate = () => db.manifest?.priceDate || db.manifest?.published?.slice(0, 10) || "";
+/** The departments the open price list carried over from an earlier one, in a sentence: "Departments not in that update
+ * use prices from October 13, 2026." ("… or later" when they come from more than one list); "" when there are none or
+ * the pack does not say. It follows a sentence that names the price list's own date. */
+function olderPricesText() {
+  const { carried } = priceDatesOf(db.manifest);
+  return carried.length ? `Departments not in that update use prices from ${fmtDate(carried[0].date, true)}${carried.length > 1 ? " or later" : ""}.` : "";
+}
 const storeLabel = () => db.manifest?.store?.label || "Strongsville Walmart";
 const anyModalOpen = () => el.sheet.open || el.tallySheet.open || el.settings.open || state.tourOpen;
 
@@ -953,9 +961,12 @@ function sheetHtml(res) {
   if (res.kind === "plu") { chips.push(`PLU ${res.code}`); chips.push(res.unit === "lb" ? "Sold by weight" : "Sold each"); }
   if (res.kind === "equivalent") { const e = res.equiv; if (e.quantity) chips.push(e.quantity); chips.push(matchWord(e.confidence)); }
   if (res.kind === "store-label" && res.label.needsConfirm) chips.push("Check against the label");
-  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true) });
+  // the date of the price on screen: the price list's, or for a row carried over from an earlier list (its department was
+  // not crawled for this one) the day that row was last priced; an estimate is as old as the Walmart item it is based on
+  const pd = priceDateOf(it || res.equiv?.basis || null, db.manifest);
+  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: it?.carried && pd.date ? fmtDate(pd.date, true) : "" });
   const title = res.kind === "exact" || res.kind === "closest" ? boldTitle(it) : res.kind === "live" ? boldTitle({ brand: res.brand, name: res.name }) : esc(res.title);
-  const updated = `Updated ${fmtDate(priceDate(), "mid")}`;   // the price list's date, as the pill shows it (owner, 2026-10-17); a carried-over row says so in its note
+  const updated = `Updated ${fmtDate(pd.date || priceDate(), "mid")}`;   // "Updated" as the pill says it (owner, 2026-10-17); a carried-over row shows its own date (2026-12-22) and says why in its note
   const checked = res.kind === "live" ? `${liveSource(res.live)} price, checked ${res.live?.checkedAt ? `at ${fmtTime(res.live.checkedAt)}` : "today"}`
     : res.kind === "store-label" ? "Printed by the store's scale"
     : res.kind === "plu" && res.entry.source === "typical" ? "Typical Walmart price"
@@ -1259,7 +1270,7 @@ function tallyHtml({ confirmClear = false } = {}) {
     ${tally.length ? `<ul class="tally-list">${rows}</ul>` : `<p class="empty">No items added. Open an item and tap <b>Add to tally</b>.</p>`}
     <div class="tally-total-row"><span>${itemsText(tallyCount())}</span><b class="counting">${money(total)}</b></div>
     ${actions}
-    <p class="fine">Saved on this phone until cleared. Totals use the price list updated ${esc(fmtDate(priceDate(), true) || "most recently")}.</p>
+    <p class="fine">Saved on this phone until cleared. Totals use the price list updated ${esc(fmtDate(priceDate(), true) || "most recently")}.${olderPricesText() ? ` ${esc(olderPricesText())}` : ""}</p>
     <p class="verse">1 John 4:19</p>
   </div>`;
 }
@@ -1290,7 +1301,7 @@ el.tallySheet.addEventListener("click", (e) => {
 async function shareTally() {
   const total = tallyTotal();
   const lines = tally.map((t) => `${t.unit === "lb" ? `${fmtNum(t.qty)} lb` : `${t.qty}×`} ${t.title} — ${money(t.cents)}`);
-  const text = `Strongsville Emergency Food Bank · Donation value · ${new Date().toLocaleDateString()}\n${lines.join("\n")}\nTotal: ${money(total)} (${itemsText(tallyCount())})\nPrice list updated ${fmtDate(priceDate(), true)}\n1 John 4:19`;
+  const text = `Strongsville Emergency Food Bank · Donation value · ${new Date().toLocaleDateString()}\n${lines.join("\n")}\nTotal: ${money(total)} (${itemsText(tallyCount())})\nPrice list updated ${fmtDate(priceDate(), true)}${olderPricesText() ? `\n${olderPricesText().replace(/\.$/, "")}` : ""}\n1 John 4:19`;
   try {
     if (navigator.share) await navigator.share({ title: "Donation value", text });
     else { await navigator.clipboard.writeText(text); toast("Tally copied to the clipboard"); }
@@ -1440,6 +1451,8 @@ function settingsHtml() {
   const seg = [["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([t, l]) => `<button type="button" data-theme="${t}" aria-pressed="${prefs.theme === t}">${l}</button>`).join("");
   const notes = [];
   if (db.pendingUpdate) notes.push(`<p class="data-note">A newer price list (${esc(fmtDate(db.pendingUpdate.manifest?.priceDate, true))}) has been downloaded and will be applied when the app is not in use.</p>`);
+  // departments carried over from an earlier list: the card's date is the list's, theirs is older
+  for (const c of priceDatesOf(m).carried) notes.push(`<p class="data-note" data-note="carried">Not part of the ${esc(fmtDate(priceDate(), true))} update: ${esc(c.depts.join(", "))}. Their prices were last updated on ${esc(fmtDate(c.date, true))}.</p>`);
   if (db.skipped?.length) notes.push(`<p class="data-note">Not stored on this phone (memory limit): ${esc(db.skipped.map((s) => s.name).join(", "))}. A search by name does not find those items on this phone; a scanned barcode from them is checked live when online.</p>`);
   notes.push(`<p class="data-note" id="storageNote"${state.persisted === false ? "" : " hidden"}>The phone may clear saved prices to free space; they download again when online. Adding the app to the Home Screen keeps them.</p>`);
   // no price list open: the same words as the home card, plus the technical reason when there is one

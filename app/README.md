@@ -102,7 +102,7 @@ list of 2026-10-13 (2.57M items, 2.45M barcodes, 118k equivalents) is 152 MB ove
 
 | file | contents |
 |---|---|
-| `<version>/manifest.json` | snapshot facts + `shards[]`: id, name, tier (`core` = consumable departments, `more` = durables), departments, item and token counts, and the path, size and gzip size of each shard file |
+| `<version>/manifest.json` | snapshot facts + `shards[]`: id, name, tier (`core` = consumable departments, `more` = durables), departments, item and token counts, and the path, size and gzip size of each shard file; `priceDate` is the list's date, and a shard whose rows were carried over from an earlier list (their department was not crawled for this one) states `carried: { date, items, depts }`, the day those rows were last priced (the published manifest's `departments[name].crawled`, else `full_published`) |
 | shard `cols` | per-item columns in the shard's rank order: price (u32 cents: what the app shows), size (f32), pack (u16), unit, basis, flags, category (u8), Walmart id (f64), GTIN-14 (f64), flags2 (u8: placeholder, price withheld, discontinued, value confidence, store price, unit suspect, pack listing), value basis and Walmart's own price of a withheld item (or, for one unit of a "(N pack)" bundle listing, the bundle's own price). Placeholders are in the UPC index but never in the token index |
 | shard `strings` | `brand\x1Fname` blobs with offset tables, split so no file exceeds Cloudflare's 25 MiB limit |
 | shard `upc` | sorted GTIN-14 keys → rank, primary listing first for each barcode |
