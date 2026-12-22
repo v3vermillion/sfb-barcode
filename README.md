@@ -71,7 +71,7 @@ scheduler is unreliable) checks what is due and does one job: crawl, build, audi
 - **Acceptance gates** hold a snapshot that would make the app worse: every department finished, every sentinel item
   priced, a live check of sampled prices against Walmart, size parsing, per-unit outliers, item and category counts
   against the previous snapshot, price drift, and a sample review of newly added rows judged on evidence. A held snapshot
-  opens a GitHub issue; the previous snapshot stays live. After a publish, the app's deploy checks a 351-query search gold
+  opens a GitHub issue; the previous snapshot stays live. After a publish, the app's deploy checks a 382-query search gold
   set on the built pack (below 95% opens an issue, below 90% the deploy stops and the live site keeps the previous build).
 - **A weekly live audit** samples the published prices against Walmart and measures each department's price drift.
   Every department is re-crawled 30 days after its last crawl (`refresh.fixed_days`, 2026-10-19); the measured

@@ -54,17 +54,39 @@ const MEASURE = new Set(["oz", "ounce", "ounces", "fl", "fluid", "lb", "lbs", "p
   "pk", "each", "ea", "x", "of", "size", "sq", "ft", "inch", "inches", "in", "mm", "cm", "percent"]);
 const CONTAINER = new Set(["can", "cans", "bag", "bags", "box", "boxes", "bottle", "bottles", "jar", "jars", "cup", "cups", "pouch", "pouches",
   "tub", "tubs", "carton", "cartons", "case", "pack", "packs", "pc", "pcs", "piece", "pieces", "rolls", "sheets", "bars", "packets"]);
-const HEAD_SKIP = new Set(["value", "family", "original", "classic", "new", "assorted", "variety", "fresh", "fruit", "vegetable", "vegetables"]);
-export function headNoun(name) {
+const HEAD_SKIP = new Set(["value", "family", "original", "classic", "new", "assorted", "variety", "fresh", "fruit", "vegetable", "vegetables",
+  // the form a medicine comes in is not what it is: "Equate Ibuprofen Tablets, 200 mg" is ibuprofen
+  "tablet", "tablets", "caplet", "caplets", "capsule", "capsules", "softgel", "softgels"]);
+// What an item is packed in is not what it is: "Chunk Light Tuna in Water" is tuna, "Sliced Peaches in Heavy Syrup" peaches.
+const PACKED_IN = new Set(["water", "oil", "juice", "syrup", "sauce", "brine", "broth", "gravy", "nectar", "gel"]);
+// "0 Sugar", "Zero Sugar", "No Salt": the word after these says what the item lacks, not what it is
+const WITHOUT = new Set(["0", "zero", "no", "non", "without", "less", "low", "reduced"]);
+function headOf(part) {
   // "Melton Coat For Dogs" is a coat, "Shampoo with Argan Oil" a shampoo: what follows for/with/by describes it
-  const first = String(name).split(/,| - | \| /)[0];
-  const lead = first.split(/\s+(?:for|with|by|w\/)\s+/i)[0];
-  const toks = tokenize(lead.trim() ? lead : first);
-  while (toks.length) {
-    const t = toks[toks.length - 1];
-    const afterNumber = toks.slice(-4, -1).some((x) => /^\d/.test(x));
-    if (/^\d/.test(t) || MEASURE.has(t) || HEAD_SKIP.has(t) || (CONTAINER.has(t) && afterNumber)) toks.pop();
-    else break;
+  let lead = part.split(/\s+(?:for|with|by|w\/)\s+/i)[0];
+  if (!lead.trim()) lead = part;
+  const strip = (text) => {
+    const toks = tokenize(text);
+    while (toks.length) {
+      const t = toks[toks.length - 1];
+      const afterNumber = toks.slice(-4, -1).some((x) => /^\d/.test(x));
+      if (/^\d/.test(t) || MEASURE.has(t) || HEAD_SKIP.has(t) || (CONTAINER.has(t) && afterNumber)) toks.pop();
+      else break;
+    }
+    return toks;
+  };
+  let toks = strip(lead);
+  if (toks.length && PACKED_IN.has(toks[toks.length - 1])) {
+    const at = lead.search(/\s+in\s+(?!.*\s+in\s+)/i);       // the last " in "
+    const before = at > 0 ? strip(lead.slice(0, at)) : [];
+    if (before.length) toks = before;
   }
+  return toks;
+}
+export function headNoun(name) {
+  const parts = String(name).split(/,| - | \| /);
+  let toks = headOf(parts[0]);
+  // "Great Value 0 Sugar, Chocolate Reduced Fat Ice Cream" is ice cream: the next part of the name says what it is
+  if (toks.length >= 2 && WITHOUT.has(toks[toks.length - 2]) && parts.length > 1) { const next = headOf(parts[1]); if (next.length) toks = next; }
   return toks.length ? toks[toks.length - 1] : null;
 }

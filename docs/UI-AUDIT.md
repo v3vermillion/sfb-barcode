@@ -130,6 +130,7 @@ but the iOS behaviour itself can only be seen on a device). The check column giv
 | A11, A12 | Pressed segment under 3:1; Settings overflow at 320 | Fixed (D1) |
 | A13–A18 | Tally pill name, nested live regions, banner noise, per-keystroke count, landmarks, focus return | Fixed |
 | D1–D4 | Settings overflow, sheet header scrolling away, landscape actions, clipped meta line | Fixed (D1–D4) |
+| Q1 | "Spelling corrected" did not say which word or what was searched in its place (owner's review, 2026-12-22: "peanut buter", "spagetti") | Fixed: the line names both, "“buter” corrected to “butter”" (Q1) |
 | D6, D7 | Remove without undo, native confirm(), lines vs items | Fixed (D6, D7) |
 | D8–D16 | Pill words on results, search glow after a sheet, field sizes, wraps, legend, gutters, store-label repetition, second button, cents under $1 | Fixed (D16 and screenshots) |
 | P2, P4, P6–P14 | Sheet titles, toasts, highlights, repeated facts, tally pill, stepper corners, walkthrough on black, no-results action, camera copy, Prices card, iPad sheet width | Fixed |
