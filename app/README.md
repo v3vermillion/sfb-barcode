@@ -117,8 +117,9 @@ candidates first and can stop early. Each posting list decodes into a `Uint32Arr
 prefixes are warmed after load and the rest live in a small LRU.
 
 **On the device** — `db-client.js` downloads the *core* shards first and opens the app on them (ready in under a
-second on the fixture), then fetches the *more* shards in the background and adds them to the open database
-("more" event). Shard files go into one Cache Storage bucket, `sfb-db-files`, shared across versions; each version's
+second on the fixture). The *more* shards follow the volunteer's download choice (`moreDecision()`, see "Offline and
+updates"): when it allows them they are fetched in the background and added to the open database ("more" event);
+otherwise they are `held` and the app says which departments are not on the phone. Shard files go into one Cache Storage bucket, `sfb-db-files`, shared across versions; each version's
 manifest and per-version files go into `sfb-db-<version>`. Downloads run three at a time with three retries and
 back-off; a network failure stops the queue and the app says "No connection — prices will download when it's back"
 and retries every 30 s. Opening a shard means: read its files from Cache Storage, inflate with `DecompressionStream`,
@@ -188,8 +189,18 @@ WebKit ignoring the viewport's `interactive-widget` key (kept for Chrome on Andr
 
 ## Offline and updates
 
-- First open online: shell precached (~1.2 MB), the core tier downloaded (69 MB for the real list, 32 MB on the test
-  fixture) with a progress bar, the rest in the background; "Add to Home Screen" keeps iOS from evicting storage.
+- First open online: shell precached (~1.2 MB), then the core tier (food and essentials: 56 MB of the 135 MB list of
+  2026-10-21, as the app counts megabytes) with a progress bar; the card says that size, the size of the other
+  departments (79 MB) and what happens to them. "Add to Home Screen" keeps iOS from evicting storage.
+- The other departments follow the download choice in Settings (`sfb.download` in localStorage, `docs/DECISIONS.md`
+  2026-12-22): **All departments, on any connection**; the default, **on Wi-Fi only** where the browser reports the
+  connection (Chrome on Android: `navigator.connection.type` is `wifi` or `ethernet` and Data Saver is off) and
+  **when I say** where it does not (Safari on an iPhone, desktop browsers), in both cases with a "Download now (79 MB)"
+  card on the home screen and in Settings whose go-ahead holds for that price list; or **Food and essentials only**.
+  Choosing never removes anything; "Remove them from this phone" is its own confirmed step. A phone that already held
+  other departments when the choice arrived is recorded as "all departments". A new price list follows the same
+  choice: its core always downloads, its other departments only when the choice allows. The browser tools emulate a
+  phone on Wi-Fi (`tools/connection.mjs`) unless a check says otherwise.
 - Every later open: shell from the service worker, pack from Cache Storage, no network needed. The core departments
   (consumables, 45% of the real list) open first and the app is ready on them; the other departments on the phone open
   right behind, three shards at a time, and join the search ("Adding more departments" meanwhile; a barcode they hold

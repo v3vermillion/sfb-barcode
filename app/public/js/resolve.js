@@ -327,6 +327,12 @@ export function notesFor(res, ctx = {}) {
       notes.push({ tone: "warn", text: "This barcode is not in the price list and has no equivalent on file. Search by the name and size on the label; this phone remembers the match for the next scan." });
       if (res.checkOk === false) notes.push({ tone: "warn", text: "The check digit does not match, so a digit may have been mistyped." });
     }
+    // departments that are not on this phone (waiting for a download, or left out by the choice in Settings): the item
+    // may simply be one of theirs, and a search by name cannot find it here either
+    // (ctx.missing: "Home and Toys are not on this phone yet")
+    if (ctx.missing && res.codeType !== "PLU" && !res.badDigits && !res.noPrice) {
+      notes.push({ tone: "", text: `${ctx.missing}, so an item from there is not found here.${ctx.liveCheck ? " When online, its Walmart price is checked live." : ""} Settings has the download.` });
+    }
   }
   if (res.scanned?.checkOk === null && (res.kind === "exact" || res.kind === "equivalent" || res.kind === "unknown")) {
     notes.push({ tone: "warn", text: "Entered without its check digit, so the barcode cannot be verified. Confirm that the name matches the package." });

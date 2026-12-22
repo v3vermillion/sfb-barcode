@@ -8,20 +8,25 @@
 //   installed version and localStorage["sfb.db.pending"] a fully downloaded newer one; without localStorage the buckets
 //   are the source of truth.
 //
-// First install: the core shards (consumable departments) download first and the app opens on them; the other
-//   departments follow in the background and join the search when they arrive ("more" in the state). A boot that finds
-//   only the core on the phone (the first download was interrupted) opens it and resumes the rest when online.
-// Updates download every file of the new version in the background while the current one keeps answering; the swap
-//   happens when the app is idle and is rolled back if the new pack fails to open.
+// First install: the core shards (consumable departments: food and essentials) download first and the app opens on
+//   them. The other departments follow only as the volunteer's download choice allows (moreDecision below: always,
+//   when the browser reports Wi-Fi or after "Download now", or never); when they may, they download in the background
+//   and join the search when they arrive ("more" in the state), and otherwise they are `held` and the app says so. A
+//   boot that finds only the core on the phone (the first download was interrupted) opens it and resumes the rest
+//   when online and allowed.
+// Updates download the new version's core in the background, and its other departments under the same choice, while
+//   the current one keeps answering; the swap happens when the app is idle and is rolled back if the new pack fails
+//   to open.
 // Downloads retry each file with back-off, stop at the first file that keeps failing, and say why in words a volunteer
 //   can act on; nothing half-downloaded is ever opened.
 //
-// Events (EventTarget): "state" {state, ...}, "progress" {phase, ...}, "ready" {stats}, "more" {loaded, pending},
-// "update-available" {version}
+// Events (EventTarget): "state" {state, ...}, "progress" {phase, ..., plan}, "ready" {stats}, "more" {loaded, pending},
+// "rest" {} (what is waiting or left out changed: the choice, the connection, a go-ahead), "update-available" {version}
 
 const KEY = "sfb.db";
 const PENDING_KEY = "sfb.db.pending";
 const PERSIST_KEY = "sfb.persist";       // when persistent storage was last requested
+const CHOICE_KEY = "sfb.download";       // { choice: "auto" | "ask" | "core", ok: the version "Download now" was tapped for }
 const LOG_KEY = "sfb.boot.log";          // the last diagnostics lines of the previous page (Settings > About)
 const LOAD_TIMEOUT_MS = 90_000;          // a pack open that takes longer than this is an error, never an endless "Loading"
 const PERSIST_RETRY_MS = 86_400_000;     // ask again at most once a day until it is granted
@@ -77,6 +82,66 @@ export function pickShards(manifest, budgetBytes = memoryBudget()) {
   return { open, skipped };
 }
 
+// ---- which departments download, and when (2026-12-22)
+// The core (food and essentials) always downloads: the app is of no use without it. The other departments are about
+// 79 MB of the 135 MB list, so they follow the volunteer's choice:
+//   "auto"  every department, with every price list, on any connection;
+//   "ask"   (the default) when the browser reports a Wi-Fi or wired connection and no Data Saver, else only after the
+//           volunteer taps "Download now" for that price list;
+//   "core"  never.
+// What a browser can know: Chrome on Android reports the connection type and Data Saver (navigator.connection);
+// Safari on an iPhone reports nothing, and neither does a desktop browser. Nothing is assumed: an unknown connection
+// waits. A Wi-Fi network that is itself a phone's hotspot reads as Wi-Fi; no browser says whether a network is metered.
+export const DOWNLOAD_CHOICES = ["auto", "ask", "core"];
+export const DEFAULT_CHOICE = "ask";
+/** What the browser says about the connection: { type: "wifi" | "cellular" | ... | null, saveData }, or null when it says
+ * nothing at all. `type` is null when the browser has the object but not the type (desktop Chrome). The speed estimate
+ * (effectiveType) is not read: a fast connection is not a free one. */
+export function connectionInfo(nav = typeof navigator !== "undefined" ? navigator : null) {
+  const c = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
+  if (!c) return null;
+  return { type: typeof c.type === "string" && c.type ? c.type : null, saveData: c.saveData === true };
+}
+/** Whether this browser can tell Wi-Fi from mobile data at all (decides the wording of the "ask" choice). */
+export const reportsWifi = (conn) => !!conn && conn.type != null;
+/** What happens to the other departments' missing files now: "download", "wait" (for Wi-Fi or a go-ahead) or "off".
+ * consent: the volunteer tapped "Download now" for this price list. */
+export function moreDecision(choice, conn, { consent = false } = {}) {
+  if (choice === "core") return "off";
+  if (choice === "auto" || consent) return "download";
+  if (!conn || conn.saveData) return "wait";
+  return conn.type === "wifi" || conn.type === "ethernet" ? "download" : "wait";
+}
+const shardBytes = (sh) => [sh.files.cols, sh.files.upc, sh.files.tokens, ...sh.files.strings].reduce((a, f) => a + (f.gzBytes || f.bytes || 0), 0);
+/**
+ * The plan for a price list on this phone: which shards may download now given the choice, the connection and what is
+ * already on the phone. present: ids of the shards whose files are all on the phone.
+ * Returns { decision, core: [ids], fetch: [ids to download now], keep: [other departments on the phone: opened whatever
+ * the choice], waiting: [{ id, name, bytes }] (asks first), off: [{ id, name, bytes }] (the choice leaves them out),
+ * skipped: [{ id, name, items }] (memory budget), bytes: { core, more, total } } where bytes.more counts the other
+ * departments this phone could hold and bytes.total = core + more.
+ */
+export function downloadPlan(manifest, { choice = DEFAULT_CHOICE, conn = null, consent = false, present = [], budgetBytes = memoryBudget() } = {}) {
+  const decision = moreDecision(choice, conn, { consent });
+  const shards = manifest.shards || [];
+  const picked = pickShards(manifest, budgetBytes);
+  const have = new Set(present), within = new Set(picked.open);
+  const out = { decision, core: [], fetch: [], keep: [], waiting: [], off: [], skipped: picked.skipped, bytes: { core: 0, more: 0, total: 0 } };
+  if (!manifest.shards) { out.core = ["all"]; out.bytes.core = out.bytes.total = fileList(manifest, "x").reduce((a, f) => a + f.bytes, 0); return out; }
+  for (const f of [manifest.files.equiv, manifest.files.plu]) out.bytes.core += f.gzBytes || f.bytes || 0;
+  for (const sh of shards) {
+    const bytes = shardBytes(sh);
+    if ((sh.tier || "core") === "core") { out.core.push(sh.id); out.bytes.core += bytes; continue; }
+    if (!within.has(sh.id)) continue;                         // past the memory budget: never downloaded
+    out.bytes.more += bytes;
+    if (have.has(sh.id)) out.keep.push(sh.id);
+    else if (decision === "download") out.fetch.push(sh.id);
+    else (decision === "wait" ? out.waiting : out.off).push({ id: sh.id, name: sh.name || sh.id, bytes });
+  }
+  out.bytes.total = out.bytes.core + out.bytes.more;
+  return out;
+}
+
 /** A download that failed: `network` when it is worth retrying (the phone lost its connection, or the server answered
  * 5xx), `server` when the server answered 5xx (the phone's connection is fine), `storage` when the phone refused to save
  * it (full), else the server's answer. */
@@ -114,11 +179,15 @@ export class DbClient extends EventTarget {
     this.stats = null;
     this.pendingUpdate = null;
     this.more = null;             // { loaded: [shard ids], pending: [shard ids] } while other departments are still arriving
+    this.held = null;             // other departments neither on the phone nor downloading: { why: "ask" | "choice", shards: [{ id, name }], bytes }
     this.skipped = [];            // durable shards this phone does not open (memory budget): [{ id, name, items }]
     this.persisted = undefined;   // true | false | null (the browser cannot say) | undefined (not asked yet)
     this.ready = new Promise((r) => (this.#resolveReady = r));
+    // a phone that moves from mobile data onto Wi-Fi (or back) is looked at again: Chrome on Android says when
+    try { (typeof navigator !== "undefined" ? navigator.connection : null)?.addEventListener?.("change", () => { this.#reconsider().catch(() => {}); }); } catch { /* no such event */ }
   }
   #resolveReady = null;
+  #choiceMem = null;          // the download choice when localStorage cannot keep it (blocked storage)
   #downloads = new Map();     // version + tier -> in-flight download promise
   #updating = null;           // in-flight start/checkForUpdate
   #moreTask = null;           // in-flight background completion of the current version
@@ -153,6 +222,58 @@ export class DbClient extends EventTarget {
     });
   }
 
+  // ---- the download choice
+  #choiceRec() {
+    const r = this.#readKey(CHOICE_KEY) || this.#choiceMem;
+    return { choice: DOWNLOAD_CHOICES.includes(r?.choice) ? r.choice : DEFAULT_CHOICE, ok: typeof r?.ok === "string" ? r.ok : null, stored: !!r };
+  }
+  #writeChoice(rec) { this.#choiceMem = rec; this.#writeKey(CHOICE_KEY, rec); }
+  /** "auto" | "ask" | "core": what the volunteer chose for the other departments (DEFAULT_CHOICE until they choose). */
+  get downloadChoice() { return this.#choiceRec().choice; }
+  /** What happens to the other departments' missing files of a version right now: "download" | "wait" | "off". */
+  #decision(version) { const c = this.#choiceRec(); return moreDecision(c.choice, connectionInfo(), { consent: !!version && c.ok === version }); }
+  /** A phone that held other departments before the choice existed (installed before 2026-12-22) keeps receiving
+   *  them: its choice is recorded as "auto", so an update never takes departments away or starts asking. Decided
+   *  once, at the first launch that finds no choice on record; a phone with only the core gets the default. A phone
+   *  installed since has its choice on record from its first download (start()). */
+  async #adoptChoice(version) {
+    if (this.#choiceRec().stored) return;
+    const m = await this.#manifestOf(version);
+    if (!m?.shards) return;
+    const core = new Set(coreIds(m));
+    const p = await this.#present(version, m);
+    const had = p.shards.some((id) => !core.has(id));
+    this.#writeChoice({ choice: had ? "auto" : DEFAULT_CHOICE, ok: null });
+    this.note(`download choice: ${had ? "auto (other departments were already on this phone)" : DEFAULT_CHOICE}`);
+  }
+  /** Change the choice. Nothing is removed from the phone here (removeRest does that, deliberately); a download in
+   *  progress stops taking new files when the choice no longer allows it. */
+  setDownloadChoice(choice) {
+    if (!DOWNLOAD_CHOICES.includes(choice)) return Promise.resolve();
+    const prev = this.#choiceRec();
+    this.#writeChoice({ choice, ok: choice === "core" ? null : prev.ok });
+    this.note(`download choice: ${choice}`);
+    return this.#reconsider();
+  }
+  /** "Download now": the volunteer's go-ahead for the other departments of the open price list (on any connection). */
+  async downloadRest() {
+    if (!this.version || this.downloadChoice === "core") return false;
+    this.#writeChoice({ choice: this.downloadChoice, ok: this.version });
+    this.note(`download now: the other departments of ${this.version}`);
+    await this.#reconsider();
+    return true;
+  }
+  /** The choice, the connection or the go-ahead may have changed: work out again what waits, and start what may
+   *  download (in the background: this resolves once the state says what is arriving and what is waiting). */
+  async #reconsider() {
+    if (!this.version || !this.manifest) { this.#emit("rest", {}); return; }
+    await this.#moreTask?.catch(() => {});
+    if (!this.version || !this.manifest) return;
+    this.#setRest(this.stats || {}, pickShards(this.manifest), await this.#present(this.version, this.manifest));
+    this.#emit("rest", {});
+    if (this.more) this.#completeMore().catch(() => {});
+  }
+
   // ---- what is on the phone
   async #manifestOf(version) {
     try {
@@ -161,17 +282,18 @@ export class DbClient extends EventTarget {
       return m ? await m.json() : null;
     } catch { return null; }
   }
-  /** Shard ids whose every file is in Cache Storage, and whether the per-version files are there too. */
+  /** Shard ids whose every file is in Cache Storage, whether the per-version files are there too, and the bytes each
+   *  incomplete shard still has to download (`missing`: Map of shard id -> bytes). */
   async #present(version, manifest) {
-    const have = new Set(), missing = new Set();
+    const have = new Set(), missing = new Map();
     let base = true;
     for (const f of fileList(manifest, version)) {
       let ok = false;
       try { ok = !!(await (await caches.open(f.bucket)).match(f.url)); } catch { ok = false; }
-      if (f.shard == null) { if (!ok) base = false; } else if (ok) have.add(f.shard); else missing.add(f.shard);
+      if (f.shard == null) { if (!ok) base = false; } else if (ok) have.add(f.shard); else missing.set(f.shard, (missing.get(f.shard) || 0) + f.bytes);
     }
-    for (const s of missing) have.delete(s);
-    return { base, shards: [...have] };
+    for (const s of missing.keys()) have.delete(s);
+    return { base, shards: [...have], missing };
   }
   /** The shards this phone opens for a manifest (core always; "more" within the memory budget). */
   #wanted(manifest) { return new Set(pickShards(manifest).open); }
@@ -181,8 +303,7 @@ export class DbClient extends EventTarget {
     if (!manifest) return null;
     const p = await this.#present(version, manifest);
     const core = coreIds(manifest);
-    const want = this.#wanted(manifest);
-    return p.base && core.every((id) => p.shards.includes(id)) ? { manifest, shards: p.shards, complete: [...want].every((id) => p.shards.includes(id)) } : null;
+    return p.base && core.every((id) => p.shards.includes(id)) ? { manifest, shards: p.shards } : null;
   }
   /** Versions with a usable bucket on this device (newest first), for when localStorage is gone. */
   async #cachedVersions() {
@@ -205,8 +326,10 @@ export class DbClient extends EventTarget {
       const pending = this.#readKey(PENDING_KEY)?.version || null;
       if (!installed) { const cached = await this.#cachedVersions(); if (cached.length) installed = cached[0]; }
       this.note(`start: installed ${installed || "none"}, pending ${pending || "none"}, ${navigator.onLine ? "online" : "offline"}`);
-      // a fully downloaded newer snapshot waits for an idle moment: boot is one
-      if (pending && pending !== installed && (await this.#usable(pending))?.complete) {
+      if (installed) await this.#adoptChoice(installed);
+      // a downloaded newer snapshot waits for an idle moment: boot is one. It was recorded as pending once everything the
+      // download choice allowed had arrived, so its core is enough here; its other departments follow the choice
+      if (pending && pending !== installed && (await this.#usable(pending))) {
         try { await this.#load(pending); this.#writeKey(KEY, { version: pending, installedAt: Date.now() }); this.#writeKey(PENDING_KEY, null); installed = pending; }
         catch (err) { console.warn("pending pack failed to open, keeping the installed one", err); this.#writeKey(PENDING_KEY, null); await caches.delete(CACHE_PREFIX + pending).catch(() => {}); }
       }
@@ -236,7 +359,10 @@ export class DbClient extends EventTarget {
             this.#writeKey(KEY, null);
             this.note(`reinstalling ${cur.version} in place of ${broken}`);
           }
-          this.note(`current ${cur.version}: downloading the core`);
+          // a first install puts the choice on record, so that a later launch never mistakes this phone for one that
+          // held every department before the choice existed (#adoptChoice)
+          if (!this.#choiceRec().stored) this.#writeChoice({ choice: DEFAULT_CHOICE, ok: null });
+          this.note(`current ${cur.version}: downloading the core (other departments: ${this.#decision(cur.version)})`);
           await this.#download(cur.version, { background: false, tier: "core" });
           this.note("core downloaded");
           await this.#load(cur.version);
@@ -303,7 +429,13 @@ export class DbClient extends EventTarget {
     const totalBytes = files.reduce((a, f) => a + f.bytes, 0);
     let doneBytes = 0, failed = null;
     const queue = files.slice();
-    const progress = (f) => { if (!failed) this.#emit("progress", { phase: "download", background, tier, version, doneBytes, totalBytes, file: f.url }); };
+    // what the whole list is and what happens to the rest, so the card can say it while the first files arrive
+    const planOf = () => { const pl = downloadPlan(manifest, { choice: this.downloadChoice, conn: connectionInfo(), consent: this.#choiceRec().ok === version }); return { coreBytes: pl.bytes.core, moreBytes: pl.bytes.more, totalBytes: pl.bytes.total, decision: pl.decision }; };
+    const progress = (f) => { if (!failed) this.#emit("progress", { phase: "download", background, tier, version, doneBytes, totalBytes, file: f?.url || null, plan: planOf() }); };
+    // the other departments' files are taken one at a time only while the choice and the connection still allow them (a
+    // phone that leaves Wi-Fi, a choice changed in Settings): the files already on their way finish, no new one starts
+    const allowed = (f) => f.tier !== "more" || this.#decision(version) === "download";
+    if (!background) progress(null);
     const fetchOne = async (f) => {
       const cache = await caches.open(f.bucket);
       if (await cache.match(f.url)) return;
@@ -326,6 +458,7 @@ export class DbClient extends EventTarget {
     };
     const runOne = async () => {
       while (queue.length && !failed) {
+        if (!allowed(queue[0])) { queue.length = 0; break; }
         const f = queue.shift();
         try { await fetchOne(f); } catch (e) { failed = failed || e; break; }
         doneBytes += f.bytes;
@@ -371,9 +504,9 @@ export class DbClient extends EventTarget {
     this.#lastDownloadMs = null;
     this.version = version;
     this.skipped = picked.skipped;
-    this.more = this.#pendingOf(stats, picked);
+    this.#setRest(stats, picked, p);
     if (!quiet) {
-      this.#setState("ready", { version, manifest, stats: this.stats, more: this.more });
+      this.#setState("ready", { version, manifest, stats: this.stats, more: this.more, held: this.held });
       this.#emit("ready", { stats: this.stats, manifest });
       this.#resolveReady?.(true);
     }
@@ -381,33 +514,90 @@ export class DbClient extends EventTarget {
     this.requestPersistence().catch(() => {});
   }
 
-  /** What is still to come for this phone: the worker's pending list minus the shards the budget leaves out. */
-  #pendingOf(stats, picked) {
-    const pending = (stats.pending || []).filter((id) => picked.open.includes(id));
-    return pending.length ? { loaded: stats.shards, pending } : null;
+  /** What is still to come for this phone, and what is not coming by itself. Of the shards the worker has not opened
+   *  (minus those the memory budget leaves out): the ones on the phone, or allowed to download now, are `more.pending`
+   *  (arriving); the rest are `held`, waiting for Wi-Fi or a go-ahead ("ask") or left out by the choice ("choice"). */
+  #onPhone = new Set();       // shard ids whose files are all on the phone (as of the last look)
+  #setRest(stats, picked, present) {
+    const decision = this.#decision(this.version);
+    const have = new Set(present.shards);
+    this.#onPhone = have;
+    const names = new Map((this.manifest?.shards || []).map((sh) => [sh.id, sh.name || sh.id]));
+    const pending = [], held = [];
+    for (const id of stats.pending || []) {
+      if (!picked.open.includes(id)) continue;
+      if (have.has(id) || decision === "download") pending.push(id); else held.push(id);
+    }
+    this.more = pending.length ? { loaded: stats.shards, pending } : null;
+    this.held = held.length ? { why: decision === "off" ? "choice" : "ask", shards: held.map((id) => ({ id, name: names.get(id) })),
+      bytes: held.reduce((a, id) => a + (present.missing?.get(id) || 0), 0) } : null;
   }
 
   /** The other departments of the open version: open what is already on the phone, download what is missing (when
-   *  online), and add them to the search. */
+   *  online and the download choice allows it), and add them to the search. */
   #completeMore() {
     if (this.#moreTask || !this.more || !this.version) return this.#moreTask || Promise.resolve();
     const version = this.version;
     this.#moreTask = (async () => {
-      if (navigator.onLine) await this.#download(version, { background: true, tier: "more" });
+      if (navigator.onLine && this.#decision(version) === "download") await this.#download(version, { background: true, tier: "more" });
       if (this.version !== version) return;
       const p = await this.#present(version, this.manifest);
       const picked = pickShards(this.manifest);
       const opened = new Set(this.stats?.shards || []);
       const only = p.shards.filter((id) => picked.open.includes(id));
-      if (!only.some((id) => !opened.has(id))) return;      // nothing new on the phone (offline, the rest not downloaded yet)
+      if (!only.some((id) => !opened.has(id))) {
+        // nothing new on the phone (offline, the rest not downloaded yet, or the download stopped being allowed)
+        const was = JSON.stringify([this.more, this.held]);
+        this.#setRest(this.stats || {}, picked, p);
+        if (JSON.stringify([this.more, this.held]) !== was) this.#emit("rest", {});
+        return;
+      }
       const stats = await this.call({ type: "load", root: new URL(DB_ROOT, location.href).href, base: new URL(`${DB_ROOT}${version}/`, location.href).href,
         manifest: this.manifest, cacheName: CACHE_PREFIX + version, filesCache: FILES_CACHE, only });
       this.stats = { ...this.stats, ...stats };
       this.skipped = picked.skipped;
-      this.more = this.#pendingOf(stats, picked);
+      this.#setRest(stats, picked, p);
       this.#emit("more", { loaded: stats.shards, pending: this.more?.pending || [], items: stats.items });
     })().catch((err) => { console.warn("other departments not downloaded yet", err); this.#emit("more-paused", { message: String(err?.message || err) }); }).finally(() => { this.#moreTask = null; });
     return this.#moreTask;
+  }
+
+  /** The sizes of the open price list on this phone, from the manifest: { core, more, total } bytes over the wire (more:
+   *  the other departments the memory budget allows; total = core + more). */
+  listBytes() {
+    if (!this.manifest) return { core: 0, more: 0, total: 0 };
+    return downloadPlan(this.manifest, { choice: "auto" }).bytes;
+  }
+  /** The other departments of the open list, as this phone has them: [{ id, name, bytes, state }] with state "open" (in
+   *  the search), "opening" (on the phone, joining the search), "arriving" (downloading, or due to when online),
+   *  "waiting" (for Wi-Fi or "Download now") or "off" (the choice leaves it out). Departments past the memory budget
+   *  are in `skipped`, not here. */
+  restShards() {
+    if (!this.manifest?.shards) return [];
+    const within = new Set(pickShards(this.manifest).open), open = new Set(this.stats?.shards || []);
+    const held = new Set((this.held?.shards || []).map((x) => x.id));
+    return this.manifest.shards.filter((sh) => (sh.tier || "core") !== "core" && within.has(sh.id)).map((sh) => ({ id: sh.id, name: sh.name || sh.id, bytes: shardBytes(sh),
+      state: open.has(sh.id) ? "open" : held.has(sh.id) ? (this.held.why === "choice" ? "off" : "waiting") : this.#onPhone.has(sh.id) ? "opening" : "arriving" }));
+  }
+
+  /** Remove the other departments from this phone (Settings, after "Food and essentials only": a deliberate act, never
+   *  a side effect of the choice). Their files are deleted and the search reopens on the core alone. */
+  async removeRest() {
+    if (!this.version || !this.manifest?.shards || this.downloadChoice !== "core") return false;   // any other choice would only fetch them again
+    await this.#moreTask?.catch(() => {});
+    const version = this.version;
+    const lists = [[this.manifest, version], ...(this.pendingUpdate?.manifest?.shards ? [[this.pendingUpdate.manifest, this.pendingUpdate.version]] : [])].map(([m, v]) => fileList(m, v));
+    const keep = new Set(lists.flat().filter((f) => f.tier === "core").map((f) => f.url));     // a file a core shard shares stays
+    const cache = await caches.open(FILES_CACHE);
+    let removed = 0;
+    for (const f of lists.flat()) if (f.tier === "more" && !keep.has(f.url) && (await cache.delete(f.url))) removed += f.bytes;
+    this.note(`removed the other departments from this phone (${Math.round(removed / MB)} MB)`);
+    await this.call({ type: "unload" }).catch(() => {});
+    // reopened quietly (the app stays "ready" on the same list); the app hears "more": what the search holds changed
+    try { await this.#load(version, { quiet: true }); }
+    catch (err) { this.#setState("error", { message: "The prices on this phone could not be reopened. Close and reopen the app." }); throw err; }
+    this.#emit("more", { loaded: this.stats.shards, pending: [], items: this.stats.items });
+    return true;
   }
 
   /** Bytes of the open version that are on this phone (the shards it opens plus the per-version files), from the manifest. */
@@ -434,11 +624,15 @@ export class DbClient extends EventTarget {
       if (this.state === "offline-empty" || this.state === "error" || this.state === "idle") { this.#updating = null; await this.start(); return { installed: !!this.version }; }
       return { notReady: true };
     }
-    this.#completeMore().catch(() => {});
+    // departments that were waiting may be allowed now (the phone is on Wi-Fi again); a download already running decides for itself
+    if (this.#moreTask || !this.held) this.#completeMore().catch(() => {}); else await this.#reconsider();
     const cur = await this.#fetchCurrent();
     if (cur.version === this.version) { this.#writeKey(PENDING_KEY, null); return { upToDate: true }; }
     if (this.pendingUpdate?.version !== cur.version) {
-      const manifest = await this.#download(cur.version, { background: true, tier: "all" });
+      // the new list's core always; its other departments as the download choice allows right now (a list whose other
+      // departments wait is applied on its core, and the app says what is not on the phone)
+      const manifest = await this.#download(cur.version, { background: true, tier: "core" });
+      if (this.#decision(cur.version) === "download") await this.#download(cur.version, { background: true, tier: "more" });
       this.pendingUpdate = { version: cur.version, manifest };
       this.#writeKey(PENDING_KEY, { version: cur.version, at: Date.now() });
       this.#emit("update-available", { version: cur.version, manifest });
@@ -464,6 +658,9 @@ export class DbClient extends EventTarget {
       await this.#load(u.version);
       this.#writeKey(KEY, { version: u.version, installedAt: Date.now() });
       this.#writeKey(PENDING_KEY, null);
+      // the new list opened on its core: its other departments on the phone open right behind, as at a launch (before
+      // 2026-12-22 they stayed closed until the next check for an update)
+      this.#completeMore().catch(() => {});
       return true;
     } catch (err) {
       console.warn("new pack failed to open, restoring the previous one", err);
@@ -531,6 +728,7 @@ export class DbClient extends EventTarget {
     await this.call({ type: "unload" }).catch(() => {});
     for (const n of await caches.keys()) if (n.startsWith(CACHE_PREFIX)) await caches.delete(n);
     this.#writeKey(KEY, null); this.#writeKey(PENDING_KEY, null);
-    this.version = null; this.manifest = null; this.stats = null; this.pendingUpdate = null; this.more = null; this.skipped = [];
+    this.#writeChoice(null);
+    this.version = null; this.manifest = null; this.stats = null; this.pendingUpdate = null; this.more = null; this.held = null; this.skipped = [];
   }
 }

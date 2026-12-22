@@ -11,6 +11,7 @@
 // nothing is drawn outside. Exit code 1 when any check fails.
 //   node tools/keyboard-check.mjs [--url http://127.0.0.1:8787/] [--browser chromium|webkit] [--only S1,S4]
 import { chromium, webkit } from "playwright";
+import { emulateConnection } from "./connection.mjs";   // a phone on Wi-Fi: every department downloads by itself
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => (a.startsWith("--") ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[i + 1] : true] : [])).filter((x) => x.length));
 const BROWSER = String(args.browser || "chromium").toLowerCase();
@@ -135,6 +136,7 @@ const IOS_VV = () => {
 async function open(width = 393, height = 852) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, userAgent: IPHONE_UA });
   await ctx.addInitScript(IOS_VV);
+  await emulateConnection(ctx);
   await ctx.addInitScript(() => Object.defineProperty(navigator, "standalone", { get: () => true }));
   const page = await ctx.newPage();
   const errors = [];

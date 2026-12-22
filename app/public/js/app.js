@@ -7,6 +7,7 @@ import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, pieces
 import { tokenize } from "./tokenize.js";
 import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
 import { priceDateOf, priceDatesOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
+import { connectionInfo, reportsWifi } from "./db-client.js";   // what the browser says about the connection (the download choice)
 
 // ------------------------------------------------------------------ setup
 const $ = (id) => document.getElementById(id);
@@ -494,6 +495,39 @@ function setProgress(frac) {
 }
 const pct = (d) => Math.min(100, Math.max(0, Math.round((d.doneBytes / (d.totalBytes || 1)) * 100)));
 
+// ---- the other departments (everything but food and essentials): what waits, what is left out (2026-12-22)
+/** "Home, Toys and 4 more departments" from shards (a department in two shards is named once). */
+function deptNames(shards, max = 2) {
+  const n = [...new Set(shards.map((s) => s.name))];
+  const and = (a) => (a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`);
+  return { count: n.length, text: n.length <= max + 1 ? and(n) : `${n.slice(0, max).join(", ")} and ${n.length - max} more departments` };
+}
+/** A download's size as the app says it: "79 MB", "0.3 MB", and kilobytes below a twentieth of a megabyte. */
+const dlSize = (bytes) => (bytes < 52429 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : mb(bytes));
+/** "22 of 56 MB (39%)". */
+const mbOf = (b) => `${mb(b.done).replace(" MB", "")} of ${mb(b.total)} (${pct({ doneBytes: b.done, totalBytes: b.total })}%)`;
+/** "Home, Toys and Office Supplies are not on this phone yet." (waiting) or "... are not kept on this phone." (the choice). */
+function heldSentence() {
+  const n = deptNames(db.held.shards, 9);
+  return `${n.text} ${n.count === 1 ? "is" : "are"} ${db.held.why === "ask" ? "not on this phone yet" : "not kept on this phone"}.`;
+}
+/** For a barcode or a search that found nothing: the departments that are not on this phone (waiting for a go-ahead, or
+ *  left out by the choice), so the app can say why. Departments still arriving are not counted: they are waited for. */
+function missingCtx() {
+  if (!db.held) return {};
+  return { missing: heldSentence().slice(0, -1), liveCheck: !!(LIVE_URL && prefs.live) };
+}
+/** The first download, said in full: what is arriving now, how large the whole list is, and what happens to the rest. */
+function firstDownloadText() {
+  const b = state.dlBytes, p = state.dlPlan;
+  if (state.dlPct == null || !b?.total) return "Starting the download.";
+  if (!p?.moreBytes) return `${mbOf(b)}.`;
+  const rest = dlSize(p.moreBytes);
+  return `Food and essentials: ${mbOf(b)}. ${p.decision === "download" ? `Then the other departments (${rest}): ${dlSize(p.totalBytes)} in all.`
+    : p.decision === "wait" ? `The other departments (${rest}) wait for ${reportsWifi(connectionInfo()) ? "Wi-Fi or your go-ahead" : "your go-ahead"}.`
+    : `The other departments (${rest}) are left out, as chosen in Settings.`}`;
+}
+
 /** { state, long, short, live, card: null | { tone, icon, title, sub } } for the current inputs. */
 function priceStatus() {
   const online = navigator.onLine;
@@ -509,7 +543,7 @@ function priceStatus() {
       return { state: "error", long: "Taking longer than expected", short: "Retry", live: "The price list is taking longer than expected. Tap to retry.",
         card: { tone: "problem", icon: "refresh", title: "Taking longer than expected", sub: db.state === "downloading" ? `The download stopped making progress${state.dlBytes ? ` at ${mb(state.dlBytes.done)} of ${mb(state.dlBytes.total)}` : ""}. Tap to retry.` : "The price list did not open. Tap to retry." } };
     }
-    if (db.state === "downloading") return { state: "downloading", long: "Downloading", short: "Loading", live: "Downloading prices.", card: { tone: "busy", icon: "refresh", title: "Downloading prices", sub: state.dlPct == null ? "Starting the download." : `${state.dlPct}% complete${state.dlBytes?.total ? ` · ${mb(state.dlBytes.done)} of ${mb(state.dlBytes.total)}` : ""}` } };
+    if (db.state === "downloading") return { state: "downloading", long: "Downloading", short: "Loading", live: "Downloading prices.", card: { tone: "busy", icon: "refresh", title: "Downloading prices", sub: firstDownloadText() } };
     if (db.state === "offline-empty") return { state: "offline", long: "Offline", short: "Offline", live: "Offline. No prices on this phone yet.", card: { tone: "problem", icon: "wifi-off", title: "No prices on this phone yet", sub: "Connect to the internet to download them." } };
     if (db.state === "error" && err) {
       if (err.storage) return { state: "error", long: "Storage full", short: "Storage", live: "Phone storage is full.", card: { tone: "problem", icon: "info", title: "Phone storage is full", sub: `Free about ${db.storageFull?.needMB || err.needMB || "?"} MB, then reopen the app.` } };
@@ -528,10 +562,10 @@ function priceStatus() {
     : { state: "ready", long: `Offline · ${date}`, short: "Offline", live: "Offline. Saved prices remain available.", card: null };
   if (db.storageFull) { out.card = { tone: "problem", icon: "info", title: "Phone storage is full", sub: `Free about ${db.storageFull.needMB} MB to finish downloading prices.` }; out.live = `Phone storage is full. Free about ${db.storageFull.needMB} MB to finish downloading prices.`; }
   else if (db.more) {
-    const ready = "Groceries and essentials are ready.";
+    const ready = "Food and essentials are ready.";
     out.card = !online ? { tone: "info", icon: "wifi-off", title: "More departments download when online", sub: ready }
       : state.morePaused ? { tone: "info", icon: "info", title: "More departments not downloaded yet", sub: "The download resumes automatically." }
-      : { tone: "busy", icon: "refresh", title: "Adding more departments", sub: state.morePct == null ? ready : `${state.morePct}% complete · ${ready.toLowerCase()}` };
+      : { tone: "busy", icon: "refresh", title: "Adding more departments", sub: state.morePct == null || !state.moreBytes?.total ? ready : `${mbOf(state.moreBytes)}. ${ready}` };
   }
   return out;
 }
@@ -545,12 +579,46 @@ function renderStatus() {
   // a screen reader hears a change of meaning once, never a download percentage
   if (s.live !== state.lastLive) { state.lastLive = s.live; el.statusLive.textContent = s.live; }
   const c = el.readyCard;
+  renderRest();
   if (!s.card) { if (!c.hidden) { c.hidden = true; c.innerHTML = ""; statusCardHtml = ""; } return; }
   const html = `<span class="sc-ico">${icon(s.card.icon)}</span><span class="sc-text"><b>${esc(s.card.title)}</b><span class="sub">${esc(s.card.sub)}</span></span>${icon("back", "ico chev")}`;
   c.dataset.tone = s.card.tone;
   if (html !== statusCardHtml) { c.innerHTML = html; statusCardHtml = html; }
   c.hidden = false;
 }
+/** Why the other departments are waiting, in words that are true for this browser. */
+function restWaitsWhy() {
+  const conn = connectionInfo();
+  return conn?.saveData ? "Data Saver is on, so they wait for your go-ahead."
+    : reportsWifi(conn) ? "They download by themselves on Wi-Fi; on mobile data they wait for your go-ahead."
+    : "This browser cannot tell Wi-Fi from mobile data, so they wait for your go-ahead.";
+}
+// The other departments wait for a go-ahead (the download choice "ask" without a reported Wi-Fi): a card of its own
+// under the status card, because it carries two buttons and the status card is itself one. Nothing downloads until
+// one is tapped; the choice it records is the one in Settings.
+let restCardHtml = "";
+function renderRest() {
+  const c = $("restCard");
+  if (!c) return;
+  const h = db.version && !state.workerError && !db.storageFull && navigator.onLine && db.held?.why === "ask" ? db.held : null;
+  if (!h) { if (!c.hidden) { c.hidden = true; c.innerHTML = ""; restCardHtml = ""; } return; }
+  const names = deptNames(h.shards), size = dlSize(h.bytes);
+  const html = `<span class="sc-ico">${icon("info")}</span><div><b>Food and essentials are ready</b><span class="sub">${esc(names.text)} ${names.count === 1 ? "is" : "are"} not on this phone yet (${size}). ${restWaitsWhy()}</span><div class="rest-actions"><button class="btn btn--sm" type="button" data-act="rest-now">Download now (${size})</button><button class="btn btn--ghost btn--sm" type="button" data-act="rest-core">Food and essentials only</button></div></div>`;
+  if (html !== restCardHtml) { c.innerHTML = html; restCardHtml = html; }
+  c.hidden = false;
+}
+/** "Download now": the go-ahead for the other departments of this price list, on whatever connection the phone has. */
+function startRest() {
+  state.morePct = null; state.moreBytes = null; state.morePaused = false;
+  db.downloadRest().catch(() => {});
+  // where the browser cannot report Wi-Fi the question returns with each price list: say where to stop it
+  if (!reportsWifi(connectionInfo())) toast("Downloading. Settings can do this for every new price list.", { iconName: "refresh", ms: 4500 });
+}
+$("restCard")?.addEventListener("click", (e) => {
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (act === "rest-now") startRest();
+  else if (act === "rest-core") { db.setDownloadChoice("core").catch(() => {}); toast("Only food and essentials are kept on this phone. Settings changes this.", { iconName: "info", ms: 4500 }); }
+});
 
 db.addEventListener("state", (e) => {
   const d = e.detail;
@@ -584,8 +652,8 @@ db.addEventListener("progress", (e) => {
   const d = e.detail;
   if (d.phase === "download") {
     // the first download and the other departments show their progress; a background update stays silent
-    if (!d.background) { state.dlPct = pct(d); state.dlBytes = { done: d.doneBytes, total: d.totalBytes }; setProgress(d.totalBytes ? d.doneBytes / d.totalBytes : 0); renderStatus(); }
-    else if (d.tier === "more" && db.version) { state.morePct = pct(d); state.morePaused = false; setProgress(d.totalBytes ? d.doneBytes / d.totalBytes : 0); renderStatus(); }
+    if (!d.background) { state.dlPct = pct(d); state.dlBytes = { done: d.doneBytes, total: d.totalBytes }; state.dlPlan = d.plan || null; setProgress(d.totalBytes ? d.doneBytes / d.totalBytes : 0); renderStatus(); }
+    else if (d.tier === "more" && db.version && d.version === db.version) { state.morePct = pct(d); state.moreBytes = { done: d.doneBytes, total: d.totalBytes }; state.morePaused = false; setProgress(d.totalBytes ? d.doneBytes / d.totalBytes : 0); renderStatus(); }
   } else if (!db.version && d.total) setProgress(0.9 + 0.1 * (d.done / d.total));
 });
 db.addEventListener("ready", () => {
@@ -608,6 +676,12 @@ db.addEventListener("more", () => {
   refreshRecent();
   if (state.query.trim()) runSearch(state.query);
   if (el.settings.open && !el.settings.querySelector(".confirm-row")) refreshSettings();
+});
+// what is waiting or left out changed (the download choice, a go-ahead, the phone joined or left Wi-Fi)
+db.addEventListener("rest", () => {
+  if (!db.more) { setProgress(null); state.morePct = null; state.moreBytes = null; }
+  renderStatus();
+  if (el.settings.open && !el.settings.querySelector(".confirm-row")) refreshSettingsKeepFocus();
 });
 db.addEventListener("more-paused", () => {
   setProgress(null);
@@ -874,7 +948,7 @@ function renderResults(res, code, q) {
   let html = showCode ? codeRowHtml(code) : "";
   const first = res.items.slice(0, FIRST_ROWS), rest = res.items.slice(FIRST_ROWS);
   for (const it of first) html += rowHtml(it, toks);
-  if (!html) html = `<li class="empty"><p>No results for <b>${esc(q)}</b>. Try fewer words or the brand name, or scan the barcode.</p><button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan the barcode</span></button></li>`;
+  if (!html) html = `<li class="empty"><p>No results for <b>${esc(q)}</b>. Try fewer words or the brand name, or scan the barcode.</p>${db.held ? `<p class="empty-why">${esc(heldSentence())} Settings has the download.</p>` : ""}<button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan the barcode</span></button></li>`;
   el.list.innerHTML = html;
   cancelMore();
   if (rest.length) {
@@ -964,7 +1038,7 @@ function sheetHtml(res) {
   // the date of the price on screen: the price list's, or for a row carried over from an earlier list (its department was
   // not crawled for this one) the day that row was last priced; an estimate is as old as the Walmart item it is based on
   const pd = priceDateOf(it || res.equiv?.basis || null, db.manifest);
-  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: it?.carried && pd.date ? fmtDate(pd.date, true) : "" });
+  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: it?.carried && pd.date ? fmtDate(pd.date, true) : "", ...missingCtx() });
   const title = res.kind === "exact" || res.kind === "closest" ? boldTitle(it) : res.kind === "live" ? boldTitle({ brand: res.brand, name: res.name }) : esc(res.title);
   const updated = `Updated ${fmtDate(pd.date || priceDate(), "mid")}`;   // "Updated" as the pill says it (owner, 2026-10-17); a carried-over row shows its own date (2026-12-22) and says why in its note
   const checked = res.kind === "live" ? `${liveSource(res.live)} price, checked ${res.live?.checkedAt ? `at ${fmtTime(res.live.checkedAt)}` : "today"}`
@@ -1446,6 +1520,33 @@ homeToTop();
 // whether the phone keeps them), the two actions (check for new prices, reset), and an About fold for everything else.
 const sourceText = () => (db.manifest?.storePriced ? `${storeLabel()} shelf prices, otherwise Walmart.com` : "Walmart.com prices");
 const mb = (bytes) => `${(bytes / 1048576).toFixed(bytes >= 10 * 1048576 ? 0 : 1)} MB`;
+/** Settings, Prices: which departments download (the choice), what is on this phone now, and the buttons that act on it. */
+function downloadChoiceHtml() {
+  const b = db.listBytes();
+  if (!db.manifest?.shards || !b.more) return "";
+  const rest = db.restShards(), conn = connectionInfo(), wifi = reportsWifi(conn), choice = db.downloadChoice;
+  const all = deptNames(rest, 9).text;
+  const opts = [
+    ["auto", "All departments, on any connection", `Every new price list downloads in full (${dlSize(b.total)}), on mobile data too.`],
+    ["ask", wifi ? "All departments, on Wi-Fi only" : "All departments, when I say",
+      wifi ? `On Wi-Fi the other departments (${dlSize(b.more)}) download by themselves. On mobile data, or with Data Saver on, they wait for Download now.`
+        : `The other departments (${dlSize(b.more)}) wait for Download now with each new price list. This browser cannot tell Wi-Fi from mobile data.`],
+    ["core", "Food and essentials only", `${dlSize(b.core)}. The other departments are not downloaded.`]];
+  const rows = opts.map(([k, t, sub]) => `<button class="dl-opt" type="button" data-dl="${k}" aria-pressed="${choice === k}"><span class="dl-mark" aria-hidden="true">${icon("check")}</span><span class="dl-text"><b>${t}</b><small>${esc(sub)}</small></span></button>`).join("");
+  const of = (st) => rest.filter((x) => x.state === st), size = (list) => dlSize(list.reduce((n, x) => n + x.bytes, 0));
+  const arriving = of("arriving"), waiting = of("waiting"), off = of("off"), open = of("open");
+  // the sentence above the choices names the departments; a state that covers all of them does not repeat the list
+  const label = (list) => (list.length === rest.length ? "the other departments" : deptNames(list, 9).text);
+  const cap = (t) => t[0].toUpperCase() + t.slice(1);
+  const unfound = `an item from them is not found by name${LIVE_URL && prefs.live ? "; a scanned barcode is checked live when online" : ""}.`;
+  const now = [];
+  if (arriving.length) now.push(`<p class="data-note" data-note="rest-arriving">${navigator.onLine ? `Downloading now: ${esc(label(arriving))}${state.moreBytes?.total ? ` (${mbOf(state.moreBytes)})` : ""}.` : `${esc(cap(label(arriving)))} download when this phone is online.`}</p>`);
+  if (waiting.length) now.push(`<p class="data-note" data-note="rest-waiting">Not on this phone yet: ${esc(label(waiting))} (${dlSize(db.held.bytes)}). Until then ${unfound}</p>${navigator.onLine ? `<button class="btn btn--block" type="button" data-act="rest-now">${icon("refresh")}<span>Download now (${dlSize(db.held.bytes)})</span></button>` : ""}`);
+  if (off.length) now.push(`<p class="data-note" data-note="rest-off">Not on this phone: ${esc(label(off))}. ${cap(unfound)}</p>`);
+  if (choice === "core" && open.length) now.push(`<p class="data-note" data-note="rest-kept">Still on this phone: ${esc(label(open))} (${size(open)}). They stay until a new price list replaces them, or until you remove them.</p><div id="restArea"><button class="btn btn--ghost btn--block" type="button" data-act="rest-remove">${icon("trash")}<span>Remove them from this phone</span></button></div>`);
+  return `<div class="dl" role="group" aria-labelledby="dlH"><h3 class="dl-h" id="dlH">Departments on this phone</h3>
+    <p class="data-note" data-note="rest-sizes">Food and essentials (${dlSize(b.core)}) always download. The other departments (${esc(all)}) are ${dlSize(b.more)} more: ${dlSize(b.total)} in all.</p>${rows}${now.join("")}</div>`;
+}
 function settingsHtml() {
   const m = db.manifest;
   const seg = [["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([t, l]) => `<button type="button" data-theme="${t}" aria-pressed="${prefs.theme === t}">${l}</button>`).join("");
@@ -1474,7 +1575,7 @@ function settingsHtml() {
     ${canVibrate ? `<div class="setting"><div class="lab">Vibrate on scan<small>A short vibration when a barcode is read</small></div><button class="switch" type="button" role="switch" aria-checked="${prefs.haptics}" data-pref="haptics" aria-label="Vibrate on scan"></button></div>` : ""}
     ${LIVE_URL ? `<div class="setting"><div class="lab">Live price check<small>When online, compare a scanned item with Walmart's current price</small></div><button class="switch" type="button" role="switch" aria-checked="${prefs.live}" data-pref="live" aria-label="Live price check"></button></div>` : ""}
     <h2 class="h2">Prices</h2>
-    <section class="data-card" aria-label="Price list">${card}${notes.join("")}
+    <section class="data-card" aria-label="Price list">${card}${notes.join("")}${m && !state.workerError ? downloadChoiceHtml() : ""}
       <button class="btn btn--ghost btn--block" type="button" data-act="update">${icon("refresh")}<span>Check for new prices</span></button>
     </section>
     <h2 class="h2">How to use</h2>
@@ -1511,6 +1612,13 @@ function fillStorage() {
 function openSettings() { modals.open(el.settings, settingsHtml()); fillStorage(); }
 function refreshSettings() { const y = el.settings.querySelector(".sheet-inner")?.scrollTop || 0; setDialogHtml(el.settings, settingsHtml()); el.settings.querySelector(".sheet-inner").scrollTop = y; el.settings.querySelector(".x-btn")?.addEventListener("click", () => modals.close(el.settings)); fillStorage(); }
 window.__sfb.refreshSettings = refreshSettings;   // the checks re-render Settings mid-drag
+/** Settings redrawn because the download state changed under it: the button the volunteer was on keeps the focus. */
+function refreshSettingsKeepFocus() {
+  const a = document.activeElement;
+  const sel = a && el.settings.contains(a) ? (a.dataset.dl ? `[data-dl="${a.dataset.dl}"]` : a.dataset.act ? `[data-act="${a.dataset.act}"]` : null) : null;
+  refreshSettings();
+  if (sel) el.settings.querySelector(sel)?.focus({ preventScroll: true });
+}
 el.settings.addEventListener("click", async (e) => {
   if (e.target.closest("[data-act=copy-diag]")) { navigator.clipboard?.writeText(diagnostics()).then(() => toast("Diagnostics copied"), () => toast("Could not copy", { iconName: "info" })); return; }
   // the control itself, never an ancestor: <html data-theme> carries the chosen theme, so a bare [data-theme] matched
@@ -1519,8 +1627,27 @@ el.settings.addEventListener("click", async (e) => {
   if (th) { prefs.theme = th.dataset.theme; writeJson(PREFS_KEY, prefs); applyTheme(); el.settings.querySelectorAll("[data-theme]").forEach((b) => b.setAttribute("aria-pressed", String(b === th))); return; }
   const sw = e.target.closest("[data-pref]");
   if (sw) { const k = sw.dataset.pref; prefs[k] = !prefs[k]; writeJson(PREFS_KEY, prefs); sw.setAttribute("aria-checked", String(prefs[k])); haptic(5); return; }
+  // the download choice: recorded at once; nothing is removed by choosing (the row under it offers that)
+  const dl = e.target.closest("button[data-dl]");
+  if (dl) { await db.setDownloadChoice(dl.dataset.dl).catch(() => {}); haptic(5); refreshSettings(); el.settings.querySelector(`[data-dl="${dl.dataset.dl}"]`)?.focus({ preventScroll: true }); return; }
   const actBtn = e.target.closest("[data-act]"), act = actBtn?.dataset.act;
   if (act === "update") await checkNow(actBtn);
+  else if (act === "rest-now") startRest();
+  else if (act === "rest-remove") {
+    const kept = db.restShards().filter((x) => x.state === "open");
+    const area = el.settings.querySelector("#restArea");
+    area.innerHTML = `<div class="confirm-row" role="group" aria-labelledby="restQ"><p id="restQ">Remove ${esc(deptNames(kept, 9).text)} from this phone (${dlSize(kept.reduce((n, x) => n + x.bytes, 0))})? Food and essentials stay. Getting them back means downloading them again.</p><div class="actions"><button class="btn btn--ghost" type="button" data-act="rest-remove-no">Keep</button><button class="btn btn--danger-solid" type="button" data-act="rest-remove-yes">${icon("trash")}<span>Remove</span></button></div></div>`;
+    area.querySelector("[data-act=rest-remove-no]").focus({ preventScroll: true });
+    area.scrollIntoView({ block: "nearest" });
+  }
+  else if (act === "rest-remove-no") { refreshSettings(); el.settings.querySelector("[data-act=rest-remove]")?.focus({ preventScroll: true }); }
+  else if (act === "rest-remove-yes") {
+    actBtn.disabled = true;
+    const ok = await db.removeRest().catch((err) => { console.warn("remove", err); return false; });
+    refreshSettings(); renderStatus();
+    toast(ok ? "Removed from this phone. Food and essentials remain." : "They could not be removed. Close and reopen the app, then try again.", { iconName: ok ? "check" : "info" });
+    el.settings.querySelector('[data-dl="core"]')?.focus({ preventScroll: true });
+  }
   else if (act === "tour") replayTour();
   else if (act === "reset") {
     // an in-app confirmation, not the browser's dialog
