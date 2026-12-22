@@ -1,6 +1,6 @@
 {
-  "note": "The automatic repair (crawler/repair.py, .github/workflows/repair.yml, docs/DECISIONS.md 2026-12-22). It costs no money: GitHub Actions is free for this repository and Claude Code runs as a session on the owner's Claude plan, started through the scheduled task `routine_id` with the CLAUDE_ROUTINE_TOKEN secret. enabled=false: no session is started and every alert is the owner's again. These limits and paths are the owner's to change, never the repair's.",
-  "enabled": false,
+  "note": "The automatic repair (crawler/repair.py, .github/workflows/repair.yml, docs/DECISIONS.md 2026-12-22). It costs no money: GitHub Actions is free for this repository and Claude Code runs as a session on the owner's Claude plan, started through the scheduled task `routine_id` with the CLAUDE_ROUTINE_TOKEN secret (while the secret is missing the owner is given the steps once). enabled=false: no session is started and nobody is told; alerts stay open issues. These limits and paths are the owner's to change, never the repair's.",
+  "enabled": true,
   "routine_id": "trig_01AZQA2P6u8pTjtfSMTRRLhg",
   "max_attempts": 2,
   "runs_per_month": 20,

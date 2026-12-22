@@ -1,9 +1,11 @@
 name: keepalive
 
 # GitHub disables scheduled workflows after 60 days without repository activity. Once a week this
-# re-enables every scheduled workflow and, when main has been quiet for 45 days, commits a one-line
-# timestamp to .github/keepalive so the repository shows activity. Commits made with the workflow
-# token do not trigger other workflows.
+# re-enables every workflow GitHub disabled for that reason (never one a person switched off: that is
+# a decision, and stays), starts the pipeline when it has not run for six hours (a second way in when
+# GitHub drops the 30-minute schedule; needs no token of anyone's) and, when main has been quiet for
+# 45 days, commits a one-line timestamp to .github/keepalive so the repository shows activity. Commits
+# made with the workflow token do not trigger other workflows; a workflow_dispatch made with it does.
 
 on:
   schedule:
@@ -27,16 +29,50 @@ jobs:
       BRANCH: ${{ github.event.repository.default_branch || 'main' }}
       QUIET_DAYS: "45"
     steps:
-      - name: Re-enable scheduled workflows
+      - name: Re-enable workflows GitHub disabled for inactivity
+        id: enable
         run: |
           set -u
-          for wf in pipeline.yml deploy-app.yml keepalive.yml tests.yml watch.yml; do
-            if gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/enable" >/dev/null 2>&1; then
-              echo "enabled ${wf}"
-            else
-              echo "::warning::could not enable ${wf} (missing workflow or insufficient permission)"
-            fi
+          # state: active | disabled_inactivity (GitHub, after 60 quiet days) | disabled_manually (a person: left alone;
+          # until 2026-12-22 this step switched those back on too, within a week of someone switching the pipeline off)
+          for wf in pipeline.yml deploy-app.yml keepalive.yml tests.yml retry.yml watch.yml repair.yml; do
+            state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}" --jq '.state' 2>/dev/null)" || state=unknown
+            case "$state" in
+              active) echo "${wf}: active" ;;
+              disabled_inactivity)
+                if gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/enable" >/dev/null 2>&1; then
+                  echo "${wf}: was disabled for inactivity, enabled again"; state=active
+                else
+                  echo "::warning::could not enable ${wf} (insufficient permission?)"
+                fi ;;
+              disabled_manually) echo "${wf}: switched off by a person; left off" ;;
+              *) echo "::warning::${wf}: state ${state} (missing workflow or unreadable); left alone" ;;
+            esac
+            if [ "$wf" = pipeline.yml ]; then echo "pipeline=${state}" >> "$GITHUB_OUTPUT"; fi
           done
+
+      - name: Start the pipeline when it has not run for six hours
+        # GitHub drops scheduled runs, sometimes for hours. The pipeline chains its own next run while there is work and
+        # the pipeline Worker's watchdog starts one after 40 idle minutes when it has a token; this is the way in that
+        # needs neither. Never when a person switched the pipeline off.
+        if: steps.enable.outputs.pipeline == 'active'
+        continue-on-error: true
+        env:
+          IDLE_HOURS: "6"
+        run: |
+          set -u
+          last="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/pipeline.yml/runs?per_page=1" --jq '.workflow_runs[0].created_at // empty' 2>/dev/null)" || last=unreadable
+          if [ "$last" = unreadable ]; then
+            echo "::warning::could not list pipeline runs; not starting one"; exit 0
+          fi
+          last_s=0
+          [ -n "$last" ] && last_s="$(date -u -d "$last" +%s 2>/dev/null || echo 0)"
+          idle_h=$(( ($(date -u +%s) - last_s) / 3600 ))
+          if [ -n "$last" ] && [ "$idle_h" -lt "$IDLE_HOURS" ]; then
+            echo "newest pipeline run: ${last} (${idle_h} h ago); nothing to do"; exit 0
+          fi
+          echo "newest pipeline run: ${last:-none} (limit ${IDLE_HOURS} h): starting one"
+          gh workflow run pipeline.yml -R "$GITHUB_REPOSITORY" -f plan=continue
 
       - name: Start the watch when its own schedule has not fired for eight days
         run: |

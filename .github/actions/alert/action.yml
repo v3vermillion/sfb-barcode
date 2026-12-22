@@ -125,7 +125,7 @@ runs:
         { cat "$payload"; printf '\n\n---\nRun: %s\n<!-- sfb-alert-hash:%s -->\n' "$RUN_URL" "$hash"; } > "$full"
 
         gh label create "$ALERT_LABEL" -R "$REPO" --color D93F0B \
-          --description "Opened by the pipeline when something needs a person" --force >/dev/null 2>&1 \
+          --description "Opened by the pipeline; only the owner kinds need a person" --force >/dev/null 2>&1 \
           || warn "could not create or update label $ALERT_LABEL"
 
         found="$(find_open "$key" | head -n 1)"

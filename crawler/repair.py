@@ -61,12 +61,9 @@ DEFAULTS = {
 }
 # alert kinds a person has to answer (money, a credential only the owner can create, a Walmart decision): no attempt
 # is spent on them. crawler/alerts.py owns the list when it has one.
-OWNER_KINDS = {"review-credits", "review-key-missing", "review-key-invalid"}
-
-
 def needs_owner(key):
-    f = getattr(alerts, "needs_owner", None)
-    return bool(f(key)) if callable(f) else key in OWNER_KINDS
+    """Money, a credential only the owner can create, a Walmart decision: crawler/alerts.py KINDS says which."""
+    return alerts.needs_owner(key)
 
 
 def config(path=None):
@@ -205,7 +202,7 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
     """One decision for one alert issue. No side effects.
 
     `merges`: repair merges on main, newest first: {"sha", "issue", "at", "reverted": bool}.
-    Returns {"action", "why", ...}: run (attempt) | revert (sha) | mention (why: owner-kind | off | attempts | usage)
+    Returns {"action", "why", ...}: run (attempt) | revert (sha) | mention (why: owner-kind | attempts | usage)
     | wait | none.
     """
     key = alerts.key_of(issue.get("title"))
@@ -225,7 +222,7 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
     if needs_owner(key):
         return mention("owner-kind")
     if not cfg["enabled"]:
-        return mention("off")
+        return {"action": "none", "why": "off"}      # switched off by a person: the alert stays an open issue, nobody is told
     # a repair that was merged shortly before one of these alerts was raised made things worse: take it back first
     if key in cfg["worse_kinds"]:
         at = raised_at(issue, comments) or now
@@ -487,7 +484,6 @@ TOKEN_STEPS = ("the automatic repair cannot start Claude Code: the `CLAUDE_ROUTI
                "Nothing else is needed; the daily check then starts the repair.")
 MENTION_TEXT = {
     "owner-kind": "this one needs you; nothing else can clear it. The steps are in the alert above. The app keeps working on the last good price list meanwhile.",
-    "off": "the automatic repair is switched off (`enabled` in data/repair.json), so this alert waits for a person.",
     "attempts": "two automatic attempts did not fix this, so the repair has stopped. What was tried is in the comments above.",
     "usage": "the automatic repair has reached its monthly number of runs (`runs_per_month` in data/repair.json), so it has stopped on this alert.",
     "token": TOKEN_STEPS,
@@ -563,6 +559,17 @@ def close_stale_prs(hub, issue_n, upto_attempt):
                 pass
 
 
+def _token_told(hub, issue_n, entries):
+    """The owner is given the token steps once, not on every alert that is open while the token is missing."""
+    if any(e["state"] == "mention" and e.get("why") == "token" for e in entries):
+        return True
+    try:
+        others = [i for i in hub.alert_issues() if i.get("number") != issue_n]
+        return any(e["state"] == "mention" and e.get("why") == "token" for i in others for e in ledger(hub.comments(i["number"])))
+    except RuntimeError:
+        return False
+
+
 def plan(issue_n, hub=None, cfg=None, now=None, env=None, post=None, git=None):
     """Decide for one alert issue and do it: the mention, the revert, or the start of a Claude Code session."""
     hub, cfg, now, env = hub or Hub(), cfg or config(), now or _now(), os.environ if env is None else env
@@ -577,7 +584,7 @@ def plan(issue_n, hub=None, cfg=None, now=None, env=None, post=None, git=None):
         if ok:
             close_stale_prs(hub, issue_n, d["attempt"])
             hub.record(issue_n, {"state": "started", "attempt": d["attempt"]}, f"Automatic repair, attempt {d['attempt']}: started.")
-        elif status in (0, 401, 403, 404) and "token" not in state(entries, now, cfg, prs)["mentions"]:
+        elif status in (0, 401, 403, 404) and not _token_told(hub, issue_n, entries):
             d = {"action": "mention", "why": "token"}
             print(f"the session could not be started: {detail}")
         else:

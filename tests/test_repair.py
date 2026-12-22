@@ -75,10 +75,10 @@ class Decide(unittest.TestCase):
         self.assertEqual((d["action"], d["why"]), ("mention", "owner-kind"))
         self.assertEqual(self.d([bot({"state": "mention", "why": "owner-kind"})], key="review-credits")["action"], "wait")
 
-    def test_switched_off_every_alert_is_the_owners_again(self):
-        d = self.d(cfg=CFG)
-        self.assertFalse(CFG["enabled"], "it ships switched off until the owner's token is in place")
-        self.assertEqual((d["action"], d["why"]), ("mention", "off"))
+    def test_switched_off_it_does_nothing_and_tells_nobody(self):
+        d = self.d(cfg={**ON, "enabled": False})
+        self.assertEqual((d["action"], d["why"]), ("none", "off"))
+        self.assertEqual(self.d(cfg={**ON, "enabled": False}, key="review-credits")["action"], "mention", "the owner's kinds are still theirs")
 
     def test_the_monthly_cap_on_runs(self):
         d = self.d(month_runs=ON["runs_per_month"])
@@ -332,8 +332,15 @@ class Plan(unittest.TestCase):
         self.assertEqual(d["action"], "wait"); self.assertEqual(hub.records(), [])
 
     def test_switched_off_no_session_is_started(self):
-        d, hub, fired = self.plan(cfg={**CFG, "routine_id": "trig_x"})
-        self.assertEqual((d["action"], d["why"]), ("mention", "off")); self.assertEqual(fired, [])
+        d, hub, fired = self.plan(cfg={**ON, "enabled": False})
+        self.assertEqual((d["action"], d["why"]), ("none", "off")); self.assertEqual(fired, []); self.assertEqual(hub.sent, [])
+
+    def test_the_token_steps_are_given_once_not_on_every_open_alert(self):
+        other = issue("gates-hold", n=8)
+        hub = FakeHub({"issues/7": issue(), "issues/7/comments": [], "issues": [issue(), other], "pulls": [],
+                       "issues/8/comments": [bot({"state": "mention", "why": "token"}, 30)]})
+        d = repair.plan(7, hub, ON, NOW, ENV, lambda req: (200, "{}"), git=lambda *a, **k: "")
+        self.assertEqual(d["action"], "wait"); self.assertEqual(hub.sent, [])
 
 
 class Weekly(unittest.TestCase):
