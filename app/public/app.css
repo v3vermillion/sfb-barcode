@@ -509,6 +509,8 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .confirm-row p { margin: 0; font-size: 15px; line-height: 1.4; color: var(--ink); }
 .confirm-row .actions { margin-top: 12px; position: static; padding: 0; background: none; }
 .confirm-row .actions::before { content: none; }
+/* a question that is not about losing anything (more than 25 of one item): the same shape in the caution tone */
+.confirm-row.ask-row { margin-top: 14px; background: color-mix(in oklab, var(--equiv) 12%, var(--surface)); border-color: color-mix(in oklab, var(--equiv) 45%, var(--line)); }
 .btn--block { width: 100%; }
 .btn--sm { min-height: 36px; padding: 0 12px; font-size: 14px; border-radius: 10px; }
 .btn .ico { width: 20px; height: 20px; }
@@ -524,7 +526,8 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 
 /* ---------- bottom sheet (result, tally, settings) ---------- */
 .sheet, .panel {
-  position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-width: 100%; max-height: 92vh; max-height: 92dvh; border: 0; padding: 0;
+  /* on the keyboard when a quantity is typed (--kb, app.js keyboardInset), in the room that is left above it */
+  position: fixed; inset: auto 0 var(--kb) 0; margin: 0; width: 100%; max-width: 100%; max-height: calc(92vh - var(--kb)); max-height: calc(92dvh - var(--kb)); border: 0; padding: 0;
   background: var(--surface); color: var(--ink); border-radius: var(--r-xl) var(--r-xl) 0 0; box-shadow: var(--shadow-lg);
   overflow: hidden; display: block;
 }
@@ -541,7 +544,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes sheet-out { to { transform: translateY(100%); } }
 @keyframes fade { from { opacity: 0; } }
-.sheet-inner { max-height: 92vh; max-height: 92dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px calc(20px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
+.sheet-inner { max-height: calc(92vh - var(--kb)); max-height: calc(92dvh - var(--kb)); overflow-y: auto; overscroll-behavior: contain; padding: 0 20px calc(20px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
 /* the handle and the head (label or title, close button) stay at the top while the sheet scrolls */
 /* the whole header drags the sheet down (app.js sheetDrag): the page must not take that gesture for a scroll */
 .sheet-top { position: sticky; top: 0; z-index: 3; margin: 0 -20px; padding: 0 20px 2px; background: var(--surface); touch-action: none; }
@@ -606,8 +609,15 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .pack-seg button { min-height: 48px; font-size: 15px; }
 .stepper { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; padding: 8px; border-radius: var(--r-m); background: var(--surface-2); }
 .stepper .st-btn { width: 56px; height: 52px; display: grid; place-items: center; border-radius: 8px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
-.stepper .st-val { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
-.stepper .st-val small { font-size: 14px; color: var(--ink-3); font-weight: 500; margin-left: 4px; }
+.stepper .st-val { display: inline-flex; align-items: center; gap: 8px; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
+.stepper .st-val small { font-size: 14px; color: var(--ink-3); font-weight: 500; letter-spacing: 0; }
+.stepper .st-val small:empty { display: none; }
+/* the quantity is a box to type in (the phone's number pad), drawn as one: 17px or more, so iOS does not zoom into it */
+.qty-input {
+  width: 3.4em; height: 44px; padding: 0 4px; text-align: center; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1.5px solid var(--line-2); border-radius: 8px; -webkit-appearance: none; appearance: none; outline: none;
+}
+.qty-input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 18%, transparent); }
 .also { margin-top: 18px; }
 .also .h2 { margin-bottom: 6px; }
 .basis-card { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left; margin-top: 10px; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--surface); }
@@ -617,10 +627,19 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 
 /* ---------- tally ---------- */
 .tally-list { list-style: none; margin: 10px 0 0; padding: 0; }
-.tally-list li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+/* a line: its name and total, then its quantity (−, a box to type in, +) and Remove */
+.tally-list li { display: grid; grid-template-columns: 1fr auto; gap: 8px 10px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.tally-list li:focus { outline: none; }
+:root[data-kbd] .tally-list li:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .tally-list .tn { font-size: 15px; line-height: 1.3; }
 .tally-list .tn small { display: block; color: var(--ink-3); font-size: 13px; }
-.tally-list .tp { font-weight: 650; }
+.tally-list .tp { font-weight: 650; align-self: start; }
+.stepper--line { justify-self: start; margin-top: 0; padding: 4px; gap: 4px; }
+.stepper--line .st-btn { width: 44px; height: 44px; }
+.stepper--line .st-val { font-size: 18px; gap: 6px; padding: 0 2px; }
+.stepper--line .qty-input { width: 3.3em; }
+.tally-list li > .x-btn { justify-self: end; }
+.tally-list .ask-row { grid-column: 1 / -1; margin-top: 2px; }
 .tally-total-row { display: flex; justify-content: space-between; align-items: baseline; padding: 16px 0 4px; font-size: 16px; color: var(--ink-2); }
 .tally-total-row b { font-size: 32px; color: var(--ink); letter-spacing: -0.03em; }
 .verse { margin: 18px 0 0; text-align: center; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }

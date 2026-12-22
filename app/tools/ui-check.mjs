@@ -1208,6 +1208,215 @@ await scenario(["K2", "K5", "K6"], "a keyboard-wedge scanner's Enter never adds:
   check("K6", "a scan with the tally open closes it and opens the item; nothing in the tally is pressed", st.open && st.id === c.id && !tallyOpen && (await tallyLines(page)).length === 1, `${JSON.stringify(st)} tally open ${tallyOpen}, lines ${(await tallyLines(page)).length}`);
 });
 
+// ---------------------------------------------------------------- review of the live app, 2026-12: quantities and the tally
+const usd = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const addTotal = (page) => page.evaluate(() => document.getElementById("addTotal")?.textContent || "");
+const qtyBox = (page, root = "#sheet") => page.evaluate((r) => { const i = document.querySelector(`${r} .qty-input`); return i ? { value: i.value, size: parseFloat(getComputedStyle(i).fontSize), mode: i.inputMode, h: i.getBoundingClientRect().height } : null; }, root);
+/** Type into a quantity box as a volunteer does: tap it (its number is selected), type, leave it by tapping the title. */
+const typeQty = async (page, text, { root = "#sheet", leave = true } = {}) => {
+  await page.locator(`${root} .qty-input`).first().click(); await page.keyboard.press("Control+A");
+  if (text === "") await page.keyboard.press("Backspace"); else await page.keyboard.type(text);
+  if (leave) { await page.evaluate(() => document.activeElement?.blur()); await settle(page, 150); }
+};
+/** What the open tally shows, newest line first, and what is stored. */
+const tallyShown = (page) => page.evaluate(() => ({
+  lines: [...document.querySelectorAll("#tallySheet .tally-list li")].map((li) => ({ title: li.querySelector(".tn")?.firstChild?.textContent || "", qty: li.querySelector(".qty-input")?.value, total: li.querySelector(".tp")?.textContent, ask: !!li.querySelector(".ask-row") })),
+  count: document.querySelector("#tallySheet .tally-total-row span")?.textContent, total: document.querySelector("#tallySheet .tally-total-row b")?.textContent,
+  stored: JSON.parse(localStorage.getItem("sfb.tally") || "[]").map((l) => [l.qty, l.cents]),
+}));
+const openTallySheet = async (page) => { await settle(page, 4800); await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600); };   // after the Added toast has gone from over the card
+
+await scenario(["Q1", "Q2", "Q3"], "a quantity can be typed; more than 25 asks first", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a, b, c] = await someCodes(page, 3);
+  await typeCode(page, a.code);
+  const box = await qtyBox(page);
+  check("Q1", "the quantity is a box to type in, with the number pad, at a size iOS does not zoom into", box && box.value === "1" && box.mode === "numeric" && box.size >= 17 && box.h >= 44, JSON.stringify(box));
+  await typeQty(page, "61", { leave: false });
+  check("Q1", "the Add button's total follows the number as it is typed", (await addTotal(page)) === usd(61 * a.cents), `${await addTotal(page)} wanted ${usd(61 * a.cents)}`);
+  // empty, letters, zero and a fourth digit
+  await typeQty(page, "");
+  const empty = (await qtyBox(page)).value;
+  await typeQty(page, "abc");
+  const letters = (await qtyBox(page)).value;
+  await typeQty(page, "0");
+  const zero = [(await qtyBox(page)).value, await addTotal(page)];
+  await typeQty(page, "1234");
+  const huge = [(await qtyBox(page)).value, await addTotal(page)];
+  check("Q3", "an emptied box, or letters, keep the quantity; 0 becomes 1; a fourth digit never gets in", empty === "61" && letters === "61" && zero[0] === "1" && zero[1] === usd(a.cents) && huge[0] === "123" && huge[1] === usd(123 * a.cents), JSON.stringify({ empty, letters, zero, huge }));
+  await page.click("#sheet [data-step='-1']"); await page.click("#sheet [data-step='1']"); await page.click("#sheet [data-step='1']");
+  check("Q3", "− and + still step from the typed number", (await qtyBox(page)).value === "124" && (await addTotal(page)) === usd(124 * a.cents), `${(await qtyBox(page)).value} ${await addTotal(page)}`);
+  // 61: asked first, then added; the tally line shows 61
+  await typeQty(page, "61");
+  await page.click("#sheet [data-act=add]"); await settle(page, 300);
+  let ask = await page.evaluate(() => ({ q: document.querySelector("#sheet .ask-row")?.textContent || "", focus: document.activeElement?.dataset?.act, open: document.getElementById("sheet").open, addHidden: document.querySelector("#sheet [data-act=add]")?.closest(".actions")?.hidden }));
+  check("Q2", "adding 61 asks first, in the sheet, with the focus on Cancel", /Add 61 items\?/.test(ask.q) && ask.q.includes(usd(61 * a.cents)) && ask.focus === "ask-no" && ask.open && ask.addHidden && (await tallyLines(page)).length === 0, JSON.stringify(ask));
+  await page.click("#sheet [data-act=ask-yes]"); await settle(page, 700);
+  await openTallySheet(page);
+  let t = await tallyShown(page);
+  check("Q1", "typing 61 and confirming gives one tally line of 61 with its total", t.lines.length === 1 && t.lines[0].qty === "61" && t.lines[0].total === usd(61 * a.cents) && t.count === "61 items" && t.total === usd(61 * a.cents) && t.stored[0][0] === 61, JSON.stringify(t));
+  await page.click("#tallySheet .x-btn"); await settle(page, 600);
+  // 30: Cancel keeps the sheet and adds nothing; Confirm adds
+  await typeCode(page, b.code);
+  await typeQty(page, "30");
+  await page.click("#sheet [data-act=add]"); await settle(page, 300);
+  await page.click("#sheet [data-act=ask-no]"); await settle(page, 300);
+  ask = await page.evaluate(() => ({ row: !!document.querySelector("#sheet .ask-row"), open: document.getElementById("sheet").open, addShown: !document.querySelector("#sheet [data-act=add]")?.closest(".actions")?.hidden, qty: document.querySelector("#sheet .qty-input")?.value, focus: document.activeElement?.id }));
+  check("Q2", "30 asks first; Cancel keeps the sheet and its quantity, and adds nothing", !ask.row && ask.open && ask.addShown && ask.qty === "30" && ask.focus === "sheet" && (await tallyLines(page)).length === 1, JSON.stringify(ask));
+  await page.click("#sheet [data-act=add]"); await settle(page, 300);
+  await page.click("#sheet [data-act=ask-yes]"); await settle(page, 700);
+  let lines = await tallyLines(page);
+  check("Q2", "Confirm adds the 30", lines.length === 2 && lines[1].qty === 30 && lines[1].cents === 30 * b.cents && !(await sheetNow(page)).open, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // 25 is not unusual: no question
+  await typeCode(page, c.code);
+  await typeQty(page, "25");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q2", "25 is added without a question", lines.length === 3 && lines[2].qty === 25 && !(await sheetNow(page)).open, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // Enter in the quantity box finishes the number; it never adds. Tab then goes to Add to tally.
+  await typeCode(page, c.code);
+  await typeQty(page, "4", { leave: false });
+  await page.keyboard.press("Enter"); await settle(page, 200);
+  await page.keyboard.press("Enter"); await settle(page, 200);
+  const afterEnter = { ...(await sheetNow(page)), lines: (await tallyLines(page)).length, total: await addTotal(page) };
+  await page.keyboard.press("Tab"); await settle(page, 150);
+  check("Q3", "Enter in the quantity box keeps the number and adds nothing; the next Tab goes to Add to tally", afterEnter.open && afterEnter.focus === "sheet" && afterEnter.lines === 3 && afterEnter.total === usd(4 * c.cents) && (await sheetNow(page)).focus === "add", JSON.stringify(afterEnter));
+});
+
+await scenario(["Q4", "Q6"], "the same item added again joins its line; a different price or pack choice makes a second line", async (set) => {
+  const env = set(await open({}));
+  const { page } = env;
+  const [a] = await someCodes(page, 1);
+  await typeCode(page, a.code);
+  await typeQty(page, "2");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  await typeCode(page, a.code);
+  await typeQty(page, "3");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  let lines = await tallyLines(page);
+  const toastText = await visibleText(page, "#toasts .toast:last-child");
+  check("Q4", "added twice, the item is one line with the summed quantity", lines.length === 1 && lines[0].qty === 5 && lines[0].cents === 5 * a.cents, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  check("Q4", "the toast says the line's new quantity and offers Undo", /now 5 items of this item/.test(toastText) && /Undo/.test(toastText), toastText);
+  await page.click("#toasts .toast:last-child button"); await settle(page, 300);
+  lines = await tallyLines(page);
+  check("Q4", "Undo restores the earlier quantity", lines.length === 1 && lines[0].qty === 2 && lines[0].cents === 2 * a.cents, JSON.stringify(lines.map((l) => [l.qty, l.cents])));
+  // the same listing found by name (not by its barcode) is the same line
+  const rank = await page.evaluate(async (id) => { for (let i = 0; i < 600; i++) { const it = await window.__sfb.db.item(i); if (it?.id === id) return i; } return -1; }, a.id);
+  await page.evaluate((r) => window.__sfb.openRank(r), rank); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q4", "found by name or by barcode, it is the same line", lines.length === 1 && lines[0].qty === 3, JSON.stringify(lines.map((l) => [l.qty, l.ident, l.key])));
+  // a different price for the same item (a line from an earlier price list) stays its own line
+  await page.evaluate(({ id, cents }) => { const t = JSON.parse(localStorage.getItem("sfb.tally")); t.push({ ...t[0], id: "earlier", qty: 1, unitCents: cents + 10, cents: cents + 10 }); localStorage.setItem("sfb.tally", JSON.stringify(t)); }, a);
+  await page.reload(); await page.waitForSelector("html[data-ready='1']"); await settle(page);
+  await typeCode(page, a.code);
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q6", "the same item at a different price is a second line; the add joins the line with its own price", lines.length === 2 && lines[0].qty === 4 && lines[1].qty === 1 && lines[1].unitCents === a.cents + 10, JSON.stringify(lines.map((l) => [l.qty, l.unitCents])));
+  // a pack: the whole pack and one of it are two lines; the whole pack again joins the first
+  await page.evaluate(() => localStorage.setItem("sfb.tally", "[]")); await page.reload(); await page.waitForSelector("html[data-ready='1']"); await settle(page);
+  const pack = await page.evaluate(async () => { for (let i = 0; i < 900; i++) { const it = await window.__sfb.db.item(i); if (it && it.priceCents > 0 && (it.pieces > 1 || it.pack > 1) && it.basis !== "lb") return i; } return -1; });
+  const openPack = async () => { await page.evaluate((r) => window.__sfb.openRank(r), pack); await page.waitForSelector("#sheet[open]"); await settle(page, 600); };
+  await openPack();
+  const hasToggle = await page.evaluate(() => !!document.querySelector("#sheet [data-pack=one]"));
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  await openPack();
+  if (hasToggle) await page.click("#sheet [data-pack=one]");
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  await openPack();
+  await page.click("#sheet [data-act=add]"); await settle(page, 700);
+  lines = await tallyLines(page);
+  check("Q6", "the whole pack and one of the pack are two lines; the whole pack again joins the first", hasToggle && lines.length === 2 && lines[0].qty === 2 && !lines[0].pack && lines[1].qty === 1 && lines[1].pack === "one" && /\(1 of \d+\)$/.test(lines[1].title), `toggle ${hasToggle} ${JSON.stringify(lines.map((l) => [l.qty, l.pack || "whole", l.unitCents, l.title.slice(-12)]))}`);
+});
+
+await scenario(["Q5", "Q7", "Q8"], "a tally line's quantity can be changed in the tally", async (set) => {
+  // a tally saved by the version before this one (no ident, pack or src on its lines), and Share captured
+  const env = set(await open({ init: { fn: () => {
+    if (!localStorage.getItem("sfb.tally")) localStorage.setItem("sfb.tally", JSON.stringify([{ id: "t1", title: "Green Beans", unitCents: 124, qty: 2, unit: "each", kind: "exact", cents: 248, at: 1, key: "g:1", sample: true }, { id: "t2", title: "Bananas", unitCents: 58, qty: 1.5, unit: "lb", kind: "plu", cents: 87, at: 2, key: "p:4011", sample: true }]));
+    Object.defineProperty(navigator, "share", { value: async (d) => { window.__shared = d.text; }, configurable: true });
+  } } }));
+  const { page } = env;
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600);
+  let t = await tallyShown(page);
+  check("Q7", "a tally saved before this change loads as it was, each line with its quantity control", t.lines.length === 2 && t.lines[0].qty === "1.5" && t.lines[1].qty === "2" && t.count === "3 items" && t.total === "$3.35", JSON.stringify(t));
+  const line = (title) => page.locator("#tallySheet .tally-list li", { hasText: title });
+  await line("Green Beans").locator("[data-step='1']").click(); await settle(page, 150);
+  t = await tallyShown(page);
+  check("Q5", "+ on a line changes its quantity, its total, the item count and the tally total, and is saved", t.lines[1].qty === "3" && t.lines[1].total === "$3.72" && t.count === "4 items" && t.total === "$4.59" && t.stored[0][0] === 3 && t.stored[0][1] === 372, JSON.stringify(t));
+  check("Q5", "a tap on − or + shows no toast (the other button undoes it)", (await page.evaluate(() => document.querySelectorAll("#tallySheet .toasts-dlg .toast").length)) === 0);
+  // a typed number: the totals follow while it is typed, it is saved when the box is left, and it offers Undo
+  await line("Green Beans").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("7"); await settle(page, 100);
+  const typing = await tallyShown(page);
+  await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  t = await tallyShown(page);
+  const undoText = await visibleText(page, "#tallySheet .toasts-dlg .toast");
+  check("Q5", "a typed quantity shows in the totals as it is typed and is saved when the box is left", typing.lines[1].total === "$8.68" && typing.total === "$9.55" && typing.stored[0][0] === 3 && t.stored[0][0] === 7 && t.stored[0][1] === 868 && t.count === "8 items", JSON.stringify({ typing, t }));
+  check("Q5", "a typed change offers Undo, which restores the quantity", /changed from 3 to 7 items/.test(undoText) && /Undo/.test(undoText), undoText);
+  await page.click("#tallySheet .toasts-dlg .toast button"); await settle(page, 300);
+  t = await tallyShown(page);
+  check("Q5", "Undo puts the earlier quantity back", t.lines[1].qty === "3" && t.stored[0][0] === 3 && t.total === "$4.59", JSON.stringify(t));
+  // crossing 25 asks first: Cancel restores, Confirm changes
+  await line("Green Beans").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("30");
+  await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  t = await tallyShown(page);
+  const q = await visibleText(page, "#tallySheet .ask-row");
+  check("Q5", "raising a line past 25 asks first and saves nothing yet", t.lines[1].ask && /Change the quantity to 30\?/.test(q) && q.includes("$37.20") && t.stored[0][0] === 3, `${q} ${JSON.stringify(t.stored)}`);
+  await page.click("#tallySheet [data-act=qty-no]"); await settle(page, 200);
+  t = await tallyShown(page);
+  check("Q5", "Cancel restores the line and the totals", !t.lines[1].ask && t.lines[1].qty === "3" && t.lines[1].total === "$3.72" && t.total === "$4.59" && t.stored[0][0] === 3, JSON.stringify(t));
+  await line("Green Beans").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("30");
+  await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  await page.click("#tallySheet [data-act=qty-yes]"); await settle(page, 300);
+  t = await tallyShown(page);
+  check("Q5", "Confirm changes it; a line already above 25 changes without another question", !t.lines[1].ask && t.lines[1].qty === "30" && t.stored[0][0] === 30 && t.stored[0][1] === 3720 && t.count === "31 items", JSON.stringify(t));
+  await line("Green Beans").locator("[data-step='1']").click(); await settle(page, 150);
+  t = await tallyShown(page);
+  check("Q5", "31 from 30 asks nothing", !t.lines[1].ask && t.stored[0][0] === 31, JSON.stringify(t));
+  // a weighed line steps by a quarter pound and takes a typed weight; − stops at the least a line holds
+  await line("Bananas").locator("[data-step='1']").click(); await settle(page, 100);
+  await line("Bananas").locator(".qty-input").click(); await page.keyboard.press("Control+A"); await page.keyboard.type("2,5x"); await page.evaluate(() => document.activeElement.blur()); await settle(page, 300);
+  for (let i = 0; i < 12; i++) await line("Bananas").locator("[data-step='-1']").click();
+  await settle(page, 150);
+  t = await tallyShown(page);
+  check("Q5", "a weight is typed with a decimal point (a comma is read as one) and − stops at a quarter pound", t.lines[0].qty === "0.25" && t.stored[1][0] === 0.25 && t.stored[1][1] === 15 && t.count === "32 items", JSON.stringify(t));
+  // Share: the text carries the changed quantities and the total
+  await page.click("#tallySheet [data-act=share]"); await settle(page, 300);
+  const shared = await page.evaluate(() => window.__shared || "");
+  check("Q7", "the shared text carries each line's quantity and the totals", shared.includes("31× Green Beans — $38.44") && shared.includes("0.25 lb Bananas — $0.15") && shared.includes("Total: $38.59 (32 items)") && shared.endsWith("1 John 4:19"), shared.replace(/\n/g, " | "));
+  // Remove still offers Undo, and the line comes back with its quantity
+  await line("Green Beans").locator("[data-remove]").click(); await settle(page, 300);
+  await page.click("#tallySheet .toasts-dlg .toast:last-child button"); await settle(page, 300);
+  t = await tallyShown(page);
+  check("Q5", "Remove still offers Undo and the line comes back as it was", t.lines.length === 2 && t.lines[1].qty === "31" && t.stored[0][0] === 31, JSON.stringify(t));
+  // a scan that lands in a quantity box: the box keeps its number, nothing is added or changed, the item opens
+  const [a] = await someCodes(page, 1);
+  await line("Green Beans").locator(".qty-input").click();
+  await wedge(page, a.code);
+  let st = await sheetNow(page);
+  const stored = (await tallyLines(page)).map((l) => l.qty);
+  check("Q8", "a scan into a tally line's quantity box changes nothing in the tally and opens the item", st.open && st.id === a.id && stored.length === 2 && stored[0] === 31 && !(await page.evaluate(() => document.getElementById("tallySheet").open)), `${JSON.stringify(st)} ${JSON.stringify(stored)}`);
+  await page.locator("#sheet .qty-input").click();
+  await wedge(page, a.code);
+  st = await sheetNow(page);
+  check("Q8", "a scan into the sheet's quantity box leaves the quantity at 1 and adds nothing", st.open && st.id === a.id && (await qtyBox(page)).value === "1" && (await addTotal(page)) === usd(a.cents) && (await tallyLines(page)).length === 2, `${JSON.stringify(st)} ${JSON.stringify(await qtyBox(page))} ${await addTotal(page)}`);
+});
+
+for (const [w, h] of [[320, 568], [390, 844]]) {
+  await scenario(["Q9"], `tally line controls ${w}x${h}`, async (set) => {
+    const env = set(await open({ w, h, init: TALLY3 }));
+    const { page } = env;
+    await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 700);
+    const g = await page.evaluate(() => {
+      const li = document.querySelector("#tallySheet .tally-list li"), r = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height }; };
+      const ctl = [...li.querySelectorAll("button, input")].map(r), inner = document.querySelector("#tallySheet .sheet-inner");
+      return { ctl, li: r(li), over: inner.scrollWidth - inner.clientWidth, size: parseFloat(getComputedStyle(li.querySelector(".qty-input")).fontSize), tp: r(li.querySelector(".tp")), tn: r(li.querySelector(".tn")) };
+    });
+    const apart = g.ctl.every((a, i) => g.ctl.every((b, j) => i >= j || a.r <= b.l + 0.5 || b.r <= a.l + 0.5 || a.b <= b.t + 0.5 || b.b <= a.t + 0.5));
+    check("Q9", `${w}: a tally line's −, box, + and Remove are 44 px targets, apart, inside the line; the box is 17 px or more; nothing scrolls sideways`, g.ctl.length === 4 && g.ctl.every((c) => c.w >= 44 && c.h >= 44 && c.l >= g.li.l - 0.5 && c.r <= g.li.r + 0.5) && apart && g.size >= 17 && g.over <= 0 && g.tn.r <= g.tp.l + 0.5, JSON.stringify({ ctl: g.ctl.map((c) => `${Math.round(c.l)}-${Math.round(c.r)}x${Math.round(c.h)}`), size: g.size, over: g.over }));
+  });
+}
+
 // ---------------------------------------------------------------- summary
 const failed = results.filter((r) => !r.ok);
 const ids = [...new Set(results.map((r) => r.id))].sort();
