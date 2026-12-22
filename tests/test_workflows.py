@@ -49,6 +49,16 @@ class Workflows(unittest.TestCase):
         self.assertLess(names.index("Resolve cleared alerts"), names.index(step["name"]), "an alert that just cleared is closed first")
         self.assertEqual(d["permissions"].get("issues"), "write")
 
+    def test_a_cancelled_test_run_on_main_is_not_a_failed_one(self):
+        # 2026-12-22, issue #65: a merge cancelled the suite that was running on main and the report job called that a failure
+        d, _ = _load("tests.yml")
+        steps = {s["name"]: s for s in d["jobs"]["report"]["steps"] if s.get("name")}
+        alert, resolve = steps["Alert tests-failed"]["if"], steps["Resolve tests-failed"]["if"]
+        self.assertNotIn("!= 'success'", alert, "cancelled or skipped is not success, and not a failure either")
+        self.assertEqual(alert.count("== 'failure'"), 3)
+        self.assertEqual(resolve.count("== 'success'"), 3, "only a green run closes the alert")
+        self.assertTrue(d["concurrency"]["cancel-in-progress"], "runs on main still replace each other")
+
     def test_the_peek_reads_the_call_ledger_so_a_full_day_costs_no_checkout(self):
         # 2026-12-22: Walmart's daily call limit (crawler/quota.py); the peek stops a run that has no room for its calls
         d, _ = _load("pipeline.yml")

@@ -133,11 +133,12 @@ const IOS_VV = () => {
   Object.defineProperty(window, "pageYOffset", { get: () => st.top, configurable: true });
 };
 
-async function open(width = 393, height = 852) {
+async function open(width = 393, height = 852, init = null) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, userAgent: IPHONE_UA });
   await ctx.addInitScript(IOS_VV);
   await emulateConnection(ctx);
   await ctx.addInitScript(() => Object.defineProperty(navigator, "standalone", { get: () => true }));
+  if (init) await ctx.addInitScript(init);   // a scenario's own state (a saved tally), in place before the app's first load
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -170,7 +171,7 @@ function invariants(id, label, g) {
 }
 
 const scenarios = [];
-const scenario = (id, name, fn) => scenarios.push({ id, name, fn });
+const scenario = (id, name, fn, init = null) => scenarios.push({ id, name, fn, init });
 
 scenario("S1", "the keyboard opens without a pan: the dock rises onto it", async (page) => {
   await page.focus("#q"); await settle(page, 100);
@@ -419,8 +420,6 @@ scenario("S15", "a tap on the result sheet's quantity box: the keyboard opens wi
   check("S15", "the keyboard goes: the sheet is back on the screen's bottom edge with the typed quantity", near(g.sheet.b, g.ih) && g.pan === 0 && (g.kb === "0px" || g.kb === "0") && (await page.evaluate(() => document.querySelector("#sheet .qty-input").value)) === "12", JSON.stringify({ sheet: g.sheet, ih: g.ih, kb: g.kb, pan: g.pan }));
 });
 scenario("S16", "a tap on a tally line's quantity box, low in a long tally: the keyboard opens without a pan and the line's box is in view above it", async (page) => {
-  await page.evaluate(() => localStorage.setItem("sfb.tally", JSON.stringify(Array.from({ length: 7 }, (_, i) => ({ id: `k${i}`, title: `Canned Vegetables, 15 oz, kind ${i + 1}`, unitCents: 100 + i, qty: 2, unit: "each", kind: "exact", cents: 2 * (100 + i), at: i + 1, key: `g:${i}`, sample: true })))));
-  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForSelector("html[data-ready='1']", { timeout: 120000 }); await settle(page, 300);
   await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open] .qty-input"); await settle(page, 600);
   // the oldest line is the last one in the list: scroll to it, as a volunteer would, then tap its box
   await page.evaluate(() => document.querySelector("#tallySheet li[data-line='k0']").scrollIntoView({ block: "end" })); await settle(page, 200);
@@ -439,12 +438,14 @@ scenario("S16", "a tap on a tally line's quantity box, low in a long tally: the 
   g = await sheetGeometry(page, "#tallySheet");
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("sfb.tally")).find((l) => l.id === "k0").qty);
   check("S16", "the keyboard goes: the sheet is back on the screen's bottom edge and the quantity is saved", near(g.sheet.b, g.ih) && g.pan === 0 && saved === 9, JSON.stringify({ sheet: g.sheet, ih: g.ih, pan: g.pan, saved }));
-});
+// the saved tally is in place before the app first loads: a reload inside the scenario never became ready in WebKit on
+// CI (120 s, 2026-12-22), and a volunteer's tally is there at launch in the same way
+}, () => { if (!localStorage.getItem("sfb.tally")) localStorage.setItem("sfb.tally", JSON.stringify(Array.from({ length: 7 }, (_, i) => ({ id: `k${i}`, title: `Canned Vegetables, 15 oz, kind ${i + 1}`, unitCents: 100 + i, qty: 2, unit: "each", kind: "exact", cents: 2 * (100 + i), at: i + 1, key: `g:${i}`, sample: true })))); });
 
 for (const s of scenarios) {
   if (ONLY && !ONLY.has(s.id)) continue;
   let env = null;
-  try { env = await open(); await s.fn(env.page); if (env.errors.length) check(s.id, `${s.name}: no page errors`, false, env.errors.slice(0, 2).join(" | ")); }
+  try { env = await open(393, 852, s.init); await s.fn(env.page); if (env.errors.length) check(s.id, `${s.name}: no page errors`, false, env.errors.slice(0, 2).join(" | ")); }
   catch (err) { check(s.id, `${s.name} (scenario)`, false, String(err?.message || err).split("\n")[0]); }
   finally { await env?.ctx?.close().catch(() => {}); }
 }
