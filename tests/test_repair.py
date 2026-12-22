@@ -31,6 +31,19 @@ def issue(key="pipeline-failed", n=7, hours_ago=1.0, state="open"):
 
 
 class Record(unittest.TestCase):
+    def test_a_record_is_read_back_whatever_text_it_carries(self):
+        e = {"state": "pr", "attempt": 1, "why": "docs/a --> b.md is not allowed <!-- x -->"}
+        body = repair.marker(e, "text")
+        self.assertEqual(body.count(" -->"), 1)
+        got = repair.ledger([{"user": {"login": repair.BOT}, "created_at": iso(), "body": body}])
+        self.assertEqual(got[0]["why"], e["why"])
+
+    def test_an_issue_with_too_many_comments_is_not_read_at_all(self):
+        full = [{"user": {"login": "stranger"}, "body": "x"}] * 100
+        hub = repair.Hub(REPO, run=lambda args, stdin=None: json.dumps(full))
+        with self.assertRaises(RuntimeError):
+            hub.comments(7)
+
     def test_only_the_bots_own_comments_are_the_record(self):
         forged = {"user": {"login": "stranger"}, "created_at": iso(), "body": repair.marker({"state": "failed", "attempt": 1})}
         owner = {"user": {"login": "owner"}, "created_at": iso(), "body": repair.marker({"state": "merged", "attempt": 1})}
@@ -63,12 +76,46 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.d([bot({"state": "started", "attempt": 1}, 1)])["action"], "wait")
 
     def test_it_stops_after_two_failed_attempts_and_tells_the_owner_once(self):
-        two = [bot({"state": "failed", "attempt": 1}, 9), bot({"state": "no_change", "attempt": 2}, 3)]
+        two = [bot({"state": "failed", "attempt": 1}, 9), bot({"state": "reverted", "attempt": 2, "sha": "a" * 40}, 3)]
         d = self.d(two)
         self.assertEqual((d["action"], d["why"]), ("mention", "attempts"))
         self.assertEqual(self.d(two + [bot({"state": "mention", "why": "attempts"}, 1)])["action"], "wait")
         one = self.d([bot({"state": "failed", "attempt": 1}, 9)])
         self.assertEqual((one["action"], one["attempt"]), ("run", 2))
+
+    def test_nothing_to_change_is_given_its_time_before_it_counts_as_failed(self):
+        # an alert that clears by itself must not burn the second attempt the next morning
+        e = [bot({"state": "started", "attempt": 1}, 30), bot({"state": "no_change", "attempt": 1, "check_after_hours": 48}, 29)]
+        self.assertEqual(self.d(e)["action"], "wait")
+        late = [bot({"state": "started", "attempt": 1}, 80), bot({"state": "no_change", "attempt": 1, "check_after_hours": 48}, 79)]
+        d = self.d(late)
+        self.assertEqual((d["action"], d["attempt"]), ("run", 2))
+        # a kind that is only looked at again after days waits at least that long, whatever the session said
+        self.assertEqual(self.d(late, key="gates-hold")["action"], "wait")
+        self.assertEqual(self.d([bot({"state": "merged", "attempt": 1, "sha": "a" * 40, "check_after_hours": 2}, 100)], key="pipeline-stopped")["action"], "wait")
+
+    def test_a_session_that_was_refused_before_it_began_is_not_an_attempt(self):
+        e = [bot({"state": "started", "attempt": 1}, 1), bot({"state": "unstarted", "attempt": 1}, 1)]
+        d = self.d(e)
+        self.assertEqual((d["action"], d["attempt"]), ("run", 1))
+
+    def test_a_handed_over_pull_request_the_owner_merged_has_its_time_too(self):
+        e = [bot({"state": "pr", "attempt": 1, "pr": 70}, 5)]
+        self.assertEqual(self.d(e, prs={70: "merged"})["action"], "wait")
+        d = self.d([bot({"state": "pr", "attempt": 1, "pr": 70}, 60)], prs={70: "merged"})
+        self.assertEqual((d["action"], d["attempt"]), ("run", 2))
+
+    def test_unreadable_settings_stop_everything(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "repair.json"
+            p.write_text(json.dumps({"enabled": True, "routine_id": "trig_x", "owner_paths": ["crawler/qa.py", None]}))
+            c = repair.config(p)
+        self.assertEqual(c["invalid"], ["owner_paths"]); self.assertFalse(c["enabled"])
+        self.assertEqual(self.d(cfg=c)["action"], "none")
+        ok, why = repair.gate([f("docs/RUNBOOK.md")], GOOD, c)
+        self.assertFalse(ok); self.assertIn("owner_paths is not readable", " ".join(why))
 
     def test_the_owners_kinds_start_no_session_and_mention_once(self):
         d = self.d(key="review-credits")
@@ -95,12 +142,37 @@ class Decide(unittest.TestCase):
 
     def test_a_repair_merged_shortly_before_a_failure_alert_is_reverted_first(self):
         merges = [{"sha": "b" * 40, "issue": 3, "at": iso(5), "reverted": False}]
-        d = self.d(key="tests-failed", merges=merges)                 # the alert was raised 1 h ago, the merge 5 h ago
+        d = self.d(key="tests-failed", merges=merges)                 # the alert was opened 1 h ago, the merge 5 h ago
         self.assertEqual((d["action"], d["sha"], d["of_issue"]), ("revert", "b" * 40, 3))
         self.assertEqual(self.d(key="tests-failed", merges=[{**merges[0], "reverted": True}])["action"], "run")
         self.assertEqual(self.d(key="tests-failed", merges=[{**merges[0], "at": iso(200)}])["action"], "run", "too long ago to blame")
         self.assertEqual(self.d(key="tests-failed", merges=[{**merges[0], "at": iso(0.5)}])["action"], "run", "merged after the alert")
         self.assertEqual(self.d(key="gates-hold", merges=merges)["action"], "run", "only alerts that mean something broke")
+
+    def test_a_report_repeated_on_an_old_alert_reverts_nothing(self):
+        # the alert action posts the same report again after any other comment: only the issue's own opening counts
+        old = issue("search-gold", hours_ago=290)
+        again = {"user": {"login": repair.BOT}, "created_at": iso(0.1), "body": "report\n<!-- sfb-alert-hash:abc -->"}
+        merges = [{"sha": "b" * 40, "issue": 3, "at": iso(5), "reverted": False}]
+        self.assertEqual(repair.decide(old, [again], ON, NOW, merges=merges)["action"], "run")
+        # nor is an alert's own fix ever taken back for the alert staying open
+        own = [bot({"state": "started", "attempt": 1}, 6), bot({"state": "merged", "attempt": 1, "sha": "b" * 40}, 5), again]
+        mine = [{"sha": "b" * 40, "issue": 7, "at": iso(5), "reverted": False}]
+        self.assertEqual(repair.decide(issue("pipeline-failed", hours_ago=8), own, ON, NOW, merges=mine)["action"], "wait")
+
+    def test_one_revert_per_alert_the_newest_repair_before_it(self):
+        merges = [{"sha": "c" * 40, "issue": 4, "at": iso(5), "reverted": False}, {"sha": "b" * 40, "issue": 3, "at": iso(40), "reverted": False}]
+        self.assertEqual(self.d(key="tests-failed", merges=merges)["sha"], "c" * 40)
+        after = [bot({"state": "reverted", "sha": "c" * 40, "attempt": 0}, 0.5)]
+        self.assertEqual(self.d(after, key="tests-failed", merges=[{**merges[0], "reverted": True}, merges[1]])["action"], "run",
+                         "the older repair is not taken back as well")
+        failed = [bot({"state": "revert_failed", "sha": "c" * 40, "attempt": 0}, 0.5)]
+        self.assertEqual(self.d(failed, key="tests-failed", merges=merges)["action"], "run", "a revert that could not be made is not tried again")
+
+    def test_a_persons_own_revert_counts(self):
+        log = "\x1e".join([f"{'c' * 40}\x1f{iso(1)}\x1fRevert \"Fix it (#9)\"\n\nThis reverts commit {'b' * 40}.\n",
+                           f"{'b' * 40}\x1f{iso(5)}\x1fFix it (#9)\n\n{repair.TRAILER}: #3 attempt 1\n"])
+        self.assertEqual([(m["issue"], m["reverted"]) for m in repair.repair_merges(log)], [(3, True)])
 
     def test_revert_trailers_pair_up(self):
         log = "\x1e".join([f"{'c' * 40}\x1f{iso(1)}\x1fRevert repair\n\n{repair.REVERT_TRAILER}: {'b' * 40}\n",
@@ -131,20 +203,51 @@ class Gate(unittest.TestCase):
         self.assertFalse(self.ok(files, {"root_cause": GOOD["root_cause"], "evidence": []})[0])
         self.assertTrue(self.ok(files)[0])
 
-    def test_what_is_the_owners_never_merges_by_itself(self):
-        for p in (".github/workflows/pipeline.yml", ".github/actions/alert/action.yml", "data/gates.json", "data/categories.json",
-                  "data/sentinels.json", "data/gold-search.json", "data/repair.json", "pipeline/src/index.js", "pipeline/wrangler.toml",
-                  "crawler/qa.py", "crawler/quota.py", "crawler/repair.py", "crawler/alerts.py", "CLAUDE.md", "data/store.json"):
-            ok, why = self.ok([f(p), f("tests/test_new.py", 10, 0, "A")])
+    def test_only_the_listed_files_merge_by_themselves(self):
+        # everything the owner reserved, and everything nobody thought of: workflows and their permissions, thresholds,
+        # scope, the Worker, the app's Cloudflare file, session settings, the checks' own code, data volunteers see
+        for p in (".github/workflows/pipeline.yml", ".github/actions/alert/action.yml", ".github/repair/prompt.md", "data/gates.json",
+                  "data/categories.json", "data/sentinels.json", "data/gold-search.json", "data/repair.json", "data/store.json",
+                  "pipeline/src/index.js", "pipeline/wrangler.toml", "app/wrangler.toml", "app/package.json", "requirements.txt",
+                  ".claude/settings.json", "CLAUDE.md", "crawler/CLAUDE.md", "app/tools/search-harness.mjs", "app/tools/connection.mjs",
+                  "app/tools/gold.mjs", "app/tools/build-db.mjs", "app/data/plu.json", "app/public/sw.js", "app/public/index.html",
+                  "unittest/__init__.py", "tests/later_clock.py", "tests/_fixtures.py", "tests/fixtures/run-live.json", "tests/json.py",
+                  "crawler/sub/x.py", "app/public/js/sub/x.js", "docs/sub/x.md", "README.md"):
+            ok, why = self.ok([f(p, 3, 0, "A"), f("tests/test_new.py", 10, 0, "A")])
             self.assertFalse(ok, p)
-            self.assertIn(p, " ".join(why))
+            self.assertIn(f"{p} is not among the files a repair may change by itself", why, p)
+        for p in ("crawler/qa.py", "crawler/review.py", "crawler/quota.py", "crawler/repair.py", "crawler/alerts.py", "crawler/wm.py"):
+            ok, why = self.ok([f(p), f("tests/test_new.py", 10, 0, "A")])
+            self.assertFalse(ok, p); self.assertIn(f"{p} is the owner's to change", why)
+        for p in ("crawler/ci.py", "crawler/health.py", "app/public/js/app.js", "docs/RUNBOOK.md"):
+            self.assertTrue(self.ok([f(p), f("tests/test_new.py", 10, 0, "A"), f("app/tests/new.test.mjs", 10, 0, "A")])[0], p)
 
-    def test_an_existing_test_may_gain_lines_but_not_lose_or_change_any(self):
-        self.assertTrue(self.ok([f("crawler/ci.py"), f("tests/test_ci.py", 12, 0)])[0])
-        for bad in (f("tests/test_ci.py", 12, 1), f("tests/test_old.py", 0, 40, "D"), f("app/tools/ui-check.mjs", 3, 2),
-                    f("app/tests/keyed.test.mjs", 0, 0, "R")):
+    def test_the_settings_file_and_the_built_in_lists_say_the_same(self):
+        raw = json.loads(repair.SETTINGS.read_text())
+        self.assertEqual(CFG["invalid"], [])
+        for k in ("auto_paths", "owner_paths", "owner_json_keys", "test_paths", "code_paths", "test_banned", "max_attempts"):
+            self.assertEqual(raw[k], repair.DEFAULTS[k], k)
+
+    def test_no_existing_test_changes_at_all_a_repair_adds_new_test_files(self):
+        for bad in (f("tests/test_ci.py", 12, 0), f("tests/test_ci.py", 1, 0), f("tests/test_ci.py", 12, 1), f("tests/test_old.py", 0, 40, "D"),
+                    f("app/tests/keyed.test.mjs", 0, 0, "R"), f("app/tests/keyed.test.mjs", 2, 0)):
             ok, why = self.ok([f("crawler/ci.py"), bad, f("tests/test_new.py", 5, 0, "A")])
-            self.assertFalse(ok, bad); self.assertIn("tests may only gain lines", " ".join(why))
+            self.assertFalse(ok, bad); self.assertIn("a repair only adds new test files", " ".join(why))
+
+    def test_a_new_test_that_could_switch_tests_off_goes_to_the_owner(self):
+        def new(patch, path="tests/test_new.py"):
+            return {"path": path, "added": patch.count("\n+") + 1, "deleted": 0, "status": "A", "patch": patch}
+        good = "@@ -0,0 +1,3 @@\n+import unittest\n+class T(unittest.TestCase):\n+    def test_x(self):\n+        self.assertEqual(1, 1)"
+        self.assertTrue(self.ok([f("crawler/ci.py"), new(good)])[0])
+        for line in ('@unittest.skip("x")', "raise unittest.SkipTest", "def load_tests(loader, tests, pattern):", "sys.exit(0)", "os._exit(0)",
+                     "process.exit(0)", "sys.modules['crawler.ci'] = None", "unittest.TestCase.run = lambda *a: None",
+                     "setattr(unittest.TestCase, 'run', None)", "__import__('os')", "import importlib", "test.only('x', () => {})"):
+            ok, why = self.ok([f("crawler/ci.py"), new(good + "\n+" + line)])
+            self.assertFalse(ok, line); self.assertIn("could switch tests off", " ".join(why), line)
+        ok, why = self.ok([f("crawler/ci.py"), new("@@ -0,0 +1 @@\n+x = 1")])
+        self.assertFalse(ok); self.assertIn("code changed without a new test", why, "a file that asserts nothing is not a test")
+        ok, why = self.ok([f("crawler/ci.py"), {"path": "tests/test_big.py", "added": 9000, "deleted": 0, "status": "A", "patch": None}])
+        self.assertFalse(ok); self.assertIn("too large to be checked", " ".join(why))
 
     def test_code_without_a_new_test_no_merge(self):
         ok, why = self.ok([f("crawler/ci.py", 3, 1)])
@@ -171,11 +274,15 @@ class Gate(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "repair.json"
-            p.write_text(json.dumps({"max_attempts": 9, "owner_paths": "none", "enabled": "yes", "runs_per_month": -3}))
+            p.write_text(json.dumps({"max_attempts": 9, "owner_paths": "none", "enabled": "yes", "runs_per_month": -3, "auto_paths": ["**", 3]}))
             c = repair.config(p)
             self.assertEqual(c["max_attempts"], 2, "the owner's rule: stop after two")
-            self.assertEqual(c["owner_paths"], repair.DEFAULTS["owner_paths"])
+            self.assertEqual(c["owner_paths"], repair.DEFAULTS["owner_paths"]); self.assertEqual(c["auto_paths"], repair.DEFAULTS["auto_paths"])
             self.assertFalse(c["enabled"]); self.assertEqual(c["runs_per_month"], repair.DEFAULTS["runs_per_month"])
+            self.assertEqual(sorted(c["invalid"]), ["auto_paths", "enabled", "owner_paths", "runs_per_month"])
+            self.assertFalse(repair.gate([f("docs/RUNBOOK.md")], GOOD, c)[0], "and while anything is unreadable nothing merges")
+            p.write_text("not json")
+            self.assertEqual(repair.config(p)["invalid"], ["the file"])
 
     def test_the_pull_request_description_is_where_the_root_cause_and_evidence_are_read(self):
         body = "## Root cause\nThe count was read as text.\nSo 10 < 9.\n\n## Evidence\n- crawler/crawl.py:120 compares strings\n- state/run.json shows total_pages \"10\"\n\n## What changed\nx\n\ncheck_after_hours: 12\n"
@@ -190,16 +297,25 @@ class FakeHub(repair.Hub):
 
     def __init__(self, table):
         super().__init__(REPO, run=self._call)
-        self.table, self.sent = table, []
+        self.table, self.sent, self.asked, self.refuse_merges = table, [], [], 0
 
     def _call(self, args, stdin=None):
         method = args[args.index("-X") + 1] if "-X" in args else "GET"
         path = next(a for a in args if a.startswith("repos/"))[len(f"repos/{REPO}/"):]
         if method != "GET":
             self.sent.append((method, path, json.loads(stdin) if stdin else None))
+            if path.endswith("/merge") and self.refuse_merges > 0:
+                self.refuse_merges -= 1
+                raise RuntimeError("HTTP 405: Base branch was modified")
             return json.dumps({"sha": "m" * 40}) if path.endswith("/merge") else "{}"
+        q = dict(a.split("=", 1) for a in args[args.index("-f") + 1::2]) if "-f" in args else {}
+        self.asked.append((path, q))
         for k, v in self.table.items():
             if path == k:
+                if isinstance(v, dict) and "workflow_runs" in v:          # as GitHub does: only the runs that were asked for
+                    v = {"workflow_runs": [r for r in v["workflow_runs"] if all(str(r.get(x, q[x])) == q[x] for x in ("head_sha", "event") if x in q)]}
+                if isinstance(v, Exception):
+                    raise v
                 return v if isinstance(v, str) else json.dumps(v)
         raise RuntimeError(f"no answer for {path}")
 
@@ -213,21 +329,59 @@ def pr(n=70, branch="claude/repair-7-1", author="owner", body=None, **kw):
             "head": {"ref": branch, "sha": "h" * 40, "repo": {"full_name": REPO}}, "base": {"ref": "main", "sha": "b" * 40}, **kw}
 
 
-def table(pull, files, tests="success", comments=None):
+def table(pull, files, tests="success", comments=None, run=None, alert="open"):
+    run = {"status": "completed", "conclusion": tests, "head_sha": "h" * 40, "event": "pull_request", "head_branch": "claude/repair-7-1", **(run or {})}
     return {"pulls/70": pull, "issues/7/comments": comments if comments is not None else [bot({"state": "started", "attempt": 1}, 1)],
-            "actions/workflows/tests.yml/runs": {"workflow_runs": [{"status": "completed", "conclusion": tests}]},
+            "actions/workflows/tests.yml/runs": {"workflow_runs": [run]}, "issues/7": issue(state=alert),
             "pulls/70/files": files}
 
 
 GOOD_FILES = [{"filename": "crawler/crawl.py", "status": "modified", "additions": 4, "deletions": 2, "patch": "@@"},
-              {"filename": "tests/test_fix.py", "status": "added", "additions": 20, "deletions": 0, "patch": "@@"}]
+              {"filename": "tests/test_fix.py", "status": "added", "additions": 20, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+        self.assertEqual(a, b)"}]
 ENV = {"GITHUB_REPOSITORY": REPO, "GITHUB_REPOSITORY_OWNER": "owner"}
 
 
 class Land(unittest.TestCase):
-    def land(self, t):
+    def land(self, t, cfg=ON, refuse=0):
         hub = FakeHub(t)
-        return repair.land(70, hub, ON, NOW, ENV), hub
+        hub.refuse_merges = refuse
+        return repair.land(70, hub, cfg, NOW, ENV, sleep=lambda s: None), hub
+
+    def test_only_a_test_run_of_exactly_this_commit_and_pull_request_counts(self):
+        for other in ({"head_sha": "x" * 40}, {"event": "workflow_dispatch"}, {"head_branch": "claude/other"}, {"status": "in_progress"}):
+            out, hub = self.land(table(pr(), GOOD_FILES, run=other))
+            self.assertEqual(out, "wait", other); self.assertEqual(hub.sent, [])
+        out, hub = self.land(table(pr(), GOOD_FILES))
+        self.assertIn(("actions/workflows/tests.yml/runs", {"head_sha": "h" * 40, "event": "pull_request", "per_page": "20"}), hub.asked)
+
+    def test_switched_off_nothing_is_merged(self):
+        out, hub = self.land(table(pr(), GOOD_FILES), cfg={**ON, "enabled": False})
+        self.assertEqual(out, "skip"); self.assertEqual(hub.sent, [])
+
+    def test_an_alert_that_cleared_meanwhile_leaves_the_fix_to_the_owner(self):
+        out, hub = self.land(table(pr(), GOOD_FILES, alert="closed"))
+        self.assertEqual(out, "pr"); self.assertFalse(any(p.endswith("/merge") for m, p, b in hub.sent))
+
+    def test_a_protected_key_whose_file_cannot_be_read_counts_as_changed(self):
+        files = [{"filename": "data/schedule.json", "status": "modified", "additions": 1, "deletions": 1, "patch": "@@"}]
+        t = table(pr(), files)
+        t["contents/data/schedule.json"] = RuntimeError("HTTP 500")
+        out, hub = self.land(t)
+        self.assertEqual(out, "pr"); self.assertIn("walmart_calls, alerts is the owner's to change", hub.sent[-1][2]["body"])
+        t["contents/data/schedule.json"] = json.dumps({"walmart_calls": {"per_day": 5000}, "alerts": {}, "refresh": 1})
+        self.assertEqual(self.land(t)[0], "merged", "the same file on both sides: no protected key changed")
+
+    def test_a_momentary_refusal_of_the_merge_is_tried_again(self):
+        out, hub = self.land(table(pr(), GOOD_FILES), refuse=2)
+        self.assertEqual(out, "merged")
+        out, hub = self.land(table(pr(), GOOD_FILES), refuse=3)
+        self.assertEqual(out, "pr"); self.assertIn("GitHub refused the merge", hub.sent[-1][2]["body"])
+
+    def test_a_branch_for_an_attempt_that_never_was_is_left_alone(self):
+        out, hub = self.land(table(pr(branch="claude/repair-7-0"), GOOD_FILES))
+        self.assertEqual(out, "skip")
+        out, hub = self.land(table(pr(branch="claude/repair-7-1"), GOOD_FILES, comments=[]))
+        self.assertEqual(out, "skip")
 
     def test_green_tests_and_an_allowed_change_are_merged_and_recorded(self):
         out, hub = self.land(table(pr(), GOOD_FILES))
@@ -250,7 +404,7 @@ class Land(unittest.TestCase):
         self.assertEqual(out, "pr")
         self.assertFalse(any(p.endswith("/merge") for m, p, b in hub.sent))
         text = next(b["body"] for m, p, b in hub.sent if p == "issues/7/comments")
-        self.assertIn("@owner", text); self.assertIn("data/gates.json is the owner's to change", text)
+        self.assertIn("@owner", text); self.assertIn("data/gates.json is not among the files a repair may change by itself", text)
         self.assertEqual(hub.records()[-1]["state"], "pr")
 
     def test_only_the_owners_own_repair_branch_in_this_repository_is_ever_landed(self):
@@ -290,6 +444,8 @@ class Result(unittest.TestCase):
         body = repair.RESULT_MARK + json.dumps({"attempt": 1, "outcome": "no_change", "why": "x"}) + " -->"
         self.assertEqual(self.run_result(body, author="stranger")[0], "skip")
         self.assertEqual(self.run_result(body.replace('"attempt": 1', '"attempt": 2'))[0], "skip")
+        self.assertEqual(self.run_result(body.replace('"attempt": 1', '"attempt": "1"'))[0], "skip")
+        self.assertEqual(self.run_result(repair.RESULT_MARK + "[1] -->")[0], "skip")
         self.assertEqual(self.run_result("hello")[0], "skip")
 
 
@@ -315,7 +471,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(url, "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire")
         self.assertEqual(headers["Authorization"], "Bearer tok")
         self.assertIn("alert issue: #7 [pipeline-failed] something", body["text"]); self.assertIn("branch to use: claude/repair-7-1", body["text"])
-        self.assertEqual(hub.records()[-1], {**hub.records()[-1], "state": "started", "attempt": 1})
+        self.assertEqual([(r["state"], r["attempt"]) for r in hub.records()], [("started", 1)])
+        self.assertLess([p for m, p, b in hub.sent].index("issues/7/comments"), 1, "the record is written before the session is asked for")
 
     def test_without_the_token_the_owner_gets_the_phone_steps_once_and_no_attempt_is_used(self):
         d, hub, fired = self.plan(token=None)
@@ -327,9 +484,54 @@ class Plan(unittest.TestCase):
         self.assertEqual(d["action"], "wait"); self.assertEqual(hub.sent, [])
 
     def test_a_refused_token_is_the_owners_too_and_a_busy_service_just_waits(self):
-        self.assertEqual(self.plan(status=401)[0]["why"], "token")
+        d, hub, _ = self.plan(status=401)
+        self.assertEqual(d["why"], "token")
+        self.assertEqual([r["state"] for r in hub.records()], ["started", "unstarted", "mention"])
         d, hub, _ = self.plan(status=503)
-        self.assertEqual(d["action"], "wait"); self.assertEqual(hub.records(), [])
+        self.assertEqual(d["action"], "wait"); self.assertEqual([r["state"] for r in hub.records()], ["started", "unstarted"])
+        self.assertEqual(repair.state(hub.records(), NOW, ON)["attempts"], 0, "a refused start is not an attempt")
+
+    def test_no_answer_counts_as_started_and_the_owner_is_not_asked_for_a_token(self):
+        hub = FakeHub({"issues/7": issue(), "issues/7/comments": [], "issues": [], "pulls": []})
+
+        def post(req):
+            raise TimeoutError("timed out")
+        d = repair.plan(7, hub, ON, NOW, {**ENV, "CLAUDE_ROUTINE_TOKEN": "tok"}, post, git=lambda *a, **k: "")
+        self.assertEqual(d["action"], "run"); self.assertEqual([r["state"] for r in hub.records()], ["started"])
+
+    def test_the_monthly_count_is_read_from_the_records(self):
+        this, last = NOW.replace(day=2), NOW.replace(day=1) - timedelta(days=3)
+
+        def at(t, e):
+            return {"user": {"login": repair.BOT}, "created_at": t.isoformat(), "body": repair.marker({**e, "at": t.isoformat()})}
+        hub = FakeHub({"issues": [issue(n=7), issue(n=8)],
+                       "issues/7/comments": [at(last, {"state": "started", "attempt": 1}), at(this, {"state": "started", "attempt": 2})],
+                       "issues/8/comments": [at(this, {"state": "started", "attempt": 1}), at(this, {"state": "unstarted", "attempt": 1}),
+                                             at(this, {"state": "started", "attempt": 1}), at(this, {"state": "mention", "why": "token"})]})
+        self.assertEqual(repair.month_runs(hub, NOW), 2)
+
+    def test_a_revert_that_cannot_be_made_is_said_once_and_not_tried_again(self):
+        hub = FakeHub({"issues/7/comments": []})
+        calls = []
+
+        def git(*a, check=True, **k):
+            calls.append(a)
+            if a[0] == "revert" and "--abort" not in a:
+                raise RuntimeError("conflict")
+            return "sha parent"
+        ok = repair.revert(7, {"sha": "b" * 40, "why": "opened 4.0 h after", "of_issue": 3}, hub, ON, ENV, git)
+        self.assertFalse(ok); self.assertIn(("revert", "--abort"), calls); self.assertNotIn("push", [c[0] for c in calls])
+        self.assertEqual([r["state"] for r in hub.records()], ["revert_failed"]); self.assertIn("@owner", hub.sent[-1][2]["body"])
+
+    def test_a_revert_is_recorded_on_both_alerts_and_counts_against_the_fix_that_was_taken_back(self):
+        hub = FakeHub({"issues/3/comments": [bot({"state": "started", "attempt": 1}, 9), bot({"state": "merged", "attempt": 1, "sha": "b" * 40}, 5)]})
+        ok = repair.revert(7, {"sha": "b" * 40, "why": "opened 4.0 h after", "of_issue": 3}, hub, ON, ENV,
+                           lambda *a, **k: "crawler/ci.py\n" if a[0] == "diff" else "sha parent")
+        self.assertTrue(ok)
+        posts = [(p, b) for m, p, b in hub.sent]
+        self.assertEqual([p for p, b in posts], ["issues/7/comments", "issues/3/comments", "actions/workflows/repair.yml/dispatches", "actions/workflows/tests.yml/dispatches"])
+        rec = json.loads(posts[1][1]["body"][len(repair.MARK):posts[1][1]["body"].index(" -->")])
+        self.assertEqual((rec["state"], rec["attempt"]), ("reverted", 1))
 
     def test_switched_off_no_session_is_started(self):
         d, hub, fired = self.plan(cfg={**ON, "enabled": False})
@@ -349,6 +551,8 @@ class Weekly(unittest.TestCase):
         worker = {"2026-12-21": 700, "2026-12-22": 40}
         over = repair.calls_over(pipeline, worker, 5000, 8, NOW)
         self.assertEqual(over, [("2026-12-21", 4400, 700, 5100), ("2026-12-22", 5163, 40, 5203)], "the 10th is outside the eight days")
+        edge = {"2026-12-15": {"total": 9000}, "2026-12-16": {"total": 9000}}
+        self.assertEqual([d[0] for d in repair.calls_over(edge, {}, 5000, 8, NOW)], ["2026-12-16"], "eight calendar days, today included: no day is reported by two weekly looks")
         self.assertEqual(repair.calls_over({"2026-12-22": {"total": 4500}}, {"2026-12-22": 500}, 5000, 8, NOW), [], "at the limit is not above it")
         self.assertEqual(repair.calls_over(pipeline, None, 5000, 8, NOW), [("2026-12-22", 5163, None, 5163)], "the Worker's count unknown")
 

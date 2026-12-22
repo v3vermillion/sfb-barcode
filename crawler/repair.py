@@ -53,10 +53,18 @@ DEFAULTS = {
     "enabled": False, "routine_id": "", "max_attempts": 2, "runs_per_month": 20,
     "stale_hours": 6, "check_after_hours": 48, "check_after_hours_max": 336, "revert_window_hours": 72,
     "worse_kinds": ["tests-failed", "pipeline-failed", "deploy-failed", "deploy-mismatch", "search-gold"],
+    # kinds whose condition is only looked at again after days: a fix or a "no change" is not judged before this many hours
+    "slow_kinds": {"gates-hold": 240, "crawl-truncated": 240, "calls-over-limit": 192, "pipeline-stopped": 192, "stale-prices": 72},
     "max_files": 25, "max_lines": 600,
-    "owner_paths": [".github/**", "data/gates.json", "data/categories.json", "data/repair.json", "pipeline/**"],
-    "owner_json_keys": {"data/schedule.json": ["walmart_calls"]},
+    # the only files a repair may change by itself (`*` stays inside one folder); everything else goes to the owner
+    "auto_paths": ["crawler/*.py", "app/public/js/*.js", "tests/test_*.py", "app/tests/*.test.mjs", "docs/*.md", "data/schedule.json"],
+    # and of those, never these
+    "owner_paths": ["crawler/qa.py", "crawler/review.py", "crawler/quota.py", "crawler/repair.py", "crawler/alerts.py", "crawler/wm.py"],
+    "owner_json_keys": {"data/schedule.json": ["walmart_calls", "alerts"]},
     "test_paths": ["tests/**", "app/tests/**"], "code_paths": ["crawler/**", "app/public/js/**"],
+    # a new test file with one of these in it could switch tests off: it goes to the owner
+    "test_banned": [r"(?i)skip", r"load_tests", r"exit\s*\(", r"sys\.modules", r"\.only\b", r"TestCase\.\w+\s*=", r"setattr\s*\(",
+                    r"\bmock\.patch\.object\(\s*unittest", r"process\.on\(", r"__import__", r"importlib"],
     "watch": {"calls_per_day": 5000, "days": 8, "stopped_hours": 6, "worker_calls_url": ""},
 }
 # alert kinds a person has to answer (money, a credential only the owner can create, a Walmart decision): no attempt
@@ -67,37 +75,51 @@ def needs_owner(key):
 
 
 def config(path=None):
-    """data/repair.json over the defaults; a value of the wrong type falls back, so a bad edit cannot loosen a limit."""
+    """data/repair.json over the defaults. A value of the wrong type keeps the default and is listed in cfg["invalid"]:
+    while anything is listed nothing merges by itself and no session starts, so a bad edit can only stop the repair."""
     cfg = json.loads(json.dumps(DEFAULTS))
+    cfg["invalid"] = []
     try:
         raw = json.loads((path or SETTINGS).read_text())
     except (OSError, ValueError):
-        raw = {}
+        raw = None
     if not isinstance(raw, dict):
+        cfg["invalid"].append("the file")
         raw = {}
     for k, d in DEFAULTS.items():
-        v = raw.get(k)
+        if k not in raw:
+            continue
+        v = raw[k]
         if k == "watch":
-            if isinstance(v, dict):
-                for wk, wd in d.items():
-                    if isinstance(v.get(wk), type(wd)) and not isinstance(v.get(wk), bool):
-                        cfg["watch"][wk] = v[wk]
+            ok = isinstance(v, dict) and all(isinstance(v.get(wk, wd), type(wd)) and not isinstance(v.get(wk, wd), bool) for wk, wd in d.items())
+            if ok:
+                cfg["watch"].update({wk: v[wk] for wk in d if wk in v})
         elif isinstance(d, bool):
-            if isinstance(v, bool):
-                cfg[k] = v
+            ok = isinstance(v, bool)
         elif isinstance(d, (int, float)):
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
-                cfg[k] = v
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
         elif isinstance(d, str):
-            if isinstance(v, str):
-                cfg[k] = v
+            ok = isinstance(v, str)
         elif isinstance(d, list):
-            if isinstance(v, list) and all(isinstance(x, str) for x in v):
-                cfg[k] = v
-        elif isinstance(d, dict):
-            if isinstance(v, dict) and all(isinstance(x, list) for x in v.values()):
-                cfg[k] = v
+            ok = isinstance(v, list) and all(isinstance(x, str) and x for x in v)
+        elif k == "slow_kinds":
+            ok = isinstance(v, dict) and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v.values())
+        else:
+            ok = isinstance(v, dict) and all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in v.values())
+        if not ok:
+            cfg["invalid"].append(k)
+        elif k != "watch":
+            cfg[k] = v
+    for pat in cfg["test_banned"]:
+        try:
+            re.compile(pat)
+        except re.error:
+            cfg["invalid"].append("test_banned")
+            cfg["test_banned"] = list(DEFAULTS["test_banned"])
+            break
     cfg["max_attempts"] = int(min(cfg["max_attempts"], 2)) or 1          # the owner's rule: stop after two
+    if cfg["invalid"]:
+        cfg["enabled"] = False
     return cfg
 
 
@@ -120,7 +142,8 @@ def _now():
 # ------------------------------------------------------------------ the record
 def marker(entry, text=""):
     """A record comment: the JSON on the first line (hidden on GitHub), then one plain sentence for a reader."""
-    return MARK + json.dumps(entry, sort_keys=True, separators=(",", ":")) + " -->\n" + text.strip()
+    data = json.dumps(entry, sort_keys=True, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
+    return MARK + data + " -->\n" + text.strip()
 
 
 def ledger(comments):
@@ -142,31 +165,30 @@ def ledger(comments):
     return out
 
 
-def raised_at(issue, comments):
-    """When the alert was last raised or changed: the issue, or the newest report the alert action added to it."""
-    t = _ts(issue.get("created_at"))
-    for c in comments or []:
-        if isinstance(c, dict) and ((c.get("user") or {}).get("login")) == BOT and "sfb-alert-hash:" in str(c.get("body")):
-            ct = _ts(c.get("created_at"))
-            if ct and (t is None or ct > t):
-                t = ct
-    return t
-
-
-def state(entries, now, cfg, prs=None):
+def state(entries, now, cfg, prs=None, key=None):
     """What the record says about a problem. `prs`: {number: "open" | "merged" | "closed"} for pull requests it names.
 
-    failed       attempts that are over without fixing it (failed, reverted, nothing to change, crashed, a pull request
-                 the owner closed, a merged fix the alert outlived)
+    failed       attempts that are over without fixing it (failed, reverted, crashed, a pull request the owner closed,
+                 a fix or a "nothing to change" the alert outlived)
     busy         an attempt is running now (started less than stale_hours ago)
-    waiting      "owner" (a pull request or a question is with the owner) or "check" (a merged fix has not had its time)
+    waiting      "owner" (a pull request or a question is with the owner) or "check" (a merged fix, or a "nothing to
+                 change", has not had its time: check_after_hours, and for a kind in slow_kinds at least its hours)
     """
     prs = prs or {}
     last = {}
     for e in entries:
         if isinstance(e.get("attempt"), int) and e["attempt"] > 0:
-            last[e["attempt"]] = e
+            if e["state"] == "unstarted":
+                last.pop(e["attempt"], None)                  # the session was refused before it began: not an attempt
+            else:
+                last[e["attempt"]] = e
+    floor = float((cfg.get("slow_kinds") or {}).get(key, 0))
     failed, busy, waiting, merged = 0, False, None, None
+
+    def had_its_time(e, at):
+        hours = min(max(float(e.get("check_after_hours") or cfg["check_after_hours"]), floor), max(cfg["check_after_hours_max"], floor))
+        return now - at >= timedelta(hours=hours)
+
     for n, e in sorted(last.items()):
         st, at = e["state"], _ts(e.get("at")) or now
         if st == "started":
@@ -174,28 +196,29 @@ def state(entries, now, cfg, prs=None):
                 busy = True
             else:
                 failed += 1                                   # the run died without a word
-        elif st in ("failed", "reverted", "no_change"):
+        elif st in ("failed", "reverted"):
             failed += 1
         elif st == "pr":
             ps = prs.get(e.get("pr"))
             if ps == "closed":
                 failed += 1
-            elif ps == "merged":
-                merged = e
-            else:
+            elif ps != "merged":
                 waiting = "owner"
+            elif had_its_time(e, at):
+                failed += 1                                   # the owner merged it and the alert is still open
+            else:
+                merged, waiting = e, waiting or "check"
         elif st == "owner":
             waiting = "owner"
-        elif st == "merged":
-            merged = e
-            hours = min(float(e.get("check_after_hours") or cfg["check_after_hours"]), cfg["check_after_hours_max"])
-            if now - at < timedelta(hours=hours):
-                waiting = waiting or "check"
-            else:
+        elif st in ("merged", "no_change"):
+            merged = e if st == "merged" else merged
+            if had_its_time(e, at):
                 failed += 1                                   # the alert is still open after the fix had its time
+            else:
+                waiting = waiting or "check"
     return {"attempts": len(last), "failed": failed, "busy": busy, "waiting": waiting, "merged": merged, "last": last,
             "mentions": {e.get("why") for e in entries if e["state"] == "mention"},
-            "reverts": {e.get("sha") for e in entries if e["state"] == "reverted"}}
+            "reverts": {e.get("sha") for e in entries if e["state"] in ("reverted", "revert_failed")}}
 
 
 def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
@@ -207,7 +230,7 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
     """
     key = alerts.key_of(issue.get("title"))
     entries = ledger(comments)
-    s = state(entries, now, cfg, prs)
+    s = state(entries, now, cfg, prs, key)
     if issue.get("state") == "closed":
         return {"action": "none", "why": "the alert has cleared"}
     if not key:
@@ -223,15 +246,18 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
         return mention("owner-kind")
     if not cfg["enabled"]:
         return {"action": "none", "why": "off"}      # switched off by a person: the alert stays an open issue, nobody is told
-    # a repair that was merged shortly before one of these alerts was raised made things worse: take it back first
-    if key in cfg["worse_kinds"]:
-        at = raised_at(issue, comments) or now
+    # A repair merged shortly before one of these alerts was OPENED made things worse: take it back first. Only the
+    # newest repair merged before the issue was opened, once per alert; a report repeated on an old issue reverts nothing.
+    if key in cfg["worse_kinds"] and not s["reverts"]:
+        born = _ts(issue.get("created_at"))
         for m in merges or []:
             mt = _ts(m.get("at"))
-            if (mt and not m.get("reverted") and m.get("sha") not in s["reverts"]
-                    and timedelta(0) <= at - mt <= timedelta(hours=cfg["revert_window_hours"])):
+            if not mt or not born or mt > born or m.get("reverted"):
+                continue
+            if born - mt <= timedelta(hours=cfg["revert_window_hours"]) and m.get("issue") != issue.get("number"):
                 return {"action": "revert", "sha": m["sha"], "of_issue": m.get("issue"),
-                        "why": f"raised {(at - mt).total_seconds() / 3600:.1f} h after repair {m['sha'][:9]} was merged"}
+                        "why": f"opened {(born - mt).total_seconds() / 3600:.1f} h after repair {m['sha'][:9]} was merged"}
+            break
     if s["waiting"] == "owner":
         return {"action": "wait", "why": "a pull request or a question is with the owner"}
     if s["failed"] >= cfg["max_attempts"]:
@@ -246,11 +272,10 @@ def decide(issue, comments, cfg, now, month_runs=0, prs=None, merges=None):
 
 # ------------------------------------------------------------------ what may merge by itself
 def _match(path, patterns):
+    """The first pattern the path matches. `**` crosses folders, `*` does not; nothing else is special."""
     for p in patterns:
-        if p.endswith("/**"):
-            if path.startswith(p[:-2]):
-                return p
-        elif fnmatch.fnmatchcase(path, p):
+        rx = "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part) for part in re.split(r"(\*\*|\*)", p))
+        if re.fullmatch(rx, path):
             return p
     return None
 
@@ -267,13 +292,15 @@ def json_keys_changed(old_text, new_text, keys):
 def gate(files, report, cfg, json_changed=None):
     """May this change be merged without the owner? Returns (ok, reasons it may not).
 
-    `files`: [{"path", "added", "deleted", "status"}] against main (status: A M D R; binary files have added None).
+    `files`: [{"path", "added", "deleted", "status", "patch"}] against main (status: A M D R; binary files have added
+    None; `patch` is the diff text where known, None where GitHub gave none).
     The owner's rule: the root cause is shown with evidence; every test and check passes (checked by the caller, on the
-    pushed branch); and the change touches no gate threshold, test strictness, secret, Cloudflare setting, crawl scope,
-    published data or workflow permission. A file is the unit: anything in `owner_paths` goes to the owner, an existing
-    test may only gain lines, and code never changes without a test changing with it.
+    pushed commit); and the change touches no gate threshold, test strictness, secret, Cloudflare setting, crawl scope,
+    published data or workflow permission. A file is the unit: only files in `auto_paths` may merge by themselves and
+    never one in `owner_paths`; no existing test changes at all (a repair adds new test files, and one that could
+    switch tests off goes to the owner); code never changes without a new test.
     """
-    why = []
+    why = [f"data/repair.json: {k} is not readable, so nothing merges by itself" for k in cfg.get("invalid") or []]
     report = report if isinstance(report, dict) else {}
     if len(str(report.get("root_cause") or "").strip()) < 40:
         why.append("no root cause is stated")
@@ -292,7 +319,10 @@ def gate(files, report, cfg, json_changed=None):
         p = f["path"]
         hit = _match(p, cfg["owner_paths"])
         if hit:
-            why.append(f"{p} is the owner's to change ({hit})")
+            why.append(f"{p} is the owner's to change")
+            continue
+        if not _match(p, cfg["auto_paths"]):
+            why.append(f"{p} is not among the files a repair may change by itself")
             continue
         if f.get("added") is None:
             why.append(f"{p} is a binary file")
@@ -301,9 +331,16 @@ def gate(files, report, cfg, json_changed=None):
             if changed:
                 why.append(f"{p}: {', '.join(changed)} is the owner's to change")
         if _match(p, cfg["test_paths"]):
-            if f.get("status") in ("D", "R") or (f.get("deleted") or 0) > 0:
-                why.append(f"{p}: an existing test or check was changed or removed (tests may only gain lines)")
-            elif (f.get("added") or 0) > 0:
+            patch = f["patch"] if "patch" in f else ""
+            added = "\n".join(ln[1:] for ln in (patch or "").splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+            bad = next((pat for pat in cfg["test_banned"] if re.search(pat, added)), None)
+            if f.get("status") != "A":
+                why.append(f"{p}: an existing test was changed or removed (a repair only adds new test files)")
+            elif patch is None:
+                why.append(f"{p}: the new test is too large to be checked")
+            elif bad:
+                why.append(f"{p}: the new test contains `{bad}`, which could switch tests off")
+            elif (f.get("added") or 0) > 0 and ("patch" not in f or "assert" in added):
                 tests_added = True
         elif _match(p, cfg["code_paths"]):
             code = True
@@ -320,7 +357,7 @@ def calls_over(pipeline_days, worker_days, limit, days, now):
     when the Worker's count could not be read. Returns [(day, pipeline, worker or None, total)].
     """
     out = []
-    first = (now - timedelta(days=days)).date().isoformat()
+    first = (now - timedelta(days=max(int(days), 1) - 1)).date().isoformat()        # `days` calendar days, today included
     for day in sorted(set(pipeline_days or {}) | set(worker_days or {})):
         if day < first:
             continue
@@ -377,14 +414,17 @@ class Hub:
         return self.get(f"issues/{n}")
 
     def comments(self, n):
+        """Every comment of an issue. An issue with more than 3,000 is not read at all: a cut-off record would let a
+        limit be passed, so the caller fails instead and nothing is started or merged."""
         out, page = [], 1
-        while page <= 5:
+        while True:
             got = self.get(f"issues/{n}/comments", per_page=100, page=page) or []
             out += got
             if len(got) < 100:
-                break
+                return out
             page += 1
-        return out
+            if page > 30:
+                raise RuntimeError(f"issue #{n} has more than 3,000 comments; its record is not read")
 
     def comment(self, n, body):
         return self.send("POST", f"issues/{n}/comments", {"body": body})
@@ -430,6 +470,10 @@ def repair_merges(log_text):
         if m:
             reverted.add(m.group(1))
             continue
+        m = re.search(r"^This reverts commit ([0-9a-f]{7,40})", body, re.M)       # a person's own revert
+        if m:
+            reverted.add(m.group(1))
+            continue
         m = re.search(rf"^{TRAILER}: #(\d+)", body, re.M)
         if m:
             out.append({"sha": sha, "at": at, "issue": int(m.group(1))})
@@ -465,9 +509,9 @@ def month_runs(hub, now):
     for i in hub.alert_issues(state="all", since=_iso(first)):
         for e in ledger(hub.comments(i["number"])):
             t = _ts(e.get("at"))
-            if t and t >= first and e["state"] == "started":
-                n += 1
-    return n
+            if t and t >= first:
+                n += {"started": 1, "unstarted": -1}.get(e["state"], 0)
+    return max(n, 0)
 
 
 def _mention(env):
@@ -487,6 +531,7 @@ MENTION_TEXT = {
     "attempts": "two automatic attempts did not fix this, so the repair has stopped. What was tried is in the comments above.",
     "usage": "the automatic repair has reached its monthly number of runs (`runs_per_month` in data/repair.json), so it has stopped on this alert.",
     "token": TOKEN_STEPS,
+    "settings": "the automatic repair's settings file data/repair.json cannot be read as it is, so the repair has stopped: nothing is started and nothing merges by itself.",
 }
 
 
@@ -522,7 +567,9 @@ def fire_text(issue, attempt, repo, history):
 
 
 def fire(routine_id, token, text, post=None):
-    """Start the Claude Code session (one HTTPS request). Returns (ok, session url or the reason it failed, http status)."""
+    """Start the Claude Code session (one HTTPS request). Returns (ok, session url or the reason it failed, status):
+    status is the HTTP status, 0 when nothing was sent (no routine id or token), -1 when no answer came back (the
+    session may or may not have started)."""
     if not routine_id or not token:
         return False, "no routine id or no token", 0
     req = urllib.request.Request(FIRE_URL.format(id=routine_id), data=json.dumps({"text": text}).encode(), method="POST",
@@ -537,11 +584,11 @@ def fire(routine_id, token, text, post=None):
     except urllib.error.HTTPError as err:
         return False, f"HTTP {err.code}", err.code
     except OSError as err:
-        return False, str(err)[:200], 0
+        return False, f"no answer: {str(err)[:160]}", -1
     try:
-        return status == 200, (json.loads(body).get("claude_code_session_url") or ""), status
-    except ValueError:
-        return status == 200, "", status
+        return 200 <= status < 300, (json.loads(body).get("claude_code_session_url") or ""), status
+    except (ValueError, AttributeError):
+        return 200 <= status < 300, "", status
 
 
 def close_stale_prs(hub, issue_n, upto_attempt):
@@ -574,56 +621,78 @@ def plan(issue_n, hub=None, cfg=None, now=None, env=None, post=None, git=None):
     """Decide for one alert issue and do it: the mention, the revert, or the start of a Claude Code session."""
     hub, cfg, now, env = hub or Hub(), cfg or config(), now or _now(), os.environ if env is None else env
     issue, comments, prs, merges = _inputs(hub, issue_n, cfg, now, git)
+    entries = ledger(comments)
     d = decide(issue, comments, cfg, now, month_runs(hub, now) if cfg["enabled"] else 0, prs, merges)
+    if cfg.get("invalid") and d["action"] == "none" and issue.get("state") == "open" and "settings" not in state(entries, now, cfg)["mentions"]:
+        d = {"action": "mention", "why": "settings"}
     print(f"#{issue_n} {issue.get('title')!r}: {d['action']} ({d['why']})")
     if d["action"] == "run":
-        entries = ledger(comments)
+        token, attempt = env.get("CLAUDE_ROUTINE_TOKEN"), d["attempt"]
         history = "; ".join(f"attempt {e.get('attempt')}: {e['state']}" + (f" ({e.get('why')})" if e.get("why") else "")
                             for e in entries if e["state"] in ("failed", "reverted", "no_change", "merged", "pr"))[:600]
-        ok, detail, status = fire(cfg["routine_id"], env.get("CLAUDE_ROUTINE_TOKEN"), fire_text(issue, d["attempt"], hub.repo, history), post)
-        if ok:
-            close_stale_prs(hub, issue_n, d["attempt"])
-            hub.record(issue_n, {"state": "started", "attempt": d["attempt"]}, f"Automatic repair, attempt {d['attempt']}: started.")
-        elif status in (0, 401, 403, 404) and not _token_told(hub, issue_n, entries):
-            d = {"action": "mention", "why": "token"}
-            print(f"the session could not be started: {detail}")
+        if not cfg["routine_id"] or not token:
+            ok, detail, status = False, "no routine id or no token", 0
         else:
-            d = {"action": "wait", "why": f"the session could not be started ({detail}); the daily follow-up tries again"}
-            print(f"::warning::{d['why']}")
+            # the record first: a session that starts is never without one, whatever happens to this run afterwards
+            hub.record(issue_n, {"state": "started", "attempt": attempt}, f"Automatic repair, attempt {attempt}: started.")
+            ok, detail, status = fire(cfg["routine_id"], token, fire_text(issue, attempt, hub.repo, history), post)
+        if ok or status == -1:                       # no answer: it may have started, so it counts as started
+            close_stale_prs(hub, issue_n, attempt)
+        else:
+            if status != 0:
+                hub.record(issue_n, {"state": "unstarted", "attempt": attempt, "why": detail[:100]},
+                           f"Automatic repair, attempt {attempt}: the session could not be started ({detail}); this is not counted as an attempt.")
+            if status in (0, 401, 403, 404) and not _token_told(hub, issue_n, entries):
+                d = {"action": "mention", "why": "token"}
+                print(f"the session could not be started: {detail}")
+            else:
+                d = {"action": "wait", "why": f"the session could not be started ({detail}); the daily follow-up tries again"}
+                print(f"::warning::{d['why']}")
     if d["action"] == "mention":
         hub.record(issue_n, {"state": "mention", "why": d["why"]}, f"{_mention(env)} {MENTION_TEXT[d['why']]}".strip())
     elif d["action"] == "revert":
-        revert(issue_n, d, hub, cfg, env)
+        revert(issue_n, d, hub, cfg, env, git)
     _out(action=d["action"], attempt=d.get("attempt", 0))
     return d
 
 
-def revert(issue_n, d, hub, cfg, env):
-    """Take a merged repair back out of main, record it on both issues, and start the checks a push would have started."""
+def revert(issue_n, d, hub, cfg, env, git=None):
+    """Take a merged repair back out of main, record it on both issues, and start the checks a push would have started.
+    A revert that cannot be made is recorded once and left to the owner; it is not tried again."""
+    git = git or _git
     sha = d["sha"]
-    _git("config", "user.name", BOT)
-    _git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
-    _git("checkout", "-q", "-B", "main", "origin/main")
-    parents = _git("rev-list", "--parents", "-n", "1", sha).split()
-    _git("revert", "--no-edit", *(["-m", "1"] if len(parents) > 2 else []), sha)
-    _git("commit", "-q", "--amend", "-m", f"Revert repair {sha[:9]}: {d['why']}\n\n{REVERT_TRAILER}: {sha}\n{TRAILER}-Reverted-For: #{issue_n}")
     try:
-        _git("push", "-q", "origin", "main")
+        git("config", "user.name", BOT)
+        git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+        git("checkout", "-q", "-B", "main", "origin/main")
+        parents = git("rev-list", "--parents", "-n", "1", sha).split()
+        try:
+            git("revert", "--no-edit", *(["-m", "1"] if len(parents) > 2 else []), sha)
+        except RuntimeError:
+            git("revert", "--abort", check=False)
+            raise
+        git("commit", "-q", "--amend", "-m", f"Revert repair {sha[:9]}: {d['why']}\n\n{REVERT_TRAILER}: {sha}\n{TRAILER}-Reverted-For: #{issue_n}")
+        git("push", "-q", "origin", "main")
     except RuntimeError as err:
-        hub.record(issue_n, {"state": "mention", "why": "attempts"},
-                   f"{_mention(env)} repair {sha[:9]} seems to have made things worse ({d['why']}) and could not be reverted automatically: {str(err)[:200]}. Please revert it.")
+        hub.record(issue_n, {"state": "revert_failed", "sha": sha, "attempt": 0, "why": str(err)[:160]},
+                   f"{_mention(env)} repair {sha[:9]} may have made things worse (this alert was {d['why']}) and could not be taken back "
+                   f"automatically. If you agree, open that commit on GitHub and choose Revert. The repair goes on with this alert meanwhile.")
         return False
     text = f"Repair {sha[:9]} was reverted: this alert was {d['why']}."
     hub.record(issue_n, {"state": "reverted", "sha": sha, "attempt": 0}, text)
     of = d.get("of_issue")
     if isinstance(of, int) and of != issue_n:
-        prev = [e for e in ledger(hub.comments(of)) if e.get("sha") == sha and e["state"] == "merged"]
-        hub.record(of, {"state": "reverted", "sha": sha, "attempt": (prev[-1].get("attempt") if prev else 0) or 0}, text)
         try:
+            prev = [e for e in ledger(hub.comments(of)) if e.get("sha") == sha and e["state"] == "merged"]
+            hub.record(of, {"state": "reverted", "sha": sha, "attempt": (prev[-1].get("attempt") if prev else 0) or 0}, text)
             hub.dispatch(WORKFLOW, "main", issue=of)             # the problem it was meant to fix is open again
-        except RuntimeError:
-            pass
-    after_main_changed(hub, [f["path"] for f in changed_files("HEAD~1")])
+        except RuntimeError as err:
+            print(f"::warning::the revert was not recorded on #{of}: {err}")
+    try:
+        paths = [ln for ln in git("diff", "--name-only", "HEAD~1", "HEAD").splitlines() if ln]
+    except RuntimeError:
+        paths = []
+    after_main_changed(hub, paths)
     return True
 
 
@@ -658,17 +727,21 @@ def pr_files(hub, n):
     for f in hub.get(f"pulls/{n}/files", per_page=100) or []:
         st = {"added": "A", "removed": "D", "renamed": "R"}.get(f.get("status"), "M")
         binary = "patch" not in f and not (f.get("additions") or f.get("deletions")) and st in ("A", "M")
-        out.append({"path": f["filename"], "added": None if binary else f.get("additions", 0), "deleted": None if binary else f.get("deletions", 0), "status": st})
+        out.append({"path": f["filename"], "added": None if binary else f.get("additions", 0), "deleted": None if binary else f.get("deletions", 0),
+                    "status": st, "patch": f.get("patch")})
         if st == "R" and f.get("previous_filename"):
             out.append({"path": f["previous_filename"], "added": 0, "deleted": 0, "status": "D"})
     return out
 
 
-def land(pr_n, hub=None, cfg=None, now=None, env=None):
+def land(pr_n, hub=None, cfg=None, now=None, env=None, sleep=time.sleep):
     """The test suites have finished on a repair pull request: merge it when gate() allows and they passed, hand it to
     the owner when they passed but it may not merge by itself, and say nothing when they failed (the session that
     opened it is told by GitHub and may push again; an attempt that never passes goes stale and counts as failed)."""
     hub, cfg, now, env = hub or Hub(), cfg or config(), now or _now(), os.environ if env is None else env
+    if not cfg["enabled"]:
+        print("the automatic repair is switched off (or its settings are unreadable); nothing is merged")
+        return "skip"
     pr = hub.get(f"pulls/{pr_n}")
     head, base = pr.get("head") or {}, pr.get("base") or {}
     m = BRANCH.match(head.get("ref") or "")
@@ -680,12 +753,14 @@ def land(pr_n, hub=None, cfg=None, now=None, env=None):
     issue_n, attempt = int(m.group(1)), int(m.group(2))
     comments = hub.comments(issue_n)
     s = state(ledger(comments), now, cfg)
-    if attempt != max(s["last"], default=0) or s["last"][attempt]["state"] != "started":
+    if attempt < 1 or attempt != max(s["last"], default=0) or s["last"][attempt]["state"] != "started":
         print(f"#{pr_n}: attempt {attempt} is not the attempt in progress for #{issue_n}; nothing to do")
         return "skip"
     sha = head.get("sha")
-    runs = hub.get("actions/workflows/tests.yml/runs", head_sha=sha, per_page=10).get("workflow_runs", [])
-    runs = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") != "cancelled"]
+    runs = hub.get("actions/workflows/tests.yml/runs", head_sha=sha, event="pull_request", per_page=20).get("workflow_runs", [])
+    # only a run of exactly this commit, for this branch's pull request
+    runs = [r for r in runs if r.get("head_sha") == sha and r.get("event") == "pull_request" and r.get("head_branch") == head.get("ref")
+            and r.get("status") == "completed" and r.get("conclusion") != "cancelled"]
     if not runs:
         print(f"#{pr_n}: no finished test run for {sha[:9]} yet")
         return "wait"
@@ -696,22 +771,30 @@ def land(pr_n, hub=None, cfg=None, now=None, env=None):
 
     def json_changed(path, keys):
         def at(ref):
-            try:
-                return hub.get(f"contents/{path}", raw=True, ref=ref)
-            except RuntimeError:
-                return ""
-        return json_keys_changed(at(base.get("sha")), at(sha), keys)
+            return hub.get(f"contents/{path}", raw=True, ref=ref)
+        try:
+            return json_keys_changed(at(base.get("sha")), at(sha), keys)
+        except RuntimeError:
+            return list(keys)                    # a version that cannot be read counts as changed
 
     ok, why = gate(pr_files(hub, pr_n), report, cfg, json_changed)
     if ok and pr.get("draft"):
         ok, why = False, ["the pull request is still a draft"]
+    if ok and hub.issue(issue_n).get("state") != "open":
+        ok, why = False, ["the alert cleared by itself before this was merged, so it may not be needed"]
     title = str(pr.get("title") or f"Repair for #{issue_n}")[:72]
     if ok:
-        try:
-            merged = hub.send("PUT", f"pulls/{pr_n}/merge", {"merge_method": "squash", "sha": sha, "commit_title": f"{title} (#{pr_n})",
-                                                             "commit_message": f"{report['root_cause'][:1500]}\n\n{TRAILER}: #{issue_n} attempt {attempt}"})
-        except RuntimeError as err:
-            ok, why, merged = False, [f"GitHub refused the merge: {str(err)[:200]}"], None
+        merged = None
+        for go in (1, 2, 3):                     # GitHub sometimes answers "not mergeable yet" for a moment
+            try:
+                merged = hub.send("PUT", f"pulls/{pr_n}/merge", {"merge_method": "squash", "sha": sha, "commit_title": f"{title} (#{pr_n})",
+                                                                 "commit_message": f"{report['root_cause'][:1500]}\n\n{TRAILER}: #{issue_n} attempt {attempt}"})
+                break
+            except RuntimeError as err:
+                if go == 3:
+                    ok, why = False, [f"GitHub refused the merge: {str(err)[:200]}"]
+                else:
+                    sleep(20)
         if ok and (merged or {}).get("sha"):
             try:
                 hub._run(["api", "-X", "DELETE", f"repos/{hub.repo}/git/refs/heads/{head['ref']}"])
@@ -735,22 +818,27 @@ def result(issue_n, comment, hub=None, cfg=None, now=None, env=None):
     hub, cfg, now, env = hub or Hub(), cfg or config(), now or _now(), os.environ if env is None else env
     owner = env.get("GITHUB_REPOSITORY_OWNER") or hub.repo.split("/")[0]
     body = str(comment.get("body") or "")
-    if ((comment.get("user") or {}).get("login")) != owner or not body.startswith(RESULT_MARK):
+    if not cfg["enabled"] or ((comment.get("user") or {}).get("login")) != owner or not body.startswith(RESULT_MARK):
         return "skip"
     try:
         r = json.loads(body[len(RESULT_MARK):body.index(" -->")])
     except ValueError:
         return "skip"
+    if not isinstance(r, dict):
+        return "skip"
     s = state(ledger(hub.comments(issue_n)), now, cfg)
     attempt = r.get("attempt")
-    if attempt != max(s["last"], default=0) or s["last"][attempt]["state"] != "started":
+    if not isinstance(attempt, int) or attempt not in s["last"] or attempt != max(s["last"]) or s["last"][attempt]["state"] != "started":
         return "skip"
     why = str(r.get("why") or "")[:600]
     if r.get("outcome") == "needs_owner":
         steps = "\n".join(f"{n}. {str(x)[:300]}" for n, x in enumerate((r.get("steps") or [])[:6], 1))
         hub.record(issue_n, {"state": "owner", "attempt": attempt, "why": why[:300]}, f"{_mention(env)} this needs you: {why}\n\n{steps}".strip())
         return "owner"
-    hub.record(issue_n, {"state": "no_change", "attempt": attempt, "why": why[:300]}, f"Automatic repair, attempt {attempt}: no change made ({why}).")
+    hours = r.get("check_after_hours")
+    hours = float(hours) if isinstance(hours, (int, float)) and not isinstance(hours, bool) and hours > 0 else cfg["check_after_hours"]
+    hub.record(issue_n, {"state": "no_change", "attempt": attempt, "why": why[:300], "check_after_hours": min(hours, cfg["check_after_hours_max"])},
+               f"Automatic repair, attempt {attempt}: no change made ({why}).")
     return "no_change"
 
 
@@ -766,12 +854,18 @@ def watch(weekly=False, hub=None, cfg=None, now=None, env=None, out=None, fetch=
     spent = None
     for i in hub.alert_issues():
         n = i["number"]
-        comments = hub.comments(n)
-        entries = ledger(comments)
-        prs = {e["pr"]: hub.pr_state(e["pr"]) for e in entries if e.get("state") == "pr" and isinstance(e.get("pr"), int)}
-        if spent is None and cfg["enabled"]:
-            spent = month_runs(hub, now)
+        try:
+            comments = hub.comments(n)
+            entries = ledger(comments)
+            prs = {e["pr"]: hub.pr_state(e["pr"]) for e in entries if e.get("state") == "pr" and isinstance(e.get("pr"), int)}
+            if spent is None and cfg["enabled"]:
+                spent = month_runs(hub, now)
+        except RuntimeError as err:
+            print(f"::warning::#{n} was not looked at: {err}")
+            continue
         d = decide(i, comments, cfg, now, spent or 0, prs, None)
+        if cfg.get("invalid") and d["action"] == "none" and "settings" not in state(entries, now, cfg)["mentions"]:
+            d = {"action": "mention", "why": "settings"}
         print(f"#{n} {i.get('title')!r}: {d['action']} ({d['why']})")
         if d["action"] in ("run", "mention"):
             try:

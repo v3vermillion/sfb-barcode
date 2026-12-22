@@ -50,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
           ISSUE: ${{ inputs.issue }}
-        run: python -m crawler.repair plan --issue "$((ISSUE))"
+        run: python -m crawler.repair plan --issue "$ISSUE"
 
   land:
     if: >-
@@ -102,4 +102,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ github.event.issue.number }}
           COMMENT: ${{ github.event.comment.id }}
-        run: python -m crawler.repair result --issue "$((ISSUE))" --comment "$((COMMENT))"
+        run: python -m crawler.repair result --issue "$ISSUE" --comment "$COMMENT"

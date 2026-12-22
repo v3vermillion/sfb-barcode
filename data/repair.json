@@ -18,24 +18,12 @@
   "max_files": 25,
   "max_lines": 600,
   "owner_paths": [
-    ".github/**",
-    "CLAUDE.md",
-    "data/gates.json",
-    "data/categories.json",
-    "data/sentinels.json",
-    "data/store.json",
-    "data/gold-search.json",
-    "data/repair.json",
-    "data/review-criteria.md",
-    "pipeline/**",
     "crawler/qa.py",
     "crawler/review.py",
     "crawler/quota.py",
     "crawler/repair.py",
     "crawler/alerts.py",
-    "requirements.txt",
-    "app/package.json",
-    "app/package-lock.json"
+    "crawler/wm.py"
   ],
   "owner_json_keys": {
     "data/schedule.json": [
@@ -45,11 +33,7 @@
   },
   "test_paths": [
     "tests/**",
-    "app/tests/**",
-    "app/tools/ui-check.mjs",
-    "app/tools/scroll-check.mjs",
-    "app/tools/keyboard-check.mjs",
-    "app/tools/gold.mjs"
+    "app/tests/**"
   ],
   "code_paths": [
     "crawler/**",
@@ -60,5 +44,33 @@
     "days": 8,
     "stopped_hours": 6,
     "worker_calls_url": ""
-  }
+  },
+  "slow_kinds": {
+    "gates-hold": 240,
+    "crawl-truncated": 240,
+    "calls-over-limit": 192,
+    "pipeline-stopped": 192,
+    "stale-prices": 72
+  },
+  "auto_paths": [
+    "crawler/*.py",
+    "app/public/js/*.js",
+    "tests/test_*.py",
+    "app/tests/*.test.mjs",
+    "docs/*.md",
+    "data/schedule.json"
+  ],
+  "test_banned": [
+    "(?i)skip",
+    "load_tests",
+    "exit\\s*\\(",
+    "sys\\.modules",
+    "\\.only\\b",
+    "TestCase\\.\\w+\\s*=",
+    "setattr\\s*\\(",
+    "\\bmock\\.patch\\.object\\(\\s*unittest",
+    "process\\.on\\(",
+    "__import__",
+    "importlib"
+  ]
 }

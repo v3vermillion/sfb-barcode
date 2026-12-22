@@ -176,9 +176,9 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
   Trigger +, API, Generate token; then GitHub, Settings, Secrets and variables, Actions, New repository secret). The
   token does not expire; Regenerate replaces it.
 - The record: comments by github-actions[bot] on the alert issue that start with `<!-- sfb-repair`. States: started,
-  merged, pr (waiting for the owner), failed, no_change, owner, reverted, mention.
-- What may merge without the owner: `owner_paths`, `owner_json_keys`, `test_paths`, `code_paths`, `max_files`,
-  `max_lines` in data/repair.json. `python -m crawler.repair gate` prints the decision for the working tree.
+  merged, pr (waiting for the owner), failed, no_change, owner, reverted, revert_failed, unstarted, mention.
+- What may merge without the owner: only files in `auto_paths`, never `owner_paths` or `owner_json_keys`, no existing
+  test file (`test_paths`), code (`code_paths`) only with a new test file, within `max_files` and `max_lines` in data/repair.json. `python -m crawler.repair gate` prints the decision for the working tree.
 - Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that says nothing for `stale_hours`
   counts as failed.
 - By hand: Actions, repair, Run workflow, issue number. Actions, watch, Run workflow for the weekly look.

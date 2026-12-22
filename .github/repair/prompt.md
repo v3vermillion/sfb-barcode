@@ -20,7 +20,9 @@ The message that started you names the alert issue, the attempt number and the b
 ### A. It can be fixed in the repository
 
 - Work on the branch named in your start message (create it from `main`). Fix the cause, not the symptom. Add a test
-  that fails without the fix. Add a dated entry to `docs/DECISIONS.md` when the fix is a decision.
+  that fails without the fix, in a NEW file (`tests/test_repair_<issue>_<attempt>.py` or
+  `app/tests/repair-<issue>-<attempt>.test.mjs`); leave every existing test file as it is. Add a dated entry to
+  `docs/DECISIONS.md` when the fix is a decision.
 - Never weaken a gate, a threshold or a test to make the alert go away. Never edit published data.
 - Run every suite the change touches and state the results: `python -m unittest discover tests`,
   `python tests/later_clock.py 400`, `cd app && node --test tests/*.test.mjs`, and the browser checks when app files
@@ -48,9 +50,10 @@ The message that started you names the alert issue, the attempt number and the b
   `check_after_hours` is how long after the merge the alert should have cleared by itself (1 to 336; for example 2
   for a failing test, 48 for something the next pipeline runs show, 240 for a gate that needs a new crawl).
 - The script merges it only when the test suites pass and the change stays inside what may merge without the owner
-  (`owner_paths`, `owner_json_keys`, `test_paths` in `data/repair.json`: no workflow, gate threshold, crawl scope,
-  Worker, secret or settings file; existing tests may only gain lines; code needs a new test). If the right fix needs
-  one of those files, make it anyway and say so in the description: the script then hands the pull request to the owner.
+  (`data/repair.json`: only files in `auto_paths` and none in `owner_paths`; no existing test file changed; code needs
+  a new test file; no workflow, gate threshold, crawl scope, Worker, secret or settings file). If the right fix needs
+  another file, or an existing test is wrong, make the change anyway and say so in the description: the script then
+  hands the pull request to the owner.
 - If the test suites fail on your pull request, fix the cause and push again. Do not skip or loosen a test.
 
 ### B. It needs the owner personally
@@ -67,10 +70,10 @@ At most six steps, each doable on a phone. The script turns it into a notificati
 ### C. Nothing needs changing
 
 The alert has already cleared, or it will clear by itself and you can show why. Open no pull request. Post one
-comment on the alert issue that starts with:
+comment on the alert issue that starts with (`check_after_hours`: how long until it should have cleared, 1 to 336):
 
 ```
-<!-- sfb-repair-result {"attempt": N, "outcome": "no_change", "why": "one plain sentence with the evidence"} -->
+<!-- sfb-repair-result {"attempt": N, "outcome": "no_change", "why": "one plain sentence with the evidence", "check_after_hours": 48} -->
 ```
 
 ## Limits
