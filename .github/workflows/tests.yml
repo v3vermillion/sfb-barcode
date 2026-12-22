@@ -1,13 +1,14 @@
 name: tests
 
 # Python (crawler) and app unit tests on every pull request and on pushes to main.
-# A failure on main opens the "[tests-failed]" alert issue; the next green run on main closes it. A cancelled run does
-# neither: the run that replaced it decides.
+# A failed run on main is run again once by retry.yml; when the second attempt fails too, the "[tests-failed]" alert
+# issue opens, and the next green run on main closes it. A cancelled run does neither: the run that replaced it decides.
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:       # the automatic repair starts it on main after its own merge or revert (those start nothing)
 
 # only the report job (main) writes issues: the jobs that install packages and browsers get a read-only token (audit F-W11-11)
 permissions:
@@ -136,25 +137,31 @@ jobs:
   report:
     # only on main: open or close the tests-failed alert
     needs: [python, app, app-fixture, app-ui]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       issues: write
+      actions: write       # a new alert starts the automatic repair
     steps:
       - uses: actions/checkout@v5
       - name: Alert tests-failed
         # only a job that ran and failed: a run that a newer push to main cancelled (concurrency above) says nothing about the
         # code, and the newer run decides (issue #65 was opened by four cancelled jobs, 2026-12-22)
-        if: needs.python.result == 'failure' || needs.app.result == 'failure' || needs.app-ui.result == 'failure'
+        # Since 2026-12-22 also only on the second attempt: retry.yml runs a failed run again once, so a test that failed on
+        # a slow runner or a dropped download never asks anyone.
+        if: github.run_attempt > 1 && (needs.python.result == 'failure' || needs.app.result == 'failure' || needs.app-ui.result == 'failure')
         uses: ./.github/actions/alert
         with:
           key: tests-failed
           title: tests failing on main
           body: |
-            The test suite failed on main (python: ${{ needs.python.result }}, app: ${{ needs.app.result }}, app-fixture: ${{ needs.app-fixture.result }}, app-ui: ${{ needs.app-ui.result }}).
-            Commit `${{ github.sha }}`. The next green run on main closes this issue.
+            _Nobody is asked to act on this by hand: it is not one of the things that need the owner personally (money, a credential, a Walmart decision)._
+
+            The test suite failed twice on main (python: ${{ needs.python.result }}, app: ${{ needs.app.result }}, app-fixture: ${{ needs.app-fixture.result }}, app-ui: ${{ needs.app-ui.result }}).
+            Commit `${{ github.sha }}`. Meanwhile the pipeline keeps running and the app deploy runs its own tests before it
+            ships anything. The next green run on main closes this issue.
       - name: Resolve tests-failed
         if: needs.python.result == 'success' && needs.app.result == 'success' && needs.app-ui.result == 'success'
         uses: ./.github/actions/alert
