@@ -334,7 +334,7 @@ class Gates(StoreCase, unittest.TestCase):
     # ---- 2026-12-22: three kinds of listing error the build corrects and counts
     def oddity_stats(self):
         stats = make_stats(self.rows)
-        stats["line_outliers"] = {"judged": 150, "rows": 3, "pack_resolved": 1, "suspect": 0, "withheld": 1, "current_left": 1, "examples": [
+        stats["line_outliers"] = {"judged": 150, "rows": 3, "withheld": 1, "left": {"current": 1, "several_units": 0, "unconfirmed": 1}, "examples": [
             {"id": 663086260, "name": "Great Value Fruit Cocktail, 30 oz", "dept": "Food", "price": 21.55, "pack": 1, "line": 2.78, "action": "withheld"}]}
         stats["aisle_units"] = {"rows": 1, "flagged": 2, "size_field_rows": 40, "examples": []}
         stats["carried_rejudged"] = {"carried": 100, "changed": 5, "reasons": {"consumable_over_cap": 4, "placeholder": 1}}
@@ -348,7 +348,8 @@ class Gates(StoreCase, unittest.TestCase):
                          {"line_outliers": (True, 0.02, None), "aisle_units": (True, 0.05, None), "carried_rejudged": (True, 0.05, None)})
         for n in ("line_outliers", "aisle_units", "carried_rejudged"):
             self.assertIn(n, self.qa.DETERMINISTIC); self.assertTrue(g["gates"][n]["detail"].startswith("measure-only: "), n)
-        self.assertIn("1 read as the pack their name states, 0 flagged unit_price_suspect, 1 withheld, 1 sold today and left as they are",
+        self.assertIn("3 of 150 judged rows far above the other listings of their line: 1 withheld (far above the same product, not sold today, one unit by "
+                      "name); left as they are: 1 sold today, 0 named as several units, 1 not far above three single units of the same product",
                       g["gates"]["line_outliers"]["detail"])
         self.assertIn("consumable_over_cap 4, placeholder 1", g["gates"]["carried_rejudged"]["detail"])
         self.assertIn("2 of 40 size-field sizes in fl oz in aisles sold by weight, relabelled oz (1 by this build)", g["gates"]["aisle_units"]["detail"])
@@ -366,6 +367,25 @@ class Gates(StoreCase, unittest.TestCase):
             self.assertEqual((x["pass"], x["threshold"]), (False, low)); self.assertFalse(x["detail"].startswith("measure-only"))
             self.write_gates(**{name + "_max": ok})
             self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review", name)
+
+    def test_oddity_gates_read_a_record_that_lacks_a_number(self):
+        # a stats.json written by another version of the build (the record of 2026-12-22 had other keys): measured from
+        # what is there, "?" where a number is missing, never an exception in the check
+        stats = self.oddity_stats()
+        stats["line_outliers"] = {"judged": 150, "rows": 3, "pack_resolved": 1, "suspect": 0, "current_left": 1, "examples": [{"id": 1}, "not a row"]}
+        stats["aisle_units"] = {"flagged": 2, "size_field_rows": 40}
+        stats["carried_rejudged"] = {"carried": 100, "changed": 5}
+        self.write_candidate(self.rows, stats=stats)
+        self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review")
+        g = self.gates()["gates"]
+        self.assertEqual([g[n]["value"] for n in ("line_outliers", "aisle_units", "carried_rejudged")], [0.02, 0.05, 0.05])
+        self.assertIn("? withheld", g["line_outliers"]["detail"]); self.assertIn("? sold today", g["line_outliers"]["detail"])
+        self.assertIn("(? by this build)", g["aisle_units"]["detail"]); self.assertIn("rules: none", g["carried_rejudged"]["detail"])
+        for broken in ("a string", {"judged": "many", "rows": 3}, {"judged": 150}, {"judged": 0, "rows": 0}, []):
+            stats["line_outliers"] = broken
+            self.write_candidate(self.rows, stats=stats)
+            self.assertEqual(self.qa.check(wm=FakeWM(self.rows)), "review", broken)
+            self.assertIn("not measured", self.gates()["gates"]["line_outliers"]["detail"])
 
     def test_oddity_gates_without_a_record_pass_and_say_so(self):
         # a candidate built before the rules, or a build with nothing to judge: never a hold, even with a threshold

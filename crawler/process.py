@@ -192,15 +192,15 @@ def build():
     # a listing priced far above the item's own in-stock siblings (the other flavours of one product line) is a stale
     # listing, withheld and valued from a sibling below; after pack resolution, so a case the name supports stays a case
     valuation.withhold_sibling_outliers(rows.values())
-    # then a listing Walmart no longer sells, far above the other listings of its own line per unit: read as the pack its
-    # name states, flagged as a likely multipack, or withheld when the name reads as one unit (2026-12-22)
-    line_stats = valuation.apply_line_outliers(rows.values(), consumable_depts)
     valuation.withhold_kind_outliers(rows.values())        # then far above the same kind of item (the broader family)
     raw_share, unit_priced, outliers = unit_outlier_stats(rows.values(), group_min)
     for o in outliers:
         r = rows[o["id"]]
         r["unit_price"] = None
         r["flags"].append("unit_price_suspect")
+    # last, once every size and per-unit price is final: a listing Walmart no longer sells, far above the other listings
+    # of the same product per unit, whose name reads as one unit, is withheld; the rest it finds is counted (2026-12-22)
+    line_stats = valuation.apply_line_outliers(rows.values(), consumable_depts)
     unit_outliers_raw = {"share": raw_share, "unit_priced_rows": unit_priced, "count": len(outliers),
                          "examples": outliers[:25], "before_pack_resolution": {"share": before_share, "count": len(before)},
                          "pack_resolved": resolved, "scope": "consumable departments (no per-unit price elsewhere)"}
@@ -416,8 +416,7 @@ def drop_redundant_pack_listings(rows):
 
 
 NAME_NOT_PROVIDED = "(name not provided)"
-PSEUDO_BRANDS = {"", "unbranded", "online", "merchandise", "generic", "n/a", "na", "none", "no brand", "unknown", "various",
-                 "assorted", "non branded", "nonbranded", "not applicable"}
+PSEUDO_BRANDS = valuation.PSEUDO_BRANDS
 
 
 def fill_placeholder_names(rows):

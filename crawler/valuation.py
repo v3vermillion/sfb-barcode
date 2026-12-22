@@ -33,19 +33,19 @@ measured spread within families is wide enough (battery sizes, razor models shar
 two-sided rule would overwrite real prices.
 
 Since 2026-12-22 a listing Walmart no longer sells (out of stock online, no shelf price) is judged against the other
-listings of its own line (line_outliers): a case price left under one can's name ("Great Value Fruit Cocktail, 30 oz"
-at $21.55 beside the $2.78 can), a single can at half the price of its twelve-pack. Per unit of weight or volume, so
-every pack of the line is a reference; the current listings when the line has three, else all of them under stricter
-factors; and always two guards (a multiple of the line's typical per-unit price and well above its dearest listing)
-because a line does hold real differences (a glass bottle beside cans). The row is then read as the pack its name
-states when one fits, flagged as a likely multipack when the name says so without a count that fits, and withheld only
-when the name reads as one unit.
+listings of the same product (line_outliers): a case price left under one can's name ("Great Value Fruit Cocktail, 30 oz"
+at $21.55 beside the $2.78 can). One unit against single units: only against listings read as one unit whose names
+share most of their product words, whose sizes the build trusts, of the same or a nearby size; and only when the price
+is more than LINE_FACTOR times their median and LINE_MAX times the dearest of them. Precision first: a wrongly withheld
+real price is worse than a stale case price left in, so everything the wider test finds on the brand's line (a listing
+sold today, a multipack or a name that says several units, references that are other products or multipacks) is
+counted and left.
 """
-import bisect, math, re, statistics
+import bisect, re, statistics
 from collections import Counter, defaultdict
 
 from .identify import tokens as name_tokens, WALMART_STORE_BRANDS
-from .normalize import CASE_COUNTS, pack_options as name_pack_options
+from .normalize import pack_options as name_pack_options
 
 MATCH_MIN = 0.45
 KIND_MIN = 30          # rows of one kind of item before its median price is used
@@ -54,14 +54,14 @@ LOW_FACTOR = 20        # a price and a per-unit price both this far below compar
 HIGH_FACTOR = 10       # a price this far above the median of the same kind of item (and its per-unit price, when it has one) is withheld
 SIBLING_FACTOR = 2.5   # a price this far above the in-stock listings of the same item (brand, kind, size, pack, variants) is withheld
 SIBLING_MIN = 3        # ... when at least this many in-stock siblings set the reference
-LINE_FACTOR = 4        # a per-unit price this far above the median of the line's current listings ...
-LINE_MIN = 3           # ... at least this many of them, at the same unit size or within LINE_SIZE_BAND of it ...
-LINE_SIZE_BAND = 2     # (a 15 oz can is a reference for the 30 oz one, a 5 lb bag is not)
-LINE_SAME_MAX = 1.5    # ... and this far above the dearest current listing of the same unit size,
-LINE_NEAR_MAX = 2      # or this far above the dearest one of a nearby unit size
-LINE_ALL_FACTOR = 6    # a line with no current listings to judge by: this far above the median of its other listings
-LINE_ALL_MAX = 3       # ... and this far above the dearest of them
-LINE_PACK_FIT = 2.5    # a pack count the name states is the reading when it brings the row this close to the line
+LINE_FACTOR = 6        # a per-unit price more than this many times the median of its references ...
+LINE_MAX = 3           # ... and more than this many times the dearest of them
+LINE_MIN = 3           # at least this many references: of the same unit size (within 1%), or, when that size has fewer,
+LINE_SIZE_BAND = 2     # within this factor of it (a 15 oz can is a reference for the 30 oz one, a 5 lb bag is not)
+LINE_WORDS_MIN = 0.5   # the same product: the product words two names share, over all the words either uses (_same_product)
+# what a feed writes where it has no brand (also process.fill_placeholder_names): rows under one are no line
+PSEUDO_BRANDS = {"", "unbranded", "online", "merchandise", "generic", "n/a", "na", "none", "no brand", "unknown", "various",
+                 "assorted", "non branded", "nonbranded", "not applicable"}
 
 
 def kind_medians(rows):
@@ -411,129 +411,147 @@ def sibling_outliers(rows, factor=SIBLING_FACTOR, min_in_stock=SIBLING_MIN):
     return out
 
 
-# ---- line outliers (2026-12-22): a listing Walmart no longer sells, priced far above the other listings of its line
+# ---- line outliers (2026-12-22): a listing Walmart no longer sells, priced far above the other listings of its product
 # what a listing of several units calls itself; a count beside one of these words is read by normalize.pack_options
 MULTI_UNIT_RX = re.compile(r"\b(?:packs?|pk|multi-?packs?|cases?|cartons?|bundles?|variety|assort(?:ed|ment)s?|sampler|kits?|"
                            r"sets?|gifts?|combo|bulk|counts?|ct|boxes|pick\s+\d+|choose\s+\d+)\b|\d\s*/\s*(?:carton|case|box|pack)\b", re.I)
 SINGLE_UNIT_RX = re.compile(r"\b(?:1|one|single)[\s-]*(?:count|ct|pack|pk|bottle|can|box)\b|\bpack\s+of\s+(?:1|one)\b", re.I)   # "1 Count", "(Pack of 1)"
-LINE_WHY = "far above the other listings of its own line"
+# a name cut off inside a parenthesis or after a comma ("Goya Small Red Beans, 15.5 Oz (pack Of 2", "... 4.23 Oz, (p"):
+# what was cut is where a listing states its count
+CUT_NAME_RX = re.compile(r"\([^)]*$|,\s*$")
+LINE_WHY = "far above the other listings of the same product"
 
 
 def _line_key(r):
     # weight or volume only, as for siblings: a count does not say what the piece is
     if not r.get("brand") or not r.get("_kind") or not r.get("base_qty") or r.get("base_unit") not in ("oz", "fl oz"):
         return None
-    return (r["brand"].strip().lower(), r["_kind"], r["base_unit"], tuple(r.get("variants") or ()), r.get("dept"))
+    brand = r["brand"].strip().lower()
+    if brand in PSEUDO_BRANDS:
+        return None
+    return (brand, r["_kind"], r["base_unit"], tuple(r.get("variants") or ()), r.get("dept"))
+
+
+def _line_member(r, consumable_depts=None):
+    """A row the line rule can read, as a row to judge or as a reference: a real brand, a kind, a price, and a weight or
+    volume the build trusts (it gave the row a per-unit price; the size is not contradicted by Walmart's size field,
+    `size_conflict`; the per-unit price was not dropped as an outlier of its category, `unit_price_suspect`). A row
+    whose price is withheld lost its per-unit price to that (_withhold) and stays readable, so that withholding one row
+    never changes what the next build reads for another."""
+    fl = r.get("flags") or ()
+    return bool(isinstance(r.get("price"), (int, float)) and r["price"] > 0 and not r.get("_durable")
+                and "placeholder" not in fl and "size_conflict" not in fl and "unit_price_suspect" not in fl
+                and (r.get("price_withheld") or (isinstance(r.get("unit_price"), (int, float)) and r["unit_price"] > 0))
+                and (consumable_depts is None or r.get("dept") in consumable_depts) and _line_key(r))
+
+
+def _per_unit(r):
+    return r["price"] / (r["base_qty"] * (r.get("pack") or 1))
+
+
+def _same_product(a, b):
+    """Two sets of product words (identify.tokens: a name without brand, numbers, units and packaging) name the same
+    product when they share more words than they do not share; or exactly as many, when one name only says more than
+    the other ("Fruit Cocktail" and "Fruit Cocktail in Heavy Syrup"). A brand's line holds different products whose
+    names differ in the one word that matters: "Frankincense Essential Oil" at $42.94 beside "Lavender Essential
+    Oil", a Marula Oil shampoo beside Tea Tree shampoos."""
+    if not a or not b:
+        return False
+    share = len(a & b) / len(a | b)
+    return share > LINE_WORDS_MIN or (share == LINE_WORDS_MIN and (a <= b or b <= a))
+
+
+def _far_above(up, same, near):
+    """The one test: `same` are the per-unit prices of the references of the row's unit size, `near` of those within
+    LINE_SIZE_BAND of it (the same size included). The same size decides when it has LINE_MIN references; the nearby
+    sizes are asked only when it has fewer. Returns (judged, far above, the references' median)."""
+    group = same if len(same) >= LINE_MIN else near
+    if len(group) < LINE_MIN:
+        return False, False, None
+    med = statistics.median(group)
+    return True, up > LINE_FACTOR * med and up > LINE_MAX * max(group), med
 
 
 def line_outliers(rows, consumable_depts=None):
     """Rows priced, per unit of weight or volume, far above the other listings of their own line: the same brand, kind
-    of item, variant words and department (owner's cases, 2026-12-22: "Great Value Fruit Cocktail, 30 oz" at $21.55
-    beside the same can at $2.78, a case price left under one can's name; a single 12 fl oz Coca-Cola can at $3.82
-    while the twelve-pack costs $7.57). References are the line's listings with a trusted per-unit price, in any pack,
-    of the same unit size (within 1%) or, failing that, within LINE_SIZE_BAND of it:
-      - the ones that are current (in stock on Walmart.com, or priced from the store's shelf), when there are at least
-        LINE_MIN: an outlier is more than LINE_FACTOR times their median and more than LINE_SAME_MAX (same size) or
-        LINE_NEAR_MAX (nearby size) times the dearest of them;
-      - when the line has fewer current listings than that at either size, every other listing of the line, under
-        the stricter LINE_ALL_FACTOR and LINE_ALL_MAX: Walmart sells none of a discontinued line, and a shelf price
-        older than its age limit is no longer on the row, yet five stale cans at $1.08-$2.78 still say what a can costs.
-    Both guards, because a line holds real differences: a glass bottle beside cans, a single beside its multipack
-    (measured: a single runs up to about 3x its multipack's unit), a perfume beside its body mist.
-    Returns [(row, median per-unit price of its references, current)]; `current` rows are Walmart's price today for
-    whatever the listing is, so the caller never withholds them."""
+    of item, variant words and department, in any pack (owner's case, 2026-12-22: "Great Value Fruit Cocktail, 30 oz"
+    at $21.55 beside the same can at $2.78, a case price left under one can's name). Rows and references are
+    _line_member() rows; a row already withheld is not judged again, and stays a reference at its own price, so the
+    answer for every other row is the same on the next build (it does not depend on what this rule withheld before).
+    One threshold (_far_above): more than LINE_FACTOR times the references' median and LINE_MAX times the dearest.
+    Returns (judged, found): how many rows had enough references to be judged, and for each row far above its line
+    (row, median per-unit price of the line's references, same_product), where same_product says the row is also far
+    above the references that are single units of the same product: read as one unit (a pack the build read from a
+    name can be misread, and a single unit costs more per ounce than its multipack: three "12 Pack" listings at $1.22
+    made a real 12-pack at $16.85 look thirteen times too dear), and named alike (_same_product). Only that second
+    answer may withhold a price; the first is the wider measure the gate reports."""
     lines = defaultdict(list)
     for r in rows:
-        fl = r.get("flags") or ()
-        if r.get("price_withheld") or "placeholder" in fl or r.get("_durable") or not isinstance(r.get("price"), (int, float)) \
-                or r["price"] <= 0 or (consumable_depts is not None and r.get("dept") not in consumable_depts):
-            continue
-        k = _line_key(r)
-        if k:
-            lines[k].append(r)
-    out = []
+        if _line_member(r, consumable_depts):
+            lines[_line_key(r)].append(r)
+    judged, found = 0, []
     for members in lines.values():
         if len(members) <= LINE_MIN:
             continue
-        refs = sorted(((m["base_qty"], m["unit_price"], id(m), _current(m)) for m in members
-                       if isinstance(m.get("unit_price"), (int, float)) and m["unit_price"] > 0), key=lambda x: x[0])
-        sizes = [x[0] for x in refs]
-        for r in members:
-            q, up = r["base_qty"], r["price"] / (r["base_qty"] * (r.get("pack") or 1))
-            near = [x for x in refs[bisect.bisect_left(sizes, q / LINE_SIZE_BAND):bisect.bisect_right(sizes, q * LINE_SIZE_BAND)]
-                    if x[2] != id(r)]
-            same = [x for x in near if abs(x[0] - q) <= 0.01 * q]
-            tests = [([x[1] for x in same if x[3]], LINE_FACTOR, LINE_SAME_MAX), ([x[1] for x in near if x[3]], LINE_FACTOR, LINE_NEAR_MAX)]
-            if all(len(g) < LINE_MIN for g, _, _ in tests):       # nothing current to judge by: the line's other listings
-                tests = [([x[1] for x in same], LINE_ALL_FACTOR, LINE_ALL_MAX), ([x[1] for x in near], LINE_ALL_FACTOR, LINE_ALL_MAX)]
-            for group, factor, guard in tests:
-                if len(group) < LINE_MIN:
-                    continue
-                med = statistics.median(group)
-                if up > factor * med and up > guard * max(group):
-                    out.append((r, med, _current(r)))
-                    break
-    return out
+        members.sort(key=lambda m: m["base_qty"])
+        sizes = [m["base_qty"] for m in members]
+        ups = [_per_unit(m) for m in members]
+        words = [name_tokens(m.get("name"), m.get("brand")) for m in members]
+        for i, r in enumerate(members):
+            if r.get("price_withheld"):
+                continue
+            q = r["base_qty"]
+            near = [j for j in range(bisect.bisect_left(sizes, q / LINE_SIZE_BAND), bisect.bisect_right(sizes, q * LINE_SIZE_BAND)) if j != i]
+            same = [j for j in near if abs(sizes[j] - q) <= 0.01 * q]
+            ok, far, med = _far_above(ups[i], [ups[j] for j in same], [ups[j] for j in near])
+            judged += ok
+            if not far:
+                continue
+            def alike(j):
+                return (members[j].get("pack") or 1) == 1 and _same_product(words[i], words[j])
+            _, product_far, _ = _far_above(ups[i], [ups[j] for j in same if alike(j)], [ups[j] for j in near if alike(j)])
+            found.append((r, med, product_far))
+    return judged, found
 
 
 def apply_line_outliers(rows, consumable_depts=None):
-    """Act on line_outliers(), by what the listing's own name says:
-      - a larger pack count the name states (normalize.pack_options, or the row's own candidates) that brings the row
-        within LINE_PACK_FIT of its line is the reading: `pack` is set and the row flagged `pack_resolved` ("Dish
-        Dissolver, 32 Ounce Spray Bottle, 6/Carton" at $57.00 is six bottles, not one); the price is untouched;
-      - otherwise a row Walmart sells today is left exactly as it is: the price is what Walmart charges for whatever
-        the listing is (a glass bottle beside cans, a gift set), and it is only counted (`current_left`, the
-        line_outliers gate);
-      - a name that calls itself a pack, case, bundle, kit or variety, or states a count that is still unread, keeps
-        its price, loses its per-unit price and is flagged `unit_price_suspect`: the app says it may be a case or
-        multipack and ranks it lower. Valuing such a listing as one unit would be the opposite error;
-      - any other row reads as what its name and pack say (one can, or the six-pack already read) at a price that is not
-        that item's: the price is withheld (why "far above the other listings of its own line") and the app shows the
-        equivalent value, in practice from the line.
-    Returns {"judged", "rows", "pack_resolved", "suspect", "withheld", "current_left", "examples"} for stats.json."""
+    """Act on line_outliers(). The price is withheld (why "far above the other listings of the same product"; the app
+    shows the equivalent value) only when all of these hold; every other row found is counted and left exactly as it is:
+      - Walmart does not sell the listing today (a current price is Walmart's price for whatever the listing is: a
+        glass bottle beside cans, a gift set);
+      - the listing is one unit: the build read no pack, and its name does not call itself a pack, case, bundle, kit
+        or variety, states no count, and is not cut off where a count would stand (valuing a case as one unit would
+        be the opposite error; which count a name means stays with normalize.pack_options and process.resolve_packs,
+        never with this rule);
+      - it is far above at least LINE_MIN single units of the same product, not only above its brand's line.
+    Run twice it changes nothing the second time. Returns {"judged", "rows", "withheld", "left": {"current",
+    "several_units", "unconfirmed"}, "examples"} for stats.json: `rows` are the rows found this build that were not
+    withheld before, so the rows left alone are found again on every build."""
     rows = list(rows)
-    counts = Counter()
-    examples = []
-    for r, med, current in line_outliers(rows, consumable_depts):
-        counts["rows"] += 1
-        base, pack = r["base_qty"], r.get("pack") or 1
-        name = r.get("name") or ""
-        opts = set(r.get("pack_options") or ()) | set(name_pack_options(name))
-        if "pack_truncated" in r["flags"]:
-            opts |= set(CASE_COUNTS)                   # the name is cut off inside "(Pack of": the usual case counts
-        larger = [p for p in opts if p > pack]
-        fits = [p for p in larger if 1 / LINE_PACK_FIT <= r["price"] / (base * p) / med <= LINE_PACK_FIT]
-        was = {"id": r["id"], "name": name, "dept": r.get("dept"), "price": r["price"], "pack": pack,
-               "line": round(med * base * pack, 2)}
-        if fits:
-            best = min(fits, key=lambda p: abs(math.log(r["price"] / (base * p) / med)))
-            r["pack"], r["unit_price"] = best, round(r["price"] / (base * best), 4)
-            if "pack_resolved" not in r["flags"]:
-                r["flags"].append("pack_resolved")
-            if "unit_price_suspect" in r["flags"]:
-                r["flags"].remove("unit_price_suspect")
-            was["action"] = f"pack {best}"
-            counts["pack_resolved"] += 1
-        elif current:
-            was["action"] = "left: current"
-            counts["current_left"] += 1
-        elif larger or (pack == 1 and MULTI_UNIT_RX.search(SINGLE_UNIT_RX.sub(" ", name))):
-            r["unit_price"] = None
-            if "unit_price_suspect" not in r["flags"]:
-                r["flags"].append("unit_price_suspect")
-            was["action"] = "suspect"
-            counts["suspect"] += 1
+    judged, found = line_outliers(rows, consumable_depts)
+    left, withheld, examples = Counter(), 0, []
+    for r, med, same_product in found:
+        pack, name = r.get("pack") or 1, r.get("name") or ""
+        if _current(r):
+            action = "current"
+        elif pack > 1 or any(p > 1 for p in name_pack_options(name)) or MULTI_UNIT_RX.search(SINGLE_UNIT_RX.sub(" ", name)) \
+                or CUT_NAME_RX.search(name):
+            action = "several_units"
+        elif not same_product:
+            action = "unconfirmed"
         else:
+            action = "withheld"
+        if len(examples) < 40:
+            examples.append({"id": r["id"], "name": name, "dept": r.get("dept"), "price": r["price"], "pack": pack,
+                             "line": round(med * r["base_qty"] * pack, 2), "action": action if action == "withheld" else "left: " + action.replace("_", " ")})
+        if action == "withheld":
             _withhold(r)
             r["_why"] = LINE_WHY
-            was["action"] = "withheld"
-            counts["withheld"] += 1
-        if len(examples) < 40:
-            examples.append(was)
-    judged = sum(1 for r in rows if _line_key(r) and isinstance(r.get("price"), (int, float))
-                 and (consumable_depts is None or r.get("dept") in consumable_depts))
-    return {"judged": judged, "rows": counts["rows"], "pack_resolved": counts["pack_resolved"], "suspect": counts["suspect"],
-            "withheld": counts["withheld"], "current_left": counts["current_left"], "examples": examples}
+            withheld += 1
+        else:
+            left[action] += 1
+    return {"judged": judged, "rows": len(found), "withheld": withheld,
+            "left": {k: left[k] for k in ("current", "several_units", "unconfirmed")}, "examples": examples}
 
 
 def _corroborated(r, peers):

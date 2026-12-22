@@ -1,7 +1,7 @@
 """Decision of 2026-12-22, the owner's five data oddities traced to their source: a carried-over row is judged by today's
 listing rules ("RAGU'" by RAGÚ at $19.49), a size Walmart's size field gives in fl oz is ounces in an aisle sold by weight
-(canned green beans), and a listing Walmart no longer sells, priced far above the other listings of its own line, is not
-shown as that item's price ("Great Value Fruit Cocktail, 30 oz" at $21.55)."""
+(canned green beans), and a listing Walmart no longer sells, priced far above the other listings of the same product, is
+not shown as that item's price ("Great Value Fruit Cocktail, 30 oz" at $21.55)."""
 import importlib, os, shutil, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -196,8 +196,9 @@ class Build(Base):
         self.assertTrue(r["price_withheld"]); self.assertEqual(r["price"], 21.55); self.assertIn("price_withheld", r["flags"])
         self.assertTrue(2.0 <= r["equiv"]["price"] <= 4.0, "valued from the cans of its line: the 30 oz can is $2.78")
         self.assertTrue(all(not rows[c["id"]].get("price_withheld") for c in cocktail))
-        self.assertEqual({k: stats["line_outliers"][k] for k in ("rows", "withheld", "pack_resolved", "suspect", "current_left")},
-                         {"rows": 1, "withheld": 1, "pack_resolved": 0, "suspect": 0, "current_left": 0})
+        self.assertEqual({k: stats["line_outliers"][k] for k in ("judged", "rows", "withheld", "left")},
+                         {"judged": 59, "rows": 1, "withheld": 1, "left": {"current": 0, "several_units": 0, "unconfirmed": 0}})
+        # judged: the 55 cans of beans and four of the five fruit cocktails (the 14.5 oz can has two references in reach)
         self.assertEqual(stats["line_outliers"]["examples"][0]["id"], 663086260)
 
         r = rows[26923478]                                    # the brand alone: barcode only, out of typed search
