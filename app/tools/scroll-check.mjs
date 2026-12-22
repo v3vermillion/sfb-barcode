@@ -113,8 +113,12 @@ try {
       const tick = () => { const y = el.scrollTop; same = y === last ? same + 1 : 0; last = y; if (same >= 5) done(y); else requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
     }));
+    // a line is taller now that it carries its quantity control, so the seventh may lie below the fold: bring its
+    // Remove into view first (the click would do that itself), and measure the place from there
+    const rm = page.locator("#tallySheet [data-remove]").nth(6);
+    await rm.scrollIntoViewIfNeeded(); await settle(page, 200);
     const before = await settled();
-    await page.locator("#tallySheet [data-remove]").nth(6).click(); await settle(page, 300);
+    await rm.click(); await settle(page, 300);
     const after = await settled();
     check("removing a tally line keeps the place", before > 0 && Math.abs(after - before) <= 2, `${before} -> ${after}`);
     const y0 = await page.evaluate(() => scrollY);

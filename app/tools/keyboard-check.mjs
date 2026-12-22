@@ -382,6 +382,65 @@ for (const [id, cancel] of [["S13", false], ["S14", true]]) scenario(id, `the cu
   invariants(id, "after the hold", after);
 });
 
+// A quantity box (review of the live app, 2026-12): the result sheet and the tally are typed in too. The tap takes the
+// focus the way the search box's does (nothing for iOS to reveal, so no pan), the sheet sits on the keyboard, and the
+// box being typed in is inside what is left of the sheet.
+const sheetGeometry = (page, root) => page.evaluate((root) => {
+  const { top: pan, h: vvh } = window.__ios.state;
+  const r = (e) => { if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return { t: Math.round(b.top - pan), b: Math.round(b.bottom - pan) }; };
+  const dlg = document.querySelector(root), f = document.activeElement;
+  return { pan, vvh, ih: innerHeight, kb: getComputedStyle(document.documentElement).getPropertyValue("--kb").trim(), sheet: r(dlg), head: r(dlg.querySelector(".sheet-top")),
+    box: f?.matches?.(".qty-input") ? r(f) : null, add: r(dlg.querySelector("[data-primary]")), active: f?.className || f?.id || f?.tagName, value: f?.value, addTotal: document.getElementById("addTotal")?.textContent || "" };
+}, root);
+function sheetOnKeyboard(id, label, g) {
+  check(id, `${label}: the page is not panned`, g.pan === 0, `pan ${g.pan}`);
+  check(id, `${label}: the sheet's bottom edge is the keyboard's top, and its top is on screen`, g.sheet && near(g.sheet.b, g.vvh) && g.sheet.t >= 0, `sheet ${g.sheet?.t}-${g.sheet?.b}, keyboard top ${g.vvh} (--kb ${g.kb})`);
+  check(id, `${label}: the quantity box is in view, under the sheet's header and above the keyboard`, g.box && g.box.t >= (g.head?.b ?? 0) - 0.5 && g.box.b <= g.vvh + 0.5, `box ${g.box?.t}-${g.box?.b}, header bottom ${g.head?.b}, keyboard top ${g.vvh}`);
+}
+scenario("S15", "a tap on the result sheet's quantity box: the keyboard opens without a pan, the sheet sits on it, the box and Add to tally stay in view", async (page) => {
+  const rank = await page.evaluate(async () => { for (let i = 0; i < 400; i++) { const it = await window.__sfb.db.item(i); if (it && it.priceCents > 0 && it.basis !== "lb") return i; } return 0; });
+  await page.evaluate((r) => window.__sfb.openRank(r), rank); await page.waitForSelector("#sheet[open] .qty-input"); await settle(page, 600);
+  const trace = await page.evaluate(() => window.__ios.tapAndOpen("#sheet .qty-input", 336));
+  await settle(page, 500);
+  const head = trace[0], frames = trace.slice(1);
+  let g = await sheetGeometry(page, "#sheet");
+  check("S15", "the tap focuses the quantity box", g.active.includes("qty-input"), g.active);
+  check("S15", "iOS finds nothing to reveal: the box was out of its sight at the moment of focus", head.reveal === 0, JSON.stringify(head));
+  check("S15", "the page never pans, in any frame", Math.max(...frames.map((f) => f.pan)) === 0, `largest pan ${Math.max(...frames.map((f) => f.pan))}`);
+  sheetOnKeyboard("S15", "keyboard up", g);
+  check("S15", "Add to tally is in view above the keyboard too", g.add && g.add.b <= g.vvh + 0.5 && g.add.t >= (g.head?.b ?? 0) - 0.5, `Add ${g.add?.t}-${g.add?.b}, keyboard top ${g.vvh}`);
+  const one = g.addTotal;
+  await page.keyboard.type("12"); await settle(page, 150);
+  g = await sheetGeometry(page, "#sheet");
+  check("S15", "the typed number replaces the 1, and Add to tally shows its total", g.value === "12" && g.addTotal !== one && g.addTotal !== "", `${g.value}: ${one} -> ${g.addTotal}`);
+  sheetOnKeyboard("S15", "after typing", g);
+  await page.evaluate(() => { document.activeElement.blur(); return window.__ios.close(); }); await settle(page, 600);
+  g = await sheetGeometry(page, "#sheet");
+  check("S15", "the keyboard goes: the sheet is back on the screen's bottom edge with the typed quantity", near(g.sheet.b, g.ih) && g.pan === 0 && (g.kb === "0px" || g.kb === "0") && (await page.evaluate(() => document.querySelector("#sheet .qty-input").value)) === "12", JSON.stringify({ sheet: g.sheet, ih: g.ih, kb: g.kb, pan: g.pan }));
+});
+scenario("S16", "a tap on a tally line's quantity box, low in a long tally: the keyboard opens without a pan and the line's box is in view above it", async (page) => {
+  await page.evaluate(() => localStorage.setItem("sfb.tally", JSON.stringify(Array.from({ length: 7 }, (_, i) => ({ id: `k${i}`, title: `Canned Vegetables, 15 oz, kind ${i + 1}`, unitCents: 100 + i, qty: 2, unit: "each", kind: "exact", cents: 2 * (100 + i), at: i + 1, key: `g:${i}`, sample: true })))));
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForSelector("html[data-ready='1']", { timeout: 120000 }); await settle(page, 300);
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open] .qty-input"); await settle(page, 600);
+  // the oldest line is the last one in the list: scroll to it, as a volunteer would, then tap its box
+  await page.evaluate(() => document.querySelector("#tallySheet li[data-line='k0']").scrollIntoView({ block: "end" })); await settle(page, 200);
+  const trace = await page.evaluate(() => window.__ios.tapAndOpen("#tallySheet li[data-line='k0'] .qty-input", 336));
+  await settle(page, 500);
+  const head = trace[0], frames = trace.slice(1);
+  let g = await sheetGeometry(page, "#tallySheet");
+  check("S16", "the tap focuses the line's quantity box", g.active.includes("qty-input"), g.active);
+  check("S16", "iOS finds nothing to reveal", head.reveal === 0, JSON.stringify(head));
+  check("S16", "the page never pans, in any frame", Math.max(...frames.map((f) => f.pan)) === 0, `largest pan ${Math.max(...frames.map((f) => f.pan))}`);
+  sheetOnKeyboard("S16", "keyboard up", g);
+  await page.keyboard.type("9"); await settle(page, 150);
+  const typed = await page.evaluate(() => ({ line: document.querySelector("#tallySheet li[data-line='k0'] .tp").textContent, total: document.querySelector("#tallySheet .tally-total-row b").textContent }));
+  check("S16", "the line's total and the tally's total follow the typed number", typed.line === "$9.00" && typed.total === "$21.42", JSON.stringify(typed));
+  await page.evaluate(() => { document.activeElement.blur(); return window.__ios.close(); }); await settle(page, 600);
+  g = await sheetGeometry(page, "#tallySheet");
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("sfb.tally")).find((l) => l.id === "k0").qty);
+  check("S16", "the keyboard goes: the sheet is back on the screen's bottom edge and the quantity is saved", near(g.sheet.b, g.ih) && g.pan === 0 && saved === 9, JSON.stringify({ sheet: g.sheet, ih: g.ih, pan: g.pan, saved }));
+});
+
 for (const s of scenarios) {
   if (ONLY && !ONLY.has(s.id)) continue;
   let env = null;

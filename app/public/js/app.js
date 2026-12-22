@@ -3,11 +3,13 @@
 
 import { DbClient } from "./db-client.js";
 import { classifyCode, formatGtin } from "./barcode.js";
-import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, fmtNum, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
+import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
 import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
 import { priceDateOf, priceDatesOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
 import { connectionInfo, reportsWifi } from "./db-client.js";   // what the browser says about the connection (the download choice)
+import { keyedRun, keyedVerdict } from "./keyed.js";
+import { QTY_ASK_ABOVE, cleanQtyText, parseQty, stepQty, qtyText, qtyLabel, itemsText, asksFirst, crossesLimit, lineCents, addLine, undoAdd, setLineQty, loadTally, tallyText, tallyCount as countOf, tallyTotal as totalOf } from "./tally.js";
 
 // ------------------------------------------------------------------ setup
 const $ = (id) => document.getElementById(id);
@@ -35,7 +37,7 @@ const PREFS_KEY = "sfb.prefs", TALLY_KEY = "sfb.tally", RECENT_KEY = "sfb.recent
 const readJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 const prefs = Object.assign({ theme: "auto", haptics: true, live: true }, readJson(PREFS_KEY, {}));
-let tally = readJson(TALLY_KEY, []);
+let tally = loadTally(readJson(TALLY_KEY, []));   // lines saved by earlier versions load as they are (tally.js)
 let recent = readJson(RECENT_KEY, []);
 // barcodes nothing knew, matched on this phone by a search by name and added to the tally: gtin14 -> {key, title, at}
 const LEARNED_KEY = "sfb.learned.v1", LEARNED_MAX = 500, LEARN_WINDOW_MS = 10 * 60 * 1000;
@@ -191,6 +193,24 @@ function applyTheme() {
 }
 applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+// ------------------------------------------------------------------ a code keyed outside a text box (keyed.js)
+// A USB or Bluetooth scanner types its digits and presses Enter wherever the focus happens to be. With a result on
+// screen that Enter used to land on "Add to tally" and add the previous item. Now characters keyed outside a text box
+// and ended by Enter are a code: the Enter never reaches a button, and the code is looked up (lookUpKeyed). Registered
+// before the focus-ring listener below and stopped here, so a scan does not turn the keyboard's focus rings on.
+const keyed = keyedRun();
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const text = keyed.feed(e.key, e.timeStamp, e.ctrlKey || e.metaKey || e.altKey);
+  if (text == null) return;
+  const t = e.target, field = !!t?.matches?.("input, textarea, select, [contenteditable]");
+  const where = !field ? "elsewhere" : t.matches(".qty-input") ? "quantity" : "search";
+  if (keyedVerdict(text, where) !== "lookup") return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  // a scan that landed in a quantity box: the box gets back the number it held, and its totals follow
+  if (where === "quantity") { t.value = t.defaultValue; t.dispatchEvent(new Event("input", { bubbles: true })); }
+  lookUpKeyed(text);
+}, true);
 // keyboard or touch: focus rings show only for a keyboard (app.css)
 // Navigation keys mean a keyboard is in use: Tab and Escape anywhere; the arrows, Enter, Space and "/" outside a text
 // field. Typing into a field (the phone's own keyboard, its Go key, Backspace) never turns the focus rings on.
@@ -307,6 +327,22 @@ function keyboardInset() {
     if (keyboard) document.documentElement.dataset.kb = "1"; else delete document.documentElement.dataset.kb;
     if (undo) window.scrollTo(0, 0);
   });
+  // a sheet sits on the keyboard too (app.css: bottom and max-height follow --kb): keep its quantity box in view
+  if (inset !== kbLast.revealedAt) { kbLast.revealedAt = inset; revealTypedField(); }
+}
+/** The quantity box being typed in stays on screen: the sheet shrinks to the room above the keyboard, so its list is
+ * scrolled until the box (and, in the result sheet, the Add button under it when both fit) is inside what is left. */
+function revealTypedField() {
+  const f = document.activeElement;
+  const box = f?.matches?.(".qty-input") ? f.closest(".sheet-inner") : null;
+  if (!box) return;
+  const view = box.getBoundingClientRect(), head = box.querySelector(".sheet-top")?.getBoundingClientRect().height || 0;
+  const top = f.closest(".stepper").getBoundingClientRect().top - 8;
+  const below = f.closest(".sheet-side")?.querySelector("[data-primary]") || f.closest(".stepper");
+  let bottom = below.getBoundingClientRect().bottom + 12;
+  if (bottom - top > view.height - head) bottom = f.closest(".stepper").getBoundingClientRect().bottom + 12;   // no room for both: the box itself
+  if (bottom > view.bottom) box.scrollTop += bottom - view.bottom;
+  else if (top < view.top + head) box.scrollTop -= view.top + head - top;
 }
 /** Runs a layout change that can move the results box (the keyboard, the banner, the pan) while keeping the row the
  *  volunteer is looking at where it is: the list is anchored to its bottom (the best match by the thumb), so a change
@@ -383,9 +419,11 @@ const modals = {
     dialogToasts(dlg);   // the live region exists before its first toast, so screen readers announce it
     if (state.scanOpen) { stopSmallHelp(); state.scan?.pause(); }
     if (!dlg.open) dlg.showModal();
-    history.pushState({ modal: dlg.id, n: (history.state?.n || 0) + 1 }, "");
+    // one history entry per open sheet: a result that replaces the one on screen (the next code keyed) reuses it
+    if (history.state?.modal !== dlg.id) history.pushState({ modal: dlg.id, n: (history.state?.n || 0) + 1 }, "");
     dlg.querySelector(".sheet-inner").scrollTop = 0;
     dlg.querySelector(".x-btn")?.addEventListener("click", () => modals.close(dlg));
+    focusSheet(dlg);
   },
   close(dlg, { fromPop = false, instant = false } = {}) {
     if (!dlg.open) return;
@@ -402,10 +440,28 @@ const modals = {
     if (!instant && matchMedia("(prefers-reduced-motion: no-preference)").matches) { dlg.classList.add("is-closing"); dlg._closeTimer = setTimeout(finish, 220); } else finish();
   },
 };
+/** A sheet opens with the focus on the sheet itself, never on one of its buttons: Enter does nothing there, so a second
+ * Enter after a typed barcode, or a scanner's Enter, cannot add the item or close the sheet (the result sheet used to
+ * open with "Add to tally" focused; a reviewer added 23 items that way without noticing). A screen reader lands on
+ * the dialog and reads its name and description. The first Tab from there goes to the sheet's main button
+ * ([data-primary]: Add to tally), so a keyboard adds with Tab, then Enter; from the button, Tab and Shift+Tab reach
+ * everything else in the order it is drawn. */
+function focusSheet(dlg) {
+  dlg.tabIndex = -1;
+  dlg._tabToPrimary = true;
+  dlg.focus({ preventScroll: true });
+}
 for (const dlg of [el.sheet, el.tallySheet, el.settings]) {
   sheetDrag(dlg);
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); modals.close(dlg); });
   dlg.addEventListener("click", (e) => { if (e.target === dlg) modals.close(dlg); });
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.shiftKey || !dlg._tabToPrimary || document.activeElement !== dlg) return;
+    const primary = dlg.querySelector("[data-primary]");
+    if (!primary) return;
+    e.preventDefault(); dlg._tabToPrimary = false; primary.focus();
+  });
+  dlg.addEventListener("focusin", (e) => { if (e.target !== dlg) dlg._tabToPrimary = false; });
 }
 window.addEventListener("popstate", () => {
   const top = history.state?.modal;
@@ -826,8 +882,7 @@ const PLACEHOLDER = el.q.placeholder;
 // that instant, focused without scrolling, and put back on the next frame. iOS sees nothing to reveal and only raises
 // the keyboard, which the dock rides up on (--kb, read every frame). The pattern of React Aria's usePreventScroll.
 // A field that already has the focus is left alone, so taps that move the caret or select text work as before.
-function focusWithoutReveal(e) {
-  const field = e.currentTarget;
+function focusWithoutReveal(e, field = e.currentTarget) {
   if (document.activeElement === field || field.disabled || e.touches?.length) return;
   e.preventDefault();
   field.style.transform = "translateY(-2000px)";
@@ -1004,6 +1059,15 @@ async function openCode(raw, { source = "typed", format, scanned = false, prefer
   openResolution(res, { source });
   return res;
 }
+/** Look up a code keyed outside a text box (a keyboard-wedge scanner, or typing with a sheet open). A result on screen
+ * is replaced by the new item's; the walkthrough, the tally or Settings close first (a result is never stacked on
+ * them). Nothing is added to the tally on the way. */
+function lookUpKeyed(text) {
+  if (state.tourOpen) { closeTour({ after: () => lookUpKeyed(text) }); return; }
+  const over = [el.tallySheet, el.settings].find((d) => d.open);
+  if (over) { over.addEventListener("closed", () => lookUpKeyed(text), { once: true }); modals.close(over); return; }
+  openCode(text, { source: state.scanOpen ? "scan" : "typed" });
+}
 
 // ------------------------------------------------------------------ result sheet
 function unitCents(res) { return res.unitCents ?? res.priceCents; }
@@ -1065,20 +1129,22 @@ function sheetHtml(res) {
     : "";
   const liveRow = (LIVE_URL && prefs.live && liveCheckable(res.gtin) && res.kind !== "store-label" && res.kind !== "plu" && res.kind !== "not-ready") ? `<div class="live-row" data-state="idle" hidden></div>` : "";
 
-  const stepper = res.priceCents == null ? "" : res.unit === "lb"
-    ? `<div class="stepper" role="group" aria-label="Weight"><button class="st-btn" type="button" data-step="-0.25" aria-label="Decrease weight">${icon("minus")}</button><span class="st-val counting" aria-live="polite" aria-atomic="true"><span id="qtyVal">${fmtNum(state.qty)}</span> <small>lb</small></span><button class="st-btn" type="button" data-step="0.25" aria-label="Increase weight">${icon("plus")}</button></div>`
-    : `<div class="stepper" role="group" aria-label="Quantity"><button class="st-btn" type="button" data-step="-1" aria-label="Decrease quantity">${icon("minus")}</button><span class="st-val counting" aria-live="polite" aria-atomic="true"><span id="qtyVal">${state.qty}</span> <small>${state.qty === 1 ? "item" : "items"}</small></span><button class="st-btn" type="button" data-step="1" aria-label="Increase quantity">${icon("plus")}</button></div>`;
+  const stepper = res.priceCents == null ? "" : stepperHtml(state.qty, res.unit);
 
-  // the primary action is described by the match label, the price line and the notes, so a screen reader that lands on
-  // it first still hears "Closest match" and any warning
-  const desc = `aria-describedby="sheetKind sheetPriceNote${notes.length ? " sheetNotes" : ""}"`;
+  // the primary action is described by the match label, the price line and the notes, so a screen reader that goes
+  // straight to it still hears "Closest match" and any warning. It never has the focus when the sheet opens
+  // (focusSheet): the first Tab goes to it ([data-primary]).
+  const desc = `data-primary aria-describedby="sheetKind sheetPriceNote${notes.length ? " sheetNotes" : ""}"`;
+  const adds = res.kind !== "not-ready" && res.priceCents != null;
   const primary = res.kind === "not-ready"
     ? `<button class="btn btn--accent btn--block" type="button" data-act="close" ${desc}>Close</button>`
     : res.priceCents == null
       ? `<button class="btn btn--accent btn--block" type="button" data-act="find" ${desc}>${icon("search")}<span>Search by name</span></button>`
       : res.kind === "store-label" && res.label.needsConfirm
-        ? `<button class="btn btn--accent btn--block" type="button" data-act="add" autofocus ${desc}>${icon("check")}<span>Confirm <span id="addTotal" class="counting">${money(lineTotal(res))}</span> and add to tally</span></button>`
-        : `<button class="btn btn--accent btn--block" type="button" data-act="add" autofocus ${desc}>${icon("receipt")}<span>Add <span id="addTotal" class="counting">${money(lineTotal(res))}</span> to tally</span></button>`;
+        ? `<button class="btn btn--accent btn--block" type="button" data-act="add" ${desc}>${icon("check")}<span>Confirm <span id="addTotal" class="counting">${money(lineTotal(res))}</span> and add to tally</span></button>`
+        : `<button class="btn btn--accent btn--block" type="button" data-act="add" ${desc}>${icon("receipt")}<span>Add <span id="addTotal" class="counting">${money(lineTotal(res))}</span> to tally</span></button>`;
+  // shown where there is a keyboard and a mouse (app.css): adding takes Tab, then Enter, never a bare second Enter
+  const kbdHint = adds ? `<p class="fine kbd-hint">Keyboard: press Tab, then Enter to add.</p>` : "";
   // the second row says where the sheet leads: the next scan, back to the results, or (from home) the scanner alone
   const secondary = state.source === "scan"
     ? `<button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan next</span></button><button class="btn btn--ghost" type="button" data-act="close">Done scanning</button>`
@@ -1112,7 +1178,7 @@ function sheetHtml(res) {
     </div><div class="sheet-side">
     ${packSeg}
     ${stepper}
-    <div class="actions">${primary}${secondary}${again}</div>
+    <div class="actions">${primary}${secondary}${again}</div>${kbdHint}
     </div></div>
     ${basisCard}${also}<div class="sizes-slot">${sizesHtml(res)}</div>
     ${facts.length ? `<ul class="facts">${facts.map(([k, v]) => `<li><span>${k}</span><span>${v}</span></li>`).join("")}</ul>` : ""}
@@ -1149,6 +1215,9 @@ function basisCardHtml(heading, item) {
   return `<section class="also"><h2 class="h2">${esc(heading)}</h2><button class="basis-card" type="button" data-rank="${item.rank}"><span><span class="name">${boldTitle(item)}</span><span class="sub">${esc([sizeText(item), item.pack > 1 ? `Pack of ${item.pack}` : ""].filter(Boolean).join(" · ") || item.catName || "")}</span></span><span class="price">${money(item.priceCents)}${item.basis === "lb" ? "<small>per lb</small>" : ""}</span></button></section>`;
 }
 
+// The sheet is named by the item's title (index.html) and described by the match label, the price and the notes: what a
+// screen reader reads when the sheet opens with the focus on the sheet itself (ids that a sheet lacks are skipped).
+el.sheet.setAttribute("aria-describedby", "sheetKind sheetPrice sheetPriceNote sheetNotes");
 function openResolution(res, { source = "search" } = {}) {
   const t0 = performance.now();
   state.sheetRes = res; state.source = source; state.qty = 1;
@@ -1167,6 +1236,7 @@ function rerenderSheet(res) {
   el.sheet.querySelector(".x-btn")?.addEventListener("click", () => modals.close(el.sheet));
   wireSheet(el.sheet, res);
   el.sheet.querySelector(".sheet-inner").scrollTop = 0;
+  focusSheet(el.sheet);   // the control that had the focus went with the old content
   loadSizes(res).catch(() => {});
 }
 function refreshPrice(dlg, res) {
@@ -1176,28 +1246,133 @@ function refreshPrice(dlg, res) {
   const tot = dlg.querySelector("#addTotal"); if (tot) tot.textContent = money(lineTotal(res));
 }
 
-function wireSheet(dlg, res) {
-  dlg.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => {
-    const step = Number(b.dataset.step);
-    const min = res.unit === "lb" ? 0.25 : 1, max = res.unit === "lb" ? 200 : 99;
-    state.qty = Math.min(max, Math.max(min, Math.round((state.qty + step) * 100) / 100));
-    const v = dlg.querySelector("#qtyVal"); if (v) v.textContent = res.unit === "lb" ? fmtNum(state.qty) : String(state.qty);
-    const small = v?.nextElementSibling; if (small && res.unit !== "lb") small.textContent = state.qty === 1 ? "item" : "items";
-    refreshPrice(dlg, res);
+// ------------------------------------------------------------------ quantity: − , a box to type in, +
+/** The quantity control of the result sheet and of every tally line. A count is typed on the phone's number pad, a
+ * weight on the decimal pad; − and + stay. `what` names the item for a screen reader where several controls share a
+ * sheet (the tally); `line` draws the compact form of a tally line. */
+function stepperHtml(qty, unit, { what = "", line = false } = {}) {
+  const lb = unit === "lb", word = lb ? "weight" : "quantity", of = what ? ` of ${esc(what)}` : "";
+  return `<div class="stepper${line ? " stepper--line" : ""}" role="group" aria-label="${lb ? "Weight" : "Quantity"}${of}">`
+    + `<button class="st-btn" type="button" data-step="-1" aria-label="Decrease ${word}${of}">${icon("minus")}</button>`
+    + `<label class="st-val"><input class="qty-input counting" type="text" inputmode="${lb ? "decimal" : "numeric"}"${lb ? "" : ' pattern="[0-9]*"'} maxlength="${lb ? 6 : 3}" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" value="${qtyText(qty, unit)}" aria-label="${lb ? "Weight in pounds" : "Quantity"}${of}">`
+    + `<small class="st-unit">${unitWord(qty, unit, line)}</small></label>`
+    + `<button class="st-btn" type="button" data-step="1" aria-label="Increase ${word}${of}">${icon("plus")}</button>`
+    + `<span class="sr-only st-say" aria-live="polite"></span></div>`;
+}
+const unitWord = (qty, unit, line = false) => (unit === "lb" ? "lb" : line ? "" : qty === 1 ? "item" : "items");
+/** Wire every quantity control of a sheet, once (the sheet's content is re-rendered under the listeners). `model(box)`
+ * gives a control's { unit, get(), preview(qty), set(qty, how, from) }, or null: get() is the quantity in force;
+ * preview() shows a number while it is typed; set() takes a finished change, `how` being "step" (− or +) or "typed"
+ * (Enter, or the box is left; it can come twice for one change, so set() must not mind). Text that is not a number
+ * leaves the quantity as it was. `enterLeaves`: Enter in the box puts the focus on the sheet (the first Tab from there
+ * goes to its main button); otherwise the focus stays in the box. Enter in a quantity box never adds anything. */
+function wireSteppers(dlg, model, { enterLeaves = false } = {}) {
+  const ctl = (node) => { const box = node?.closest?.(".stepper"), m = box && model(box); return m ? { box, input: box.querySelector(".qty-input"), ...m } : null; };
+  dlg.addEventListener("click", (e) => {
+    const b = e.target.closest?.("[data-step]"), c = ctl(b);
+    if (!c) return;
+    const q = stepQty(c.get(), Number(b.dataset.step), c.unit);
+    c.input.value = qtyText(q, c.unit);
+    c.set(q, "step", b);
+    const say = c.box.querySelector(".st-say"); if (say) say.textContent = qtyLabel(q, c.unit);   // a screen reader hears the new quantity
     haptic(5);
-  }));
+  });
+  dlg.addEventListener("input", (e) => {
+    const c = e.target.matches?.(".qty-input") ? ctl(e.target) : null;
+    if (!c) return;
+    const clean = cleanQtyText(c.input.value, c.unit);
+    if (clean !== c.input.value) c.input.value = clean;
+    const q = parseQty(clean, c.unit);
+    if (q != null) c.preview(q);
+  });
+  const commit = (input) => {
+    const c = ctl(input);
+    if (!c) return;
+    const q = parseQty(input.value, c.unit) ?? c.get();
+    input.value = qtyText(q, c.unit);
+    c.set(q, "typed", input);
+  };
+  dlg.addEventListener("change", (e) => { if (e.target.matches?.(".qty-input")) commit(e.target); });
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !e.target.matches?.(".qty-input")) return;
+    e.preventDefault(); commit(e.target);
+    if (document.activeElement !== e.target) return;   // the change asked a question, which took the focus
+    if (enterLeaves) focusSheet(dlg); else e.target.select();
+  });
+  // typing replaces the number: the box's text is selected when it takes the focus (again a frame later, after a mouse
+  // click has put its caret down, unless a key got in first: a scanner or a test types within that frame)
+  dlg.addEventListener("focusin", (e) => {
+    const f = e.target;
+    if (!f.matches?.(".qty-input")) return;
+    let typed = false;
+    const mark = () => { typed = true; };
+    f.addEventListener("beforeinput", mark, { once: true });
+    f.select();
+    requestAnimationFrame(() => { f.removeEventListener("beforeinput", mark); if (document.activeElement === f && !typed) f.select(); });
+    revealTypedField();
+  });
+  // iOS: the tap takes the focus without the page sliding to reveal the box (focusWithoutReveal); the sheet rides up on --kb
+  dlg.addEventListener("touchend", (e) => { const f = e.target.closest?.(".st-val")?.querySelector(".qty-input"); if (f) focusWithoutReveal(e, f); }, { passive: false });
+}
+/** Show a quantity that is now in force in its control: the box (and the number a scan gives back to it), the unit word. */
+function showQty(box, qty, unit) {
+  const input = box?.querySelector(".qty-input"); if (!input) return;
+  input.value = input.defaultValue = qtyText(qty, unit);
+  const u = box.querySelector(".st-unit"); if (u) u.textContent = unitWord(qty, unit, box.classList.contains("stepper--line"));
+}
+// the result sheet's quantity: the Add button's total follows every keystroke; a question about a large quantity goes
+// when the quantity changes under it
+wireSteppers(el.sheet, () => {
+  const res = state.sheetRes;
+  if (!res || res.priceCents == null) return null;
+  const now = (q) => { state.qty = q; closeAsk(); refreshPrice(el.sheet, res); const u = el.sheet.querySelector(".st-unit"); if (u) u.textContent = unitWord(q, res.unit); };
+  return { unit: res.unit, get: () => state.qty, preview: now, set: (q) => { now(q); showQty(el.sheet.querySelector(".stepper"), q, res.unit); } };
+}, { enterLeaves: true });
+
+/** Add what the sheet shows and close it. */
+function finishAdd(dlg, res) {
+  addToTally(res);
+  if (state.source !== "scan") { el.q.value = ""; el.clearBtn.hidden = true; state.query = ""; showHome(); }
+  modals.close(dlg);
+}
+/** More than 25 of one item (tally.js QTY_ASK_ABOVE) is asked about before it is added, in the sheet, where the Add
+ * button was: a slip such as 61 for 6 is caught as it is made. Cancel keeps the sheet; changing the quantity takes the
+ * question away. The focus goes to Cancel, as for Clear tally. */
+function askLarge(dlg, res) {
+  closeAsk();
+  const actions = dlg.querySelector(".sheet-side > .actions");
+  if (!actions) { finishAdd(dlg, res); return; }
+  const lb = res.unit === "lb", q = qtyLabel(state.qty, res.unit);
+  const row = document.createElement("div");
+  row.className = "confirm-row ask-row"; row.setAttribute("role", "group"); row.setAttribute("aria-labelledby", "askQ");
+  row.innerHTML = `<p id="askQ"><b>Add ${q}?</b> That is more than ${QTY_ASK_ABOVE}${lb ? " lb" : ""} of one item: ${lb ? q : state.qty} × ${money(unitCents(res))} = ${money(lineTotal(res))}.</p><div class="actions"><button class="btn btn--ghost" type="button" data-act="ask-no">Cancel</button><button class="btn btn--accent" type="button" data-act="ask-yes">Add ${lb ? q : state.qty}</button></div>`;
+  actions.hidden = true; actions.before(row);
+  row.querySelector("[data-act=ask-no]").addEventListener("click", () => { closeAsk(); focusSheet(dlg); });
+  row.querySelector("[data-act=ask-yes]").addEventListener("click", () => finishAdd(dlg, res));
+  row.querySelector("[data-act=ask-no]").focus({ preventScroll: true });
+  row.scrollIntoView({ block: "nearest" });
+}
+function closeAsk() {
+  const row = el.sheet.querySelector(".ask-row");
+  if (!row) return;
+  const actions = row.nextElementSibling; if (actions) actions.hidden = false;
+  row.remove();
+}
+
+function wireSheet(dlg, res) {
   dlg.querySelectorAll("[data-pack]").forEach((b) => b.addEventListener("click", () => {
     // from the price the sheet holds now (a live price the volunteer adopted included), never the price it was drawn with
     res.packOne = b.dataset.pack === "one";
     res.packListing = b.dataset.pack === "listing";
     res.unitCents = res.packOne ? Math.round(res.priceCents / piecesOf(res.item)) : res.packListing && res.listing ? res.listing.cents : res.priceCents;
     dlg.querySelectorAll("[data-pack]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    closeAsk();   // the question's price is the other choice's
     refreshPrice(dlg, res);
     haptic(5);
   }));
   dlg.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => {
     const act = b.dataset.act;
-    if (act === "add") { addToTally(res); if (state.source !== "scan") { el.q.value = ""; el.clearBtn.hidden = true; state.query = ""; showHome(); } modals.close(dlg); }
+    if (act === "add") { if (asksFirst(state.qty)) askLarge(dlg, res); else finishAdd(dlg, res); }
     else if (act === "scan") { if (!state.scanOpen) state.openScannerAfterSheet = true; modals.close(dlg); }
     else if (act === "find") {
       if (state.scanOpen) state.closeScannerAfterSheet = true;
@@ -1293,6 +1468,7 @@ async function liveCheck(res) {
         if (res.packOne && piecesOf(res.item) > 1) res.unitCents = Math.round(live / piecesOf(res.item));
         else if (res.packListing && res.listing) { res.listing = { ...res.listing, cents: live * res.listing.n }; res.unitCents = res.listing.cents; }
         else res.unitCents = live;
+        closeAsk();
         refreshPrice(el.sheet, res);
         const pn = el.sheet.querySelector(".price-note"); if (pn) pn.textContent = `${src} price, checked ${when}`;
         row.innerHTML = `${icon("check")}<span>Using the ${esc(src)} price, <b>${money(live)}</b></span>`;
@@ -1306,9 +1482,8 @@ async function liveCheck(res) {
 }
 
 // ------------------------------------------------------------------ tally
-const tallyCount = () => tally.reduce((a, t) => a + (t.unit === "lb" ? 1 : t.qty), 0);
-const tallyTotal = () => tally.reduce((a, t) => a + t.cents, 0);
-const itemsText = (n) => `${n} ${n === 1 ? "item" : "items"}`;
+const tallyCount = () => countOf(tally);
+const tallyTotal = () => totalOf(tally);
 function renderTallyPill() {
   const count = tallyCount(), total = tallyTotal();
   // the header pill is for the results screen; home shows the tally card itself
@@ -1324,8 +1499,13 @@ function addToTally(res) {
   const cents = lineTotal(res);
   const base = res.kind === "exact" || res.kind === "closest" ? titleOf(res.item) : res.title;
   const title = res.packOne && piecesOf(res.item) > 1 ? `${base} (1 of ${piecesOf(res.item)})` : res.packListing && res.listing ? `${base} (pack of ${res.listing.n})` : base;
-  const line = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, title, unitCents: unitCents(res), qty: state.qty, unit: res.unit, kind: res.kind, cents, at: Date.now(), key: res.key, ...(db.manifest?.fixture ? { sample: true } : {}) };
-  tally.push(line);
+  // ident, pack and src say which adds share a line (tally.js lineKey): the same item at the same price, with the same
+  // pack choice and price source, added again goes onto its line instead of making a second one
+  const ident = (res.kind === "exact" || res.kind === "closest") && res.item?.id != null ? `i:${res.item.id}` : res.key;
+  const line = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, title, unitCents: unitCents(res), qty: state.qty, unit: res.unit, kind: res.kind, cents, at: Date.now(), key: res.key, ident,
+    ...(res.packOne && piecesOf(res.item) > 1 ? { pack: "one" } : res.packListing && res.listing ? { pack: "listing" } : {}), ...(res.livePrice != null ? { src: "live" } : {}), ...(db.manifest?.fixture ? { sample: true } : {}) };
+  const added = addLine(tally, line);
+  tally = added.tally;
   saveTally();
   const lf = state.learnFor; state.learnFor = null;
   if (lf && Date.now() - lf.at < LEARN_WINDOW_MS && res.item?.upc && (res.kind === "exact" || res.kind === "closest" || res.kind === "equivalent") && res.gtin !== lf.gtin) {
@@ -1334,12 +1514,14 @@ function addToTally(res) {
     toast(`Remembered barcode ${formatGtin(lf.gtin)} as this item`, { action: "Undo", onAction: () => { if (before) learned[lf.gtin] = before; else delete learned[lf.gtin]; writeJson(LEARNED_KEY, learned); shareMatch(lf.gtin, res.item, true); }, ms: 7000, page: true });
   }
   haptic(15);
-  // an accidental add is undone in one tap
-  toast(`Added ${money(cents)} · Tally total ${money(tallyTotal())}`, { action: "Undo", onAction: () => { tally = tally.filter((t) => t.id !== line.id); saveTally(); }, ms: 4000, page: true });
+  // an accidental add is undone in one tap: a new line goes, a line that was added to gets its earlier quantity back
+  const undo = () => { tally = undoAdd(tally, { id: added.line.id, merged: added.merged, added: added.added }); saveTally(); refreshTally(); };
+  toast(added.merged ? `Added ${money(cents)} · now ${qtyLabel(added.line.qty, added.line.unit)} of this item · Tally total ${money(tallyTotal())}` : `Added ${money(cents)} · Tally total ${money(tallyTotal())}`, { action: "Undo", onAction: undo, ms: added.merged ? 6000 : 4000, page: true });
 }
+const tallyLineHtml = (t) => `<li data-line="${esc(t.id)}"><span class="tn">${esc(t.title)}<small>${money(t.unitCents)} ${t.unit === "lb" ? "per lb" : "each"} · <span class="nw">${esc(kindLabel({ kind: t.kind }))}</span></small></span><span class="tp counting">${money(t.cents)}</span>${stepperHtml(t.qty, t.unit, { what: t.title, line: true })}<button class="x-btn" type="button" data-remove="${esc(t.id)}" aria-label="Remove ${esc(t.title)}">${icon("trash")}</button></li>`;
 function tallyHtml({ confirmClear = false } = {}) {
   const total = tallyTotal();
-  const rows = tally.slice().reverse().map((t) => `<li><span class="tn">${esc(t.title)}<small>${t.unit === "lb" ? `${fmtNum(t.qty)} lb × ${money(t.unitCents)}` : `${t.qty} × ${money(t.unitCents)}`} · <span class="nw">${esc(kindLabel({ kind: t.kind }))}</span></small></span><span class="tp">${money(t.cents)}</span><button class="x-btn" type="button" data-remove="${t.id}" aria-label="Remove ${esc(t.title)}">${icon("trash")}</button></li>`).join("");
+  const rows = tally.slice().reverse().map(tallyLineHtml).join("");
   const actions = confirmClear
     ? `<div class="confirm-row" role="group" aria-labelledby="clearQ"><p id="clearQ">Clear all ${itemsText(tallyCount())} from the tally? This cannot be undone.</p><div class="actions"><button class="btn btn--ghost" type="button" data-act="keep">Cancel</button><button class="btn btn--danger-solid" type="button" data-act="clear-yes">${icon("trash")}<span>Clear tally</span></button></div></div>`
     : `<div class="actions"><button class="btn btn--accent" type="button" data-act="share" ${tally.length ? "" : "disabled"}>${icon("share")}<span>Share</span></button><button class="btn btn--danger" type="button" data-act="clear" ${tally.length ? "" : "disabled"}>${icon("trash")}<span>Clear</span></button></div>`;
@@ -1352,22 +1534,89 @@ function tallyHtml({ confirmClear = false } = {}) {
     <p class="verse">1 John 4:19</p>
   </div>`;
 }
-function openTally() { modals.open(el.tallySheet, tallyHtml()); }
+function openTally() { tallyAsk = null; modals.open(el.tallySheet, tallyHtml()); }
 /** Re-render the open tally in place (same scroll position), e.g. after a line is removed or put back. */
 function refreshTally(opts) {
   if (!el.tallySheet.open) return;
+  tallyAsk = null;   // a question about a line's quantity goes with the lines it was drawn in
   const y = el.tallySheet.querySelector(".sheet-inner")?.scrollTop || 0;
   setDialogHtml(el.tallySheet, tallyHtml(opts)); el.tallySheet.querySelector(".sheet-inner").scrollTop = y;
   el.tallySheet.querySelector(".x-btn")?.addEventListener("click", () => modals.close(el.tallySheet));
+}
+// ---- a tally line's quantity: the same control as the sheet's. A change is drawn in place (the line's total, the item
+// count, the tally total), never by re-rendering the list, so the box and the − and + under the finger stay put.
+let tallyAsk = null;   // a line's new quantity waiting for its answer: { id, qty, li }
+const tallyLineOf = (id) => tally.find((t) => t.id === id);
+/** The line's total and the tally's totals as they are, or as they would be with `qty` on that line. */
+function showTallyLine(li, line, qty = line.qty) {
+  const tp = li.querySelector(".tp"); if (tp) tp.textContent = money(lineCents(line.unitCents, qty));
+  const row = el.tallySheet.querySelector(".tally-total-row"), t = qty === line.qty ? tally : setLineQty(tally, line.id, qty);
+  if (row) { row.firstElementChild.textContent = itemsText(countOf(t)); row.lastElementChild.textContent = money(totalOf(t)); }
+}
+wireSteppers(el.tallySheet, (box) => {
+  const li = box.closest("li[data-line]"), line = li && tallyLineOf(li.dataset.line);
+  if (!line) return null;
+  return { unit: line.unit, get: () => tallyLineOf(line.id)?.qty ?? line.qty, preview: (q) => { dropTallyAsk(line.id); showTallyLine(li, tallyLineOf(line.id) || line, q); }, set: (q, how, from) => changeTallyQty(li, line.id, q, how, from) };
+});
+function changeTallyQty(li, id, qty, how, from) {
+  if (tallyAsk && tallyAsk.id === id && tallyAsk.qty === qty) return;   // asked already: the box lost the focus to the question
+  closeTallyAsk();
+  const line = tallyLineOf(id);
+  if (!line) return;
+  if (qty === line.qty) { showQty(li.querySelector(".stepper"), line.qty, line.unit); showTallyLine(li, line); return; }
+  if (crossesLimit(line.qty, qty)) askTallyQty(li, line, qty, from);
+  else setTallyQty(li, line, qty, how === "typed");
+}
+/** Put a new quantity on a line. A typed number replaced the old one, so it offers Undo; a tap on − or + is undone by
+ * the other button. */
+function setTallyQty(li, line, qty, offerUndo) {
+  const was = line.qty;
+  tally = setLineQty(tally, line.id, qty); saveTally();
+  const now = tallyLineOf(line.id);
+  showQty(li.querySelector(".stepper"), now.qty, now.unit); showTallyLine(li, now);
+  if (offerUndo) toast(`Quantity changed from ${qtyText(was, line.unit)} to ${qtyLabel(qty, line.unit)}`, { action: "Undo", onAction: () => { tally = setLineQty(tally, line.id, was); saveTally(); refreshTally(); }, ms: 5000 });
+}
+/** A change that takes a line from 25 or fewer to more than 25 is asked about first, under the line; the line and the
+ * totals show what it would be. Afterwards the focus goes back to the − or + that asked, or to the line itself after a
+ * typed number (not into the box: that would raise the phone's keyboard again). */
+function askTallyQty(li, line, qty, from) {
+  tallyAsk = { id: line.id, qty, li };
+  const input = li.querySelector(".qty-input"); if (input) input.value = qtyText(qty, line.unit);
+  showTallyLine(li, line, qty);
+  const lb = line.unit === "lb", q = qtyLabel(qty, line.unit);
+  const row = document.createElement("div");
+  row.className = "confirm-row ask-row"; row.setAttribute("role", "group"); row.setAttribute("aria-labelledby", "tallyAskQ");
+  row.innerHTML = `<p id="tallyAskQ"><b>Change the quantity to ${lb ? q : qty}?</b> That is more than ${QTY_ASK_ABOVE}${lb ? " lb" : ""} of one item: ${lb ? q : qty} × ${money(line.unitCents)} = ${money(lineCents(line.unitCents, qty))}.</p><div class="actions"><button class="btn btn--ghost" type="button" data-act="qty-no">Cancel</button><button class="btn btn--accent" type="button" data-act="qty-yes">Change to ${lb ? q : qty}</button></div>`;
+  li.append(row);
+  const back = () => { if (from?.matches?.("button") && from.isConnected) from.focus({ preventScroll: true }); else { li.tabIndex = -1; li.focus({ preventScroll: true }); } };
+  row.querySelector("[data-act=qty-no]").addEventListener("click", () => { closeTallyAsk(); back(); });
+  row.querySelector("[data-act=qty-yes]").addEventListener("click", () => { tallyAsk = null; row.remove(); const l = tallyLineOf(line.id); if (l) setTallyQty(li, l, qty, true); back(); });
+  row.querySelector("[data-act=qty-no]").focus({ preventScroll: true });
+  row.scrollIntoView({ block: "nearest" });
+}
+/** The line's box is typed in again while its question is up: the question goes, the typed number stays. */
+function dropTallyAsk(id) {
+  if (tallyAsk?.id !== id) return;
+  tallyAsk.li.querySelector(".ask-row")?.remove(); tallyAsk = null;
+}
+/** Take the question away unanswered: the line shows the quantity it has. */
+function closeTallyAsk() {
+  const ask = tallyAsk;
+  if (!ask) return;
+  tallyAsk = null;
+  ask.li.querySelector(".ask-row")?.remove();
+  const line = tallyLineOf(ask.id);
+  if (line && ask.li.isConnected) { showQty(ask.li.querySelector(".stepper"), line.qty, line.unit); showTallyLine(ask.li, line); }
 }
 el.tallySheet.addEventListener("click", (e) => {
   const rm = e.target.closest("[data-remove]");
   if (rm) {
     const i = tally.findIndex((t) => t.id === rm.dataset.remove); if (i < 0) return;
-    const [line] = tally.splice(i, 1);
+    const line = tally[i];
+    tally = tally.filter((t) => t !== line);
     saveTally(); refreshTally(); haptic(5);
     // removing is one tap, so it is undone in one tap too
-    toast(`Removed ${line.title}`, { action: "Undo", onAction: () => { tally.splice(Math.min(i, tally.length), 0, line); saveTally(); refreshTally(); }, ms: 5000, iconName: "trash" });
+    toast(`Removed ${line.title}`, { action: "Undo", onAction: () => { tally = [...tally.slice(0, i), line, ...tally.slice(i)]; saveTally(); refreshTally(); }, ms: 5000, iconName: "trash" });
     return;
   }
   const act = e.target.closest("[data-act]")?.dataset.act;
@@ -1377,9 +1626,8 @@ el.tallySheet.addEventListener("click", (e) => {
   else if (act === "share") shareTally();
 });
 async function shareTally() {
-  const total = tallyTotal();
-  const lines = tally.map((t) => `${t.unit === "lb" ? `${fmtNum(t.qty)} lb` : `${t.qty}×`} ${t.title} — ${money(t.cents)}`);
-  const text = `Strongsville Emergency Food Bank · Donation value · ${new Date().toLocaleDateString()}\n${lines.join("\n")}\nTotal: ${money(total)} (${itemsText(tallyCount())})\nPrice list updated ${fmtDate(priceDate(), true)}${olderPricesText() ? `\n${olderPricesText().replace(/\.$/, "")}` : ""}\n1 John 4:19`;
+  const older = olderPricesText();   // departments whose prices are older than the list's date
+  const text = tallyText(tally, { money, heading: `Strongsville Emergency Food Bank · Donation value · ${new Date().toLocaleDateString()}`, footer: [`Price list updated ${fmtDate(priceDate(), true)}`, ...(older ? [older.replace(/\.$/, "")] : []), "1 John 4:19"] });
   try {
     if (navigator.share) await navigator.share({ title: "Donation value", text });
     else { await navigator.clipboard.writeText(text); toast("Tally copied to the clipboard"); }

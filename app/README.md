@@ -19,6 +19,8 @@ app/
     js/resolve.js    resolution engine (exact → label → PLU → equivalent → closest)
     js/scanner.js    camera (1080p, full-resolution decode, try-harder) + native BarcodeDetector (self-tested) or zxing-cpp wasm in a worker; zooms in by itself after 4 s without a read where the camera can and back out after 6 s more, and is back at 1x whenever it is not reading; UPC-E in every form a detector reports it
     js/staleness.js  how old the prices are (fresh / amber from 40 days / red from 60) in a volunteer's words
+    js/keyed.js      a barcode keyed outside a text box (a keyboard-wedge scanner): its Enter looks the code up and never presses a button
+    js/tally.js      the tally's arithmetic, no DOM: typed quantities (1 to 999, a weight to 0.01 lb), the question above 25, which adds share a line, changing a line, the shared text
     vendor/          zxing-wasm 3.1.5 reader (ESM, MIT; the wasm is zxing-cpp, Apache-2.0: both licence texts alongside)   fonts/  Geist + Geist Mono, Manrope for the boot screen wordmark (all OFL)
   tools/
     make_fixture.py  760k-row synthetic snapshot in the crawler's row format (through crawler/normalize.py); its
@@ -48,7 +50,9 @@ rests. Results are a bottom-anchored list: the best match sits right above the s
 upward, so the eye never travels. Tapping a result (or a scan, a produce code, a store label) opens a
 **bottom sheet** whose only loud element is the price, followed by the exact item (brand bold, variant, size,
 pack, per-item price for packs), the date the price was checked, a note explaining anything unusual, a
-quantity or weight stepper, and **Add to tally**. The sheet's coloured label names the resolution kind:
+quantity or weight (−, a box to type the number in on the phone's number pad, +; 1 to 999), and **Add to tally**, which
+asks first, in the sheet, when the quantity is above 25 ("Add 61 items? … 61 × $1.24 = $75.64"; Cancel keeps the sheet).
+The sheet's coloured label names the resolution kind:
 
 | label | when | what is shown |
 |---|---|---|
@@ -74,7 +78,10 @@ launch a four-step **walkthrough** runs over the real screen (find the item, add
 on this phone): the card sits beside its subject, flips or centres when there is no room, and the spotlit Scan button and
 search box work. It is shown once per phone and can be replayed from Settings (`?tour=1` forces it, `?tour=0` skips it,
 as the measuring tools do; a launch from the Scan shortcut skips it for that launch). The tally (items, total,
-share/copy, remove with Undo, clear with an in-app confirmation), settings (appearance, vibration where the phone can
+share/copy, remove with Undo, clear with an in-app confirmation; every line has the same −, box, + as the sheet, a typed
+change offers Undo, and a change that takes a line from 25 or fewer to more than 25 is asked about under the line; the
+same item added again at the same price, with the same pack choice and price source, goes onto its line, and the toast
+says the line's new quantity and offers Undo: `js/tally.js` `lineKey`), settings (appearance, vibration where the phone can
 vibrate, live price check; a Prices card with the date, the source and the size on the phone, Check for new prices; a
 three-step How to use; an About fold with the result-label legend, the small print and the build; Reset app data with an
 in-app confirmation), scanner with torch, manual barcode entry for denied cameras and keyboard-wedge scanners. Nothing in
@@ -270,4 +277,7 @@ dialogs are real `<dialog>` elements with focus trapping and Escape/back-button 
 `aria-live`; the scanner makes the page behind it inert and closes on Escape; the dock precedes the list in the DOM so
 Tab order follows the thumb (search → Scan → best result). The whole app works one-handed from the bottom of the
 screen and with an external keyboard (`/` focuses search, Enter opens the best result, digits + Enter from a
-keyboard-wedge scanner resolve the code directly).
+keyboard-wedge scanner resolve the code directly). A sheet opens with the focus on the sheet itself, never on a button:
+Enter does nothing there, the first Tab goes to **Add to tally**, and Tab then Enter (or a tap) adds. A scanner's Enter
+never adds: characters keyed outside a text box and ended by Enter are looked up as a code, wherever the focus is
+(`js/keyed.js`; with a result on screen the scanned item replaces it, and the tally or Settings close first).

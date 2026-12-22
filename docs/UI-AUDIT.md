@@ -162,6 +162,23 @@ but the iOS behaviour itself can only be seen on a device). The check column giv
 | DL1–DL4 | The first open downloaded the whole list (135 MB as the app counts it) on whatever connection the phone had: the card said "of 56 MB" and the other 79 MB followed unannounced (review of the live app, 2026-12) | The card names what is downloading and its size, the size of the other departments and what happens to them. Food and essentials always download; the other departments download by themselves only where the browser reports Wi-Fi with Data Saver off, and otherwise wait for "Download now (size)" on a home-screen card or in Settings. Settings, Prices has the choice (all departments on any connection; on Wi-Fi only, worded "when I say" where the browser cannot report Wi-Fi; food and essentials only), the real sizes, and a confirmed "Remove them from this phone". A barcode or a search that finds nothing says which departments are not on the phone | DL1–DL4 | Fixed |
 | S1 | The flashlight button stayed on screen with no camera behind it, so tapping it did nothing. Leaving the app releases the camera; on return iOS can refuse the restart, and the button kept showing | The button shows only while a camera with a light is running. It hides when the camera stops, restarts or is refused | S1 |
 
+### Review of the live app (2026-12-22)
+
+| Id | Finding | Fix | Check |
+|---|---|---|---|
+| K1 | A second Enter added the item: the result sheet opened with Add to tally focused (`autofocus`), and a reviewer added 23 items that way without noticing | A sheet opens with the focus on the sheet itself (named by the item, described by its label, price and notes); nothing in it asks for the focus; Enter there does nothing | K1, R9 |
+| K2 | With a USB or Bluetooth scanner (it types the digits and presses Enter) scanning the next item added the previous one | Characters keyed outside a text box and ended by Enter are a code: the Enter never reaches a button and the code is looked up; the scanned item takes the place of the one on screen, in the same history entry | K2 |
+| K3, K4 | Adding by keyboard must stay quick without a bare second Enter | The first Tab from the open sheet goes to Add to tally; Tab then Enter adds once; a click or tap adds once. Where there is a keyboard and a mouse the sheet says so in one line | K3, K4 |
+| K5 | The volunteer tabs to Add to tally, then scans the next item instead of pressing Enter | Same rule as K2, wherever the focus is, at any scanner speed (4 ms or 60 ms a character) | K5 |
+| K6 | A scan with no sheet open and the focus outside the search box was lost; with the tally open it pressed whatever had the focus | Looked up from the home screen too; the tally, Settings or the walkthrough close first and the item opens (never stacked) | K6 |
+| K7 | Escape and focus return after the change | Escape closes the sheet; the focus returns to what opened it, or the page heading | K7 |
+| Q1, Q3 | A quantity could only be tapped up and down (61 cans, 61 taps), to 99 at most | The quantity is a box to type in (the number pad for a count, the decimal pad for a weight; 22 px type, so iOS does not zoom) between − and +; Add to tally shows the total as it is typed. An emptied box or letters keep the quantity, 0 becomes 1, the most is 999; Enter in the box finishes the number and adds nothing | Q1, Q3, S15 |
+| Q2 | Nothing questioned a slip such as 61 for 6 | More than 25 of one item is asked about before it is added, in the sheet where Add to tally was, with the arithmetic; the focus goes to Cancel, Cancel keeps the sheet and its quantity, changing the quantity takes the question away. 25 is added without a question | Q2 |
+| Q4, Q6 | The same item added twice showed as two lines | An add goes onto the line of the same item at the same price with the same pack choice and price source (found by barcode or by name); the toast says the line's new quantity and Undo restores the earlier one. A different price, or one of a pack against the whole pack, is a second line | Q4, Q6 |
+| Q5, Q9 | A tally line could only be removed | Every line has the same −, box and + (44 px targets at 320 px wide); the line's total, the item count and the tally total follow as a number is typed. A typed change offers Undo; a change from 25 or fewer to more than 25 is asked about under the line first; Remove and its Undo are unchanged | Q5, Q9, S16 |
+| Q7 | Tallies saved by earlier versions; the shared text | Lines without the new fields load and work as they are; the shared text and the totals carry the changed quantities | Q7 |
+| Q8 | A scanner's code typed into a quantity box | Six or more digits ended by Enter in a quantity box are a barcode: the box keeps its number, nothing is added or changed, the item opens | Q8 |
+
 ## Check on a real iPhone before merging
 
 These behaviours depend on iOS itself and cannot be produced in Chromium:
@@ -177,6 +194,13 @@ These behaviours depend on iOS itself and cannot be produced in Chromium:
    header, the list and the search bar stay where they are (F75, S12 to S14).
 6. Scan a small barcode that will not read: the camera zooms in after about 4 seconds and back out 6 seconds later, and
    after a read the camera behind the price is at the normal view. Close the scanner zoomed in, reopen it: normal view (F76).
+7. With VoiceOver on, open an item (scan or search). VoiceOver reads the item's name, its label ("Exact item"), the
+   price and any note, and does not land on Add to tally; a swipe right walks the sheet from its top (K1).
+8. With a Bluetooth barcode scanner paired to the phone (it works as a keyboard), scan an item, then scan a second one
+   without touching the screen. The second item opens and nothing is added to the tally (K2).
+9. Open an item and tap the quantity box. The number pad opens, the page does not zoom or slide, the sheet sits on the
+   keyboard with the box and Add to tally in view, and typing replaces the 1. Do the same on a line low in a long
+   tally (Q1, Q5, S15, S16).
 
 ## Screens
 
