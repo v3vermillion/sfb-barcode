@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from . import store, throttle
-from .wm import Walmart, Throttled
+from .wm import Walmart, Throttled, DailyLimit
 
 STATE = store.ROOT / "state" / "run.json"
 PART_SIZE = 25_000          # items per raw part file (~3-5 MB gz)
@@ -276,7 +276,7 @@ def _hits_left(path, items):
 def _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt):
     """Crawl one cursor (a department, or one child node of a split department) until Walmart reports the end, the
     budget runs out or Walmart throttles. Returns (outcome, last_ckpt); outcome is done | truncated | failed (Walmart
-    answered the first page with 400/404: no such category) | budget | throttled.
+    answered the first page with 400/404: no such category) | budget | throttled | quota (Walmart's daily call limit).
 
     Walmart's paginated listing has been seen to stop early: Home (2026-10-08) got nextPageExist=false on page 1830
     of 31,781 with 6M hits still to come. An end that comes with many hits left is retried once from the cursor
@@ -333,6 +333,10 @@ def _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt):
                 last_ckpt = time.time()
     except Throttled as e:
         outcome = "throttled"; print(f"paused: {e}")
+    except DailyLimit as e:
+        # Walmart's daily call limit (crawler/quota.py): the pages fetched are saved with their cursor, the crawl goes
+        # on when the last 24 hours have room again
+        outcome = "quota"; print(f"paused: {e}")
     finally:
         # Items already fetched are always written together with the cursor that follows them.
         _flush(state, d, buf, unit)
@@ -362,6 +366,9 @@ def _save(state, wm, events=None):
         state["throttle_wait_s"] = int(state.get("throttle_base", 0) + wm.throttle_waited)
         if events is not None:
             _drain(state, wm, events)
+        meter = getattr(wm, "meter", None)
+        if meter is not None:
+            meter.save()          # the call ledger travels with every checkpoint (crawler/quota.py)
     store.write_json(STATE, state)
 
 

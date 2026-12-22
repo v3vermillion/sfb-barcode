@@ -119,6 +119,19 @@ came after fewer requests than a clean minute (an outage, not the cap) costing u
 cap 15% (not below 6) and every 50 successes raise it 10% back towards the starting cap. The job summary prints one pace line per crawl.
 Read a log by hand: `python -m crawler.throttle store/throttle/<run>.events.jsonl --cap <per_min>`.
 
+### Walmart's daily call limit (`walmart_calls` in data/schedule.json, crawler/quota.py)
+
+Walmart's terms allow 5,000 calls a day on the key. The pipeline counts every call it makes (every HTTP attempt, a 429
+or a retry included) in `state/calls.json` on the data-store branch, per UTC hour and kind of work, and stops before
+`per_day - reserve` (4,500) in any `window_hours` (24) in a row; the reserve (500) is left to the app's live check and
+manual probes, which the ledger cannot see. At the limit a crawl or a store-price pass saves what it has and waits; the
+gate's live check, the audit and sizing do not start without room for all of their calls. Nothing is chained and nothing
+alerts: the 30-minute peek reads the ledger and the run summary says "Walmart call limit: N of 4500 ... waits until about
+<time> UTC". `plan=status` prints calls per day for the last 14 days; the file's `days` object holds 45. To change the
+limit, edit `walmart_calls.per_day` or `reserve` (the owner's decision). The Worker's live check is not counted and has
+no daily cap of its own; Cloudflare's dashboard (Workers, sfb-valuation, Metrics, Subrequests by hostname) shows its calls.
+
+
 ### Holds and retries
 A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/categories.json` changes (the candidate's
 `gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else

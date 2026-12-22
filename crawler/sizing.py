@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from . import store
-from .wm import Throttled
+from .wm import Throttled, DailyLimit
 
 ITEMS_PER_PAGE = 200
 FILE = "sizing.json"
@@ -58,7 +58,7 @@ def _size_one(wm, d, stamp):
     rec = {"name": d["name"], "total_pages": None, "first_page_items": 0, "est_items": None, "checked": stamp}
     try:
         page = wm.get(f"/paginated/items?category={quote(str(d['id']))}&soldByWmt=true")
-    except Throttled:
+    except (Throttled, DailyLimit):
         raise
     except Exception as e:  # one bad department must not hide the others
         rec["error"] = f"{type(e).__name__}: {e}"[:300]

@@ -49,6 +49,11 @@ class Workflows(unittest.TestCase):
         self.assertLess(names.index("Resolve cleared alerts"), names.index(step["name"]), "an alert that just cleared is closed first")
         self.assertEqual(d["permissions"].get("issues"), "write")
 
+    def test_the_peek_reads_the_call_ledger_so_a_full_day_costs_no_checkout(self):
+        # 2026-12-22: Walmart's daily call limit (crawler/quota.py); the peek stops a run that has no room for its calls
+        d, _ = _load("pipeline.yml")
+        peek = next(s for s in d["jobs"]["run"]["steps"] if s.get("id") == "peek")
+        self.assertIn("state/calls.json", peek["run"])
 
 
 if __name__ == "__main__":
