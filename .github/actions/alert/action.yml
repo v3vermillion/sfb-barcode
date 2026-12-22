@@ -2,7 +2,8 @@ name: pipeline alert
 description: >-
   One GitHub issue per alert key (label pipeline-alert). mode=open creates the issue "[key] title" or, when it is
   already open, adds the new body as a comment (skipped when the body is unchanged); mode=resolve closes the open
-  issue for each key. Idempotent and never fails the calling job.
+  issue for each key. A new or changed alert starts the automatic repair (repair.yml). Idempotent and never fails the
+  calling job.
 
 inputs:
   key:
@@ -59,6 +60,12 @@ runs:
         set -u
         echo "issue_url=" >> "$GITHUB_OUTPUT"
         warn() { echo "::warning::alert action: $*"; }
+        # A new or changed alert starts the automatic repair (.github/workflows/repair.yml decides what happens; no
+        # person is told unless it is theirs). Needs actions: write in the calling job; without it this only warns.
+        repair() {  # $1 issue number
+          gh workflow run repair.yml -R "$REPO" -f issue="$1" >/dev/null 2>&1 \
+            && echo "repair started for #$1" || warn "could not start the repair for #$1 (actions: write?)"
+        }
 
         if [ -z "${ALERT_KEY//[[:space:],]/}" ]; then
           warn "no alert key given; nothing to do"; exit 0
@@ -126,6 +133,7 @@ runs:
           url="$(gh issue create -R "$REPO" --title "[$key] $title" --body-file "$full" --label "$ALERT_LABEL" 2>/dev/null)"
           if [ -n "$url" ]; then
             echo "opened $url"; echo "issue_url=$url" >> "$GITHUB_OUTPUT"
+            repair "${url##*/}"
           else
             warn "could not open an issue for $key"
           fi
@@ -141,6 +149,7 @@ runs:
         fi
         if gh issue comment "$num" -R "$REPO" --body-file "$full" >/dev/null 2>&1; then
           echo "updated $url"
+          repair "$num"
         else
           warn "could not comment on issue #$num for $key"
         fi

@@ -8,6 +8,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:       # the automatic repair starts it on main after its own merge or revert (those start nothing)
 
 # only the report job (main) writes issues: the jobs that install packages and browsers get a read-only token (audit F-W11-11)
 permissions:
@@ -136,12 +137,13 @@ jobs:
   report:
     # only on main: open or close the tests-failed alert
     needs: [python, app, app-fixture, app-ui]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       issues: write
+      actions: write       # a new alert starts the automatic repair
     steps:
       - uses: actions/checkout@v5
       - name: Alert tests-failed

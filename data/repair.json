@@ -1,0 +1,64 @@
+{
+  "note": "The automatic repair (crawler/repair.py, .github/workflows/repair.yml, docs/DECISIONS.md 2026-12-22). It costs no money: GitHub Actions is free for this repository and Claude Code runs as a session on the owner's Claude plan, started through the scheduled task `routine_id` with the CLAUDE_ROUTINE_TOKEN secret. enabled=false: no session is started and every alert is the owner's again. These limits and paths are the owner's to change, never the repair's.",
+  "enabled": false,
+  "routine_id": "trig_01AZQA2P6u8pTjtfSMTRRLhg",
+  "max_attempts": 2,
+  "runs_per_month": 20,
+  "stale_hours": 6,
+  "check_after_hours": 48,
+  "check_after_hours_max": 336,
+  "revert_window_hours": 72,
+  "worse_kinds": [
+    "tests-failed",
+    "pipeline-failed",
+    "deploy-failed",
+    "deploy-mismatch",
+    "search-gold"
+  ],
+  "max_files": 25,
+  "max_lines": 600,
+  "owner_paths": [
+    ".github/**",
+    "CLAUDE.md",
+    "data/gates.json",
+    "data/categories.json",
+    "data/sentinels.json",
+    "data/store.json",
+    "data/gold-search.json",
+    "data/repair.json",
+    "data/review-criteria.md",
+    "pipeline/**",
+    "crawler/qa.py",
+    "crawler/review.py",
+    "crawler/quota.py",
+    "crawler/repair.py",
+    "crawler/alerts.py",
+    "requirements.txt",
+    "app/package.json",
+    "app/package-lock.json"
+  ],
+  "owner_json_keys": {
+    "data/schedule.json": [
+      "walmart_calls",
+      "alerts"
+    ]
+  },
+  "test_paths": [
+    "tests/**",
+    "app/tests/**",
+    "app/tools/ui-check.mjs",
+    "app/tools/scroll-check.mjs",
+    "app/tools/keyboard-check.mjs",
+    "app/tools/gold.mjs"
+  ],
+  "code_paths": [
+    "crawler/**",
+    "app/public/js/**"
+  ],
+  "watch": {
+    "calls_per_day": 5000,
+    "days": 8,
+    "stopped_hours": 6,
+    "worker_calls_url": ""
+  }
+}

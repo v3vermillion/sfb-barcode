@@ -30,13 +30,25 @@ jobs:
       - name: Re-enable scheduled workflows
         run: |
           set -u
-          for wf in pipeline.yml deploy-app.yml keepalive.yml tests.yml; do
+          for wf in pipeline.yml deploy-app.yml keepalive.yml tests.yml watch.yml; do
             if gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/enable" >/dev/null 2>&1; then
               echo "enabled ${wf}"
             else
               echo "::warning::could not enable ${wf} (missing workflow or insufficient permission)"
             fi
           done
+
+      - name: Start the watch when its own schedule has not fired for eight days
+        run: |
+          set -u
+          last="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/watch.yml/runs" -f per_page=1 --jq '.workflow_runs[0].created_at // empty' 2>/dev/null)" || last=""
+          last_s="$(date -u -d "${last:-1970-01-01}" +%s 2>/dev/null || echo 0)"
+          if [ $(( ($(date -u +%s) - last_s) / 86400 )) -ge 8 ]; then
+            gh workflow run watch.yml -R "$GITHUB_REPOSITORY" -f weekly=true && echo "started watch.yml (last run: ${last:-never})" \
+              || echo "::warning::could not start watch.yml"
+          else
+            echo "watch.yml last ran ${last}; nothing to do"
+          fi
 
       - name: Touch .github/keepalive when the branch has been quiet
         run: |

@@ -34,7 +34,8 @@ class Workflows(unittest.TestCase):
         # audit F-W11-11: the jobs that run pip and npm installs get a read-only token
         d, _ = _load("tests.yml")
         self.assertNotIn("issues", d.get("permissions", {}))
-        self.assertEqual(d["jobs"]["report"].get("permissions"), {"contents": "read", "issues": "write"})
+        # actions: write since 2026-12-22: a new alert starts the automatic repair (owner's decision of that date)
+        self.assertEqual(d["jobs"]["report"].get("permissions"), {"contents": "read", "issues": "write", "actions": "write"})
         for name, job in d["jobs"].items():
             if name != "report":
                 self.assertNotEqual((job.get("permissions") or {}).get("issues"), "write", name)
@@ -48,6 +49,49 @@ class Workflows(unittest.TestCase):
         names = [s.get("name") for s in steps]
         self.assertLess(names.index("Resolve cleared alerts"), names.index(step["name"]), "an alert that just cleared is closed first")
         self.assertEqual(d["permissions"].get("issues"), "write")
+
+    def test_the_repair_workflow_never_runs_a_pull_requests_own_code_and_holds_no_paid_key(self):
+        # owner, 2026-12-22: the repair costs no money, and what may merge is decided by the code on main
+        d, _ = _load("repair.yml")
+        text = (REPO / ".github/workflows/repair.yml").read_text()
+        self.assertEqual(d["permissions"], {"contents": "read"})
+        self.assertNotIn("ANTHROPIC_API_KEY", text, "no paid API key: the session runs on the owner's Claude plan")
+        self.assertNotIn("pull_request_target", text)
+        land = d["jobs"]["land"]
+        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", land["if"])
+        self.assertIn("startsWith(github.event.workflow_run.head_branch, 'claude/repair-')", land["if"])
+        for job in d["jobs"].values():
+            for st in job["steps"]:
+                if str(st.get("uses", "")).startswith("actions/checkout"):
+                    self.assertIn((st.get("with") or {}).get("ref", "main"), ("main",), "only main is ever checked out")
+                self.assertNotIn("${{ github.event", str(st.get("run", "")), "event text reaches the shell through env only")
+        self.assertIn("github.event.comment.user.login == github.repository_owner", d["jobs"]["result"]["if"])
+        self.assertEqual(d["jobs"]["plan"]["concurrency"], {"group": "repair-${{ inputs.issue }}", "cancel-in-progress": False},
+                         "never two for the same problem")
+
+    def test_alerts_start_the_repair_and_every_job_that_raises_one_may(self):
+        action = (REPO / ".github/actions/alert/action.yml").read_text()
+        self.assertIn('gh workflow run repair.yml -R "$REPO" -f issue="$1"', action)
+        self.assertEqual(action.count('repair "'), 2, "on a new alert and on a changed one, not on every unchanged run")
+        for name, job in (("pipeline.yml", None), ("deploy-app.yml", None), ("tests.yml", "report"), ("watch.yml", "watch")):
+            d, _ = _load(name)
+            perms = d["jobs"][job]["permissions"] if job else d["permissions"]
+            self.assertEqual(perms.get("actions"), "write", name)
+
+    def test_the_watch_runs_daily_and_weekly_with_no_ai_and_keepalive_backs_it_up(self):
+        d, on = _load("watch.yml")
+        text = (REPO / ".github/workflows/watch.yml").read_text()
+        self.assertEqual([c["cron"] for c in on["schedule"]], ["38 9 * * *", "52 10 * * 1"])
+        self.assertIn("github.event.schedule == '52 10 * * 1'", text)
+        for word in ("ANTHROPIC", "CLAUDE_", "secrets."):
+            self.assertNotIn(word, text, "a plain check: no key, no AI, it costs nothing")
+        keep = (REPO / ".github/workflows/keepalive.yml").read_text()
+        self.assertIn("gh workflow run watch.yml", keep); self.assertIn("tests.yml watch.yml; do", keep)
+
+    def test_the_test_suites_can_be_started_on_main_after_a_merge_made_with_the_workflow_token(self):
+        d, on = _load("tests.yml")
+        self.assertIn("workflow_dispatch", on)
+        self.assertIn("github.event_name != 'pull_request'", d["jobs"]["report"]["if"])
 
     def test_a_cancelled_test_run_on_main_is_not_a_failed_one(self):
         # 2026-12-22, issue #65: a merge cancelled the suite that was running on main and the report job called that a failure

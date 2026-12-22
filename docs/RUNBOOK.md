@@ -119,6 +119,28 @@ came after fewer requests than a clean minute (an outage, not the cap) costing u
 cap 15% (not below 6) and every 50 successes raise it 10% back towards the starting cap. The job summary prints one pace line per crawl.
 Read a log by hand: `python -m crawler.throttle store/throttle/<run>.events.jsonl --cap <per_min>`.
 
+### The automatic repair
+
+No alert waits for a person unless it is theirs (docs/DECISIONS.md 2026-12-22). A new or changed alert starts
+`repair.yml`; `python -m crawler.repair plan --issue N` decides (run an attempt, wait, revert, mention the owner) and an
+attempt is one Claude Code session on the owner's Claude plan, started through the scheduled task `SFB repair`
+(claude.ai/code/routines). It costs no money. The session opens a pull request from `claude/repair-<issue>-<attempt>`;
+when the test suites finish on it, the `land` job merges it or mentions the owner. `watch.yml` follows up daily and
+looks weekly at Walmart calls per day and at a stopped pipeline.
+
+- Switch: `enabled` in data/repair.json. Off: every alert mentions the owner once, as before.
+- One-time setup by the owner: the secret `CLAUDE_ROUTINE_TOKEN` (claude.ai/code/routines, task `SFB repair`, menu, Edit,
+  Trigger +, API, Generate token; then GitHub, Settings, Secrets and variables, Actions, New repository secret). The
+  token does not expire; Regenerate replaces it.
+- The record: comments by github-actions[bot] on the alert issue that start with `<!-- sfb-repair`. States: started,
+  merged, pr (waiting for the owner), failed, no_change, owner, reverted, mention.
+- What may merge without the owner: `owner_paths`, `owner_json_keys`, `test_paths`, `code_paths`, `max_files`,
+  `max_lines` in data/repair.json. `python -m crawler.repair gate` prints the decision for the working tree.
+- Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that says nothing for `stale_hours`
+  counts as failed.
+- By hand: Actions, repair, Run workflow, issue number. Actions, watch, Run workflow for the weekly look.
+- New alert kinds from the weekly look: `[calls-over-limit]`, `[pipeline-stopped]`.
+
 ### Walmart's daily call limit (`walmart_calls` in data/schedule.json, crawler/quota.py)
 
 Walmart's terms allow 5,000 calls a day on the key. The pipeline counts every call it makes (every HTTP attempt, a 429

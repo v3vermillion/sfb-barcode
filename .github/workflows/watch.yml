@@ -1,0 +1,76 @@
+name: watch
+
+# The no-AI check (owner, 2026-12-22; docs/DECISIONS.md). It costs nothing and starts Claude Code only when it finds
+# something wrong.
+#   every day   follow-up of open alerts: start a repair that was missed or is overdue (crawler/repair.py watch)
+#   Mondays     what no alert covers: Walmart calls above 5,000 on any day of the last eight (the pipeline's ledger
+#               plus the Worker's own count), and a pipeline that has stopped entirely (first switched back on and
+#               started here; an alert only when that does not take)
+# keepalive.yml starts this too when its last run is more than eight days old, in case GitHub drops this schedule.
+
+on:
+  schedule:
+    - cron: "38 9 * * *"     # daily 09:38 UTC: follow-up only
+    - cron: "52 10 * * 1"    # Mondays 10:52 UTC: the weekly look
+  workflow_dispatch:
+    inputs:
+      weekly:
+        description: "also run the weekly look (true | false)"
+        required: true
+        default: "true"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      actions: write         # start repair runs; switch a stopped pipeline back on and start it
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Look
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIVE_CHECK_URL: ${{ vars.LIVE_CHECK_URL }}
+          WEEKLY: ${{ github.event.schedule == '52 10 * * 1' || inputs.weekly == 'true' }}
+        run: |
+          set -u
+          if [ "$WEEKLY" = "true" ]; then python -m crawler.repair watch --weekly; else python -m crawler.repair watch; fi
+      - name: Alert calls-over-limit
+        if: steps.watch.outputs.calls == 'alert'
+        uses: ./.github/actions/alert
+        with:
+          key: calls-over-limit
+          title: Walmart calls passed the daily limit
+          body_file: ${{ runner.temp }}/watch/calls-over-limit.md
+      - name: Resolve calls-over-limit
+        if: steps.watch.outputs.calls == 'clear'
+        uses: ./.github/actions/alert
+        with:
+          mode: resolve
+          key: calls-over-limit
+      - name: Alert pipeline-stopped
+        if: steps.watch.outputs.stopped == 'alert'
+        uses: ./.github/actions/alert
+        with:
+          key: pipeline-stopped
+          title: the pipeline has stopped entirely
+          body_file: ${{ runner.temp }}/watch/pipeline-stopped.md
+      - name: Resolve pipeline-stopped
+        if: steps.watch.outputs.stopped == 'clear'
+        uses: ./.github/actions/alert
+        with:
+          mode: resolve
+          key: pipeline-stopped

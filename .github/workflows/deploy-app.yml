@@ -47,6 +47,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: write       # a new alert starts the automatic repair (.github/actions/alert)
 
 concurrency:
   group: deploy-app
