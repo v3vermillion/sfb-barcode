@@ -141,7 +141,7 @@ function pickListing(items, preferId) {
  *   prefixes: the manifest's barcode company prefixes ({prefix: {store, brand}}); learned: gtin14 -> {key, title, at} | null,
  *   the matches remembered on this phone (a barcode nothing knew, matched by a search by name and added to the tally)
  */
-export async function resolveCode(db, raw, format, { scanned = false, preferId = null, prefixes = null, learned = null } = {}) {
+export async function resolveCode(db, raw, format, { scanned = false, preferId = null, prefixes = null, learned = null, found = null, names = null } = {}) {
   const cls = classifyCode(raw, format, { scanned });
   if (cls.kind === "text") return null;
 
@@ -199,19 +199,39 @@ export async function resolveCode(db, raw, format, { scanned = false, preferId =
     const title = titleOf({ brand: e.brand, name: e.name }) + (e.quantity ? `, ${e.quantity}` : "");   // the brand once
     return { kind: "equivalent", code: cls.digits, gtin, equiv: e, priceCents: e.estCents, unit: "each", title, key: `e:${gtin}`, scanned: cls };
   }
-  // a barcode this phone matched before (a search by name, added to the tally): the same Walmart item, by its own barcode
+  // a barcode this phone matched before (a search by name, added to the tally), a match the shared list spreads, or the
+  // Walmart item the daily lookup found the barcode listed under: the same Walmart item, by its own barcode
   const mem = typeof learned === "function" ? learned(cls.gtin14) : learned?.[cls.gtin14];
+  let hint = null;
   if (mem?.key) {
     const r3 = await db.lookupUpc(mem.key);
     if (r3?.items?.length) {
-      const [item, ...others] = pickListing(r3.items, null);
+      const [item, ...others] = pickListing(r3.items, mem.id || null);
+      // Walmart itself lists the barcode under this item: the exact item, not a volunteer's choice
+      if (mem.listed) return { ...fromItem(item), others, gtin: cls.gtin14, code: cls.digits, scanned: cls, key: `g:${cls.gtin14}`, lookedUp: { src: mem.why || "walmart" } };
       return { ...fromItem(item, { learned: mem }), others, gtin: cls.gtin14, code: cls.digits, scanned: cls, key: `g:${cls.gtin14}` };
     }
+    // the item is not in this phone's list (a department that is not downloaded): its name is still worth showing
+    if (mem.listed && mem.title) hint = { src: mem.why || "walmart", brand: "", name: mem.title, quantity: "" };
   }
+  // a product the daily lookup found in another source (USDA, Open Food Facts): the equivalent value the pipeline worked
+  // out with the rules of the monthly equivalents, priced from a Walmart item named by its barcode
+  const f = typeof found === "function" ? found(cls.gtin14) : found?.[cls.gtin14];
+  if (f?.est > 0) {
+    let basis = null;
+    if (f.basis) { const rb = await db.lookupUpc(Number(f.basis)); basis = rb?.items?.find((i) => String(i.id) === String(f.basisId)) || rb?.items?.[0] || null; }
+    const e = { brand: f.brand, name: f.name, quantity: f.quantity, estCents: f.est, confidence: f.conf, storeTier: !!f.tier, basis, lookedUp: f.src || "other" };
+    const title = titleOf({ brand: e.brand, name: e.name }) + (e.quantity ? `, ${e.quantity}` : "");
+    return { kind: "equivalent", code: cls.digits, gtin: cls.gtin14, equiv: e, priceCents: e.estCents, unit: "each", title, key: `e:${cls.gtin14}`, scanned: cls };
+  }
+  // a source names the product but no value could be made: the name helps the search by name
+  const n = typeof names === "function" ? names(cls.gtin14) : names?.[cls.gtin14];
+  if (n?.name) hint = { src: n.src || "other", brand: n.brand || "", name: n.name, quantity: n.quantity || "" };
   const store = storeOfCode(cls.gtin14, prefixes);
+  const hintTitle = hint ? titleOf({ brand: hint.brand, name: hint.name }) + (hint.quantity ? `, ${hint.quantity}` : "") : "";
   return {
-    kind: "unknown", code: cls.digits, gtin: cls.gtin14, codeType: cls.type, checkOk: cls.checkOk, ...(store ? { store } : {}),
-    title: store ? (store.brand === store.store ? `${store.brand} item` : `${store.brand} item (${store.store})`) : `Barcode ${formatGtin(cls.gtin14)}`, priceCents: null, unit: "each", key: `u:${cls.gtin14}`, scanned: cls,
+    kind: "unknown", code: cls.digits, gtin: cls.gtin14, codeType: cls.type, checkOk: cls.checkOk, ...(store ? { store } : {}), ...(hint ? { hint: { ...hint, title: hintTitle } } : {}),
+    title: hintTitle || (store ? (store.brand === store.store ? `${store.brand} item` : `${store.brand} item (${store.store})`) : `Barcode ${formatGtin(cls.gtin14)}`), priceCents: null, unit: "each", key: `u:${cls.gtin14}`, scanned: cls,
   };
 }
 
@@ -223,16 +243,26 @@ export function liveCheckable(gtin) {
   return /^\d{8,14}$/.test(d) && !(d.length === 12 && d[0] === "2");
 }
 
+/** The name of a lookup source as volunteers read it. */
+const SOURCES = { walmart: "Walmart", list: "Walmart", usda: "USDA FoodData Central", openfacts: "Open Food Facts" };
+export const sourceName = (src) => SOURCES[src] || "a product database";
+
 /** This phone's remembered matches merged with the shared list (the Worker's /v1/learned): a match made on this phone
  *  stays as it is; a shared one fills every other barcode, marked `shared`, and leaves again when the list drops it.
- *  gtin14 -> {key, title, at, shared?}. */
+ *  The shared list holds only what may spread (docs/DECISIONS.md 2026-12-22): a volunteer's match with why it spreads
+ *  (`why`: the source whose product name it agrees with, or "two volunteers"), and the Walmart item the daily lookup
+ *  found a barcode listed under (`kind: "item"`, kept here as `listed`), which is Walmart's own answer and so replaces
+ *  even a match made on this phone. gtin14 -> {key, title, at, shared?, why?, listed?, id?}. */
 export function mergeLearned(local, shared) {
   const out = {};
   for (const [g, m] of Object.entries(local || {})) if (m && m.key && !m.shared) out[g] = m;
   for (const e of Array.isArray(shared) ? shared : []) {
     const gtin = String(e?.gtin || ""), upc = String(e?.upc || "");
-    if (!/^\d{14}$/.test(gtin) || !/^\d{8,14}$/.test(upc) || out[gtin]) continue;
-    out[gtin] = { key: Number(upc), title: String(e.title || "").slice(0, 120), at: Number(e.at) || 0, shared: true };
+    const listed = e?.kind === "item";
+    if (!/^\d{14}$/.test(gtin) || !/^\d{8,14}$/.test(upc) || (out[gtin] && !(listed && !out[gtin].shared))) continue;
+    const at = typeof e.at === "string" ? Date.parse(e.at) || 0 : Number(e.at) || 0;
+    out[gtin] = { key: Number(upc), title: String(e.title || "").slice(0, 120), at, shared: true,
+      ...(typeof e.why === "string" && e.why ? { why: e.why.slice(0, 24) } : {}), ...(listed ? { listed: true, ...(Number(e.id) ? { id: Number(e.id) } : {}) } : {}) };
   }
   return out;
 }
@@ -288,8 +318,11 @@ export function notesFor(res, ctx = {}) {
   }
   if (res.learned) {
     const who = res.learned.shared ? "by a volunteer" : "on this phone";
-    notes.push({ tone: "equiv", text: `This barcode is not in the price list. It was matched to this Walmart item ${who}${res.learned.at ? ` on ${new Date(res.learned.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""} by a search by name. If this is not the right item, search by name again.` });
+    // why a shared match is shown here: a second volunteer made the same one, or it agrees with the product's name on file
+    const why = !res.learned.shared || !res.learned.why ? "" : res.learned.why === "two volunteers" ? " A second volunteer made the same match." : ` It agrees with the product name ${sourceName(res.learned.why)} has for this barcode.`;
+    notes.push({ tone: "equiv", text: `This barcode is not in the price list. It was matched to this Walmart item ${who}${res.learned.at ? ` on ${new Date(res.learned.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""} by a search by name.${why} If this is not the right item, search by name again.` });
   }
+  if (res.lookedUp) notes.push({ tone: "equiv", text: "This barcode is not in the price list under its own number. Walmart lists it under this item, found by the daily lookup of barcodes volunteers scanned." });
   if (res.kind === "closest" && !res.learned && (res.dropped?.length || !res.otherBrand)) {
     notes.push({ tone: "warn", text: `No item matched every word of “${res.query}”${res.dropped?.length ? `; “${res.dropped.join(" ")}” was ignored` : ""}. Check the type and size against the donated item.` });
   }
@@ -301,7 +334,8 @@ export function notesFor(res, ctx = {}) {
     const e = res.equiv;
     notes.push({ tone: "equiv", text: `Not sold at Walmart. Valued at the price of the closest Walmart equivalent by type and size (${e.confidence === "high" ? "close match" : e.confidence === "medium" ? "fair match" : e.confidence === "rough" ? "rough estimate" : "rough match"}).` });
     if (e.storeTier) notes.push({ tone: "equiv", text: "A store brand: valued at about half the comparable national brand's price, the way Walmart's own brands are priced." });
-    if (!e.basis) notes.push({ tone: "warn", text: "The Walmart item this estimate was based on is no longer listed, so the value is approximate." });
+    if (e.lookedUp) notes.push({ tone: "", text: `Named by ${sourceName(e.lookedUp)}; found by the daily lookup of barcodes volunteers scanned.` });
+    else if (!e.basis) notes.push({ tone: "warn", text: "The Walmart item this estimate was based on is no longer listed, so the value is approximate." });
   }
   if (res.kind === "store-label") {
     // the price line already says the scale printed it; a note appears only when the label needs a second look
@@ -320,7 +354,11 @@ export function notesFor(res, ctx = {}) {
     else if (res.badDigits && String(res.code).length === 11) notes.push({ tone: "warn", text: "This label's price digits fail their check, so no price can be read from it. Re-enter all 12 digits under the barcode, or search by name." });   // 11 typed digits have no check digit to fail (audit W8-03)
     else if (res.badDigits) notes.push({ tone: "warn", text: "This label failed its check-digit test, so no price can be read from it. Re-enter the number under the barcode, or search by name." });
     else if (res.noPrice) notes.push({ tone: "warn", text: "This label has no encoded price and is not in the price list. Use the price printed on the label, or search by name." });
-    else if (res.store) {
+    else if (res.hint) {
+      // the daily lookup found a name for the barcode but could not value it (docs/DECISIONS.md 2026-12-22)
+      notes.push({ tone: "equiv", text: `${sourceName(res.hint.src)} lists this barcode as “${res.hint.title}”, but no price is on file for it. Search by that name and size; this phone remembers the match for the next scan.` });
+      if (res.checkOk === false) notes.push({ tone: "warn", text: "The check digit does not match, so a digit may have been mistyped." });
+    } else if (res.store) {
       notes.push({ tone: "equiv", text: `This barcode belongs to ${res.store.brand === res.store.store ? `${res.store.store}'s own brand` : `${res.store.store}'s ${res.store.brand} brand`}, which Walmart does not sell, and it is not on file. Search by name to value it at Walmart's own-brand equivalent; this phone remembers the match for the next scan.` });
       if (res.checkOk === false) notes.push({ tone: "warn", text: "The check digit does not match, so a digit may have been mistyped." });
     } else {

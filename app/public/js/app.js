@@ -5,6 +5,7 @@ import { DbClient } from "./db-client.js";
 import { classifyCode, formatGtin } from "./barcode.js";
 import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
+import { reportable, cleanState, noteUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared } from "./unknown.js";   // barcodes found nowhere, and what the daily lookup found
 import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
 import { priceDateOf, priceDatesOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
 import { connectionInfo, reportsWifi } from "./db-client.js";   // what the browser says about the connection (the download choice)
@@ -44,7 +45,21 @@ const LEARNED_KEY = "sfb.learned.v1", LEARNED_MAX = 500, LEARN_WINDOW_MS = 10 * 
 let learned = readJson(LEARNED_KEY, {});
 if (!learned || typeof learned !== "object" || Array.isArray(learned)) learned = {};
 const learnedFor = (gtin) => learned[gtin] || null;
-const resolveOpts = (o = {}) => ({ ...o, prefixes: db.manifest?.prefixes || null, learned: learnedFor });
+// what the daily lookup found for barcodes volunteers scanned (the Worker's list, replaced whole at every sync):
+// equivalents by barcode, product names by barcode, and the list's version so an unchanged list is not sent again
+const FOUND_KEY = "sfb.found.v1";
+let shared = readJson(FOUND_KEY, {});
+if (!shared || typeof shared !== "object" || Array.isArray(shared)) shared = {};
+const resolveOpts = (o = {}) => ({ ...o, prefixes: db.manifest?.prefixes || null, learned: learnedFor, found: (g) => shared.found?.[g] || null, names: (g) => shared.names?.[g] || null });
+// A random number made once and kept on this phone (Reset app data removes it). It is never sent: a match carries a
+// tag worked out from it and the barcode (unknown.js deviceTag), so the service can tell that two matches of one
+// barcode came from two phones without knowing which phones.
+const DEVICE_KEY = "sfb.device.v1";
+function deviceId() {
+  let id = readJson(DEVICE_KEY, "");
+  if (!/^[0-9a-f]{32}$/.test(String(id))) { try { id = newDeviceId(); } catch { return ""; } writeJson(DEVICE_KEY, id); }
+  return id;
+}
 function rememberMatch(gtin, item) {
   if (!gtin || !item?.upc) return;
   learned[gtin] = { key: Number(item.upc), title: titleOf(item), at: Date.now() };
@@ -53,26 +68,59 @@ function rememberMatch(gtin, item) {
   shareMatch(gtin, item);
 }
 // Shared between phones through the pipeline Worker (/v1/learned, pipeline/src/index.js): a match one volunteer makes is
-// posted, and every phone fetches the list when it starts, comes online or returns to the foreground (at most every
-// LEARNED_SYNC_MS). Offline, or without a live-check URL, this phone's own matches work as before.
+// posted as this phone's vote. This phone uses it at once; the other phones get it only once it is confirmed (it agrees
+// with the product's name from Walmart, USDA or Open Food Facts, or a second phone made the same match:
+// docs/DECISIONS.md 2026-12-22). Every phone fetches the list of what may spread, with what the daily lookup found for
+// scanned barcodes, when it starts, comes online or returns to the foreground (at most every LEARNED_SYNC_MS). Offline,
+// or without a live-check URL, this phone's own matches work as before.
 const LEARNED_SYNC_MS = 15 * 60 * 1000;
 let learnedSyncedAt = 0;
-function shareMatch(gtin, item, forget = false) {
+async function shareMatch(gtin, item, forget = false) {
   if (!LIVE_URL || !navigator.onLine || !gtin || !item?.upc) return;
+  const tag = await deviceTag(deviceId(), gtin).catch(() => "");
   fetch(`${LIVE_URL}/v1/learned`, { method: "POST", headers: { "content-type": "application/json" }, keepalive: true,
-    body: JSON.stringify({ gtin, upc: String(item.upc), title: titleOf(item), ...(forget ? { forget: true } : {}) }) }).catch(() => {});
+    body: JSON.stringify({ gtin, upc: String(item.upc), title: titleOf(item), ...(tag ? { tag } : {}), ...(forget ? { forget: true } : {}) }) }).catch(() => {});
 }
 async function syncLearned(force = false) {
   if (!LIVE_URL || !navigator.onLine || (!force && Date.now() - learnedSyncedAt < LEARNED_SYNC_MS)) return;
   learnedSyncedAt = Date.now();
+  flushUnknown();
   try {
-    const r = await fetch(`${LIVE_URL}/v1/learned`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const v = Number.isInteger(shared.version) ? `?v=${shared.version}` : "";
+    const r = await fetch(`${LIVE_URL}/v1/learned${v}`, { headers: { accept: "application/json" }, cache: "no-store" });
     if (!r.ok) return;
     const d = await r.json();
-    if (!Array.isArray(d?.learned)) return;
-    learned = mergeLearned(learned, d.learned);
+    if (d?.same || !Array.isArray(d?.learned)) return;      // the list this phone already holds
+    const got = splitShared(d);
+    learned = mergeLearned(learned, got.matches);
     writeJson(LEARNED_KEY, learned);
+    shared = { version: Number.isInteger(d.version) ? d.version : null, found: got.found, names: got.names };
+    writeJson(FOUND_KEY, shared);
   } catch { /* the Worker is unreachable: this phone's own matches still work */ }
+}
+// A barcode found nowhere (not in the price list, no match on this phone or from the shared list, and the live check did
+// not find it) is sent to the Worker, the number only, at most once a day from this phone; offline it waits in
+// localStorage and goes with the next sync (unknown.js). The pipeline looks the numbers up once a day and what it finds
+// comes back in the list above.
+const UNKNOWN_KEY = "sfb.unknown.v1";
+let unknownBusy = false;
+function reportUnknown(res) {
+  if (!LIVE_URL || !reportable(res)) return;
+  const before = cleanState(readJson(UNKNOWN_KEY, {}));
+  const after = noteUnknown(before, res.gtin);
+  if (after.queue.length !== before.queue.length || Object.keys(after.sent).length !== Object.keys(before.sent).length) writeJson(UNKNOWN_KEY, after);
+  flushUnknown();
+}
+async function flushUnknown() {
+  if (!LIVE_URL || !navigator.onLine || unknownBusy) return;
+  const gtins = nextBatch(readJson(UNKNOWN_KEY, {}));
+  if (!gtins.length) return;
+  unknownBusy = true;
+  try {
+    const r = await fetch(`${LIVE_URL}/v1/unknown`, { method: "POST", headers: { "content-type": "application/json" }, keepalive: true, body: JSON.stringify({ gtins }) });
+    // taken, or refused as not barcodes: either way these numbers are done for today; a busy or failing service keeps them waiting
+    if (r.ok || r.status === 400) writeJson(UNKNOWN_KEY, markSent(readJson(UNKNOWN_KEY, {}), gtins));
+  } catch { /* offline after all: they wait */ } finally { unknownBusy = false; }
 }
 
 const perf = { boot: { start: performance.now() }, keystrokes: [], scans: [], opens: [] };
@@ -772,6 +820,7 @@ window.addEventListener("storage", (e) => {
   if (e.key === TALLY_KEY || e.key === null) { tally = readJson(TALLY_KEY, []); renderTallyPill(); refreshTally(); }
   if (e.key === RECENT_KEY || e.key === null) { recent = readJson(RECENT_KEY, []); renderRecent(); }
   if (e.key === LEARNED_KEY || e.key === null) { const l = readJson(LEARNED_KEY, {}); learned = l && typeof l === "object" && !Array.isArray(l) ? l : {}; }
+  if (e.key === FOUND_KEY || e.key === null) { const f = readJson(FOUND_KEY, {}); shared = f && typeof f === "object" && !Array.isArray(f) ? f : {}; }
 });
 window.addEventListener("offline", () => {
   renderStatus(); renderStale();
@@ -1227,7 +1276,8 @@ function openResolution(res, { source = "search" } = {}) {
   pushRecent(res);
   requestAnimationFrame(() => perf.opens.push({ kind: res.kind, source, ms: Math.round((performance.now() - t0) * 10) / 10 }));
   if (res.priceCents != null) haptic(8);
-  liveCheck(res).catch(() => {});
+  // found nowhere, and the live check did not find it either (or could not be asked): the number is sent for the daily lookup
+  liveCheck(res).then((out) => { if (out !== "found") reportUnknown(res); }, () => reportUnknown(res));
   loadSizes(res).catch(() => {});
 }
 function rerenderSheet(res) {
@@ -1414,9 +1464,11 @@ for (const dlg of [el.tallySheet, el.settings]) {
 // ------------------------------------------------------------------ live Walmart check (public, rate-limited Worker route; no token in the client)
 const liveSource = (j) => (j?.priceSource === "store" ? storeLabel() : "Walmart.com");
 async function liveCheck(res) {
+  // resolves to "found" when Walmart answered with a listing, "none" when it has none, "off" when no check was made
+  // (switched off, offline, nothing to check) and "unavailable" when the check failed
   const row = el.sheet.querySelector(".live-row");
-  if (!row || !LIVE_URL || !prefs.live || !res.gtin) return;
-  if (!navigator.onLine) { row.hidden = false; row.dataset.state = "off"; row.innerHTML = `${icon("wifi-off")}<span>Offline. Showing the saved price.</span>`; return; }
+  if (!row || !LIVE_URL || !prefs.live || !res.gtin) return "off";
+  if (!navigator.onLine) { row.hidden = false; row.dataset.state = "off"; row.innerHTML = `${icon("wifi-off")}<span>Offline. Showing the saved price.</span>`; return "off"; }
   row.hidden = false; row.dataset.state = "checking";
   row.innerHTML = `${icon("refresh")}<span>Checking the current Walmart price…</span>`;
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 8000);
@@ -1424,14 +1476,15 @@ async function liveCheck(res) {
   try {
     const r = await fetch(`${LIVE_URL}/v1/price/${res.gtin}`, { signal: ctrl.signal, headers: { accept: "application/json" }, cache: "no-store" });
     clearTimeout(timer);
-    if (state.sheetRes !== res || !el.sheet.open) return;
-    if (r.status === 429) { row.dataset.state = "error"; row.innerHTML = `${icon("info")}<span>Live price check unavailable. Showing the saved price.</span>`; return; }
-    const j = await r.json().catch(() => null);
-    if (r.status >= 500 || !j) { unavailable(); return; }
+    const j = r.status === 429 ? null : await r.json().catch(() => null);
+    // the sheet was closed or moved on meanwhile: nothing is drawn, but what Walmart said still counts
+    if (state.sheetRes !== res || !el.sheet.open) return r.ok && j?.ok ? "found" : j?.reason === "not found" || j?.reason === "not sold by walmart" ? "none" : "unavailable";
+    if (r.status === 429) { row.dataset.state = "error"; row.innerHTML = `${icon("info")}<span>Live price check unavailable. Showing the saved price.</span>`; return "unavailable"; }
+    if (r.status >= 500 || !j) { unavailable(); return "unavailable"; }
     if (!r.ok || !j.ok) {
-      if (j?.reason === "not found" || j?.reason === "not sold by walmart") { row.dataset.state = "none"; row.innerHTML = `${icon("info")}<span>Walmart.com has no current price for this barcode.</span>`; }
-      else unavailable();
-      return;
+      if (j?.reason === "not found" || j?.reason === "not sold by walmart") { row.dataset.state = "none"; row.innerHTML = `${icon("info")}<span>Walmart.com has no current price for this barcode.</span>`; return "none"; }
+      unavailable();
+      return "unavailable";
     }
     // several listings can share a barcode: compare with the one on screen when the route lists them, else with a plain
     // listing before a "(N pack)" bundle; a bundle's price is read as its count times one unit (resolve.liveUnitCents)
@@ -1446,7 +1499,7 @@ async function liveCheck(res) {
     if (verdict !== "ok") {
       row.dataset.state = "none";
       row.innerHTML = `${icon("info")}<span>${esc(src)} currently lists <b>${money(live)}</b>, which ${verdict === "far" ? "differs widely from the saved price" : "is outside the range this price list covers"}. ${res.kind === "unknown" ? "Search by name instead." : "The saved price is kept."}</span>`;
-      return;
+      return "none";
     }
     if (res.kind === "unknown") {
       // the saved database didn't know it, Walmart does: show the live listing as the result
@@ -1456,7 +1509,7 @@ async function liveCheck(res) {
       rerenderSheet(lr);
       const r2 = el.sheet.querySelector(".live-row"); if (r2) { r2.hidden = false; r2.dataset.state = "ok"; r2.innerHTML = `${icon("bolt")}<span>Found at ${esc(src)}, checked ${when}${j.stock ? ` · ${esc(j.stock)}` : ""}</span>`; }
       pushRecent(lr); haptic(8);
-      return;
+      return "found";
     }
     const diff = live - res.priceCents;
     row.dataset.state = "ok";
@@ -1474,10 +1527,12 @@ async function liveCheck(res) {
         row.innerHTML = `${icon("check")}<span>Using the ${esc(src)} price, <b>${money(live)}</b></span>`;
       });
     }
+    return "found";
   } catch {
     clearTimeout(timer);
-    if (state.sheetRes !== res) return;
+    if (state.sheetRes !== res) return "unavailable";
     unavailable();
+    return "unavailable";
   }
 }
 
@@ -1911,7 +1966,7 @@ el.settings.addEventListener("click", async (e) => {
   else if (act === "reset-no") { refreshSettings(); el.settings.querySelector("[data-act=reset]")?.focus({ preventScroll: true }); }
   else if (act === "reset-yes") {
     await db.reset(); tally = []; recent = []; learned = {};
-    for (const k of [TALLY_KEY, RECENT_KEY, PREFS_KEY, TOUR_KEY, LEARNED_KEY]) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
+    for (const k of [TALLY_KEY, RECENT_KEY, PREFS_KEY, TOUR_KEY, LEARNED_KEY, FOUND_KEY, UNKNOWN_KEY, DEVICE_KEY]) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
     location.reload();   // the app shell stays cached, so this works offline too
   }
 });

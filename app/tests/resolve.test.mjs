@@ -302,3 +302,67 @@ test("the phone keeps its own newest matches; shared ones never push them out (a
   assert.ok(!kept["10000000000000"] && !kept["10000000000002"] && kept["10000000000003"], "the oldest own matches go first");
   assert.ok(kept["90000000000001"], "a shared match is left alone");
 });
+
+// ---------------------------------------------------------------- what the daily lookup found (docs/DECISIONS.md 2026-12-22)
+test("a barcode Walmart lists under an item of the price list is that exact item, even over this phone's own match", async () => {
+  const own = { "00096619261574": { key: 4252614, title: "own choice", at: 5 } };
+  const merged = mergeLearned(own, [{ gtin: "00096619261574", kind: "item", upc: "00078742054261", id: 1, title: "Great Value Golden Sweet Whole Kernel Corn", why: "walmart", at: "2026-12-22" }]);
+  assert.deepEqual(merged["00096619261574"], { key: 78742054261, title: "Great Value Golden Sweet Whole Kernel Corn", at: Date.parse("2026-12-22"), shared: true, why: "walmart", listed: true, id: 1 });
+  const db = mkDb();
+  const r = await resolveCode(db, "096619261574", undefined, { learned: merged });
+  assert.equal(r.kind, "exact"); assert.equal(r.item.id, 1); assert.equal(r.gtin, "00096619261574"); assert.equal(r.learned, undefined);
+  const note = notesFor(r).map((n) => n.text).join(" ");
+  assert.match(note, /Walmart lists it under this item, found by the daily lookup/); assert.doesNotMatch(note, /by a volunteer|on this phone/);
+  // a volunteer's shared match never replaces this phone's own
+  assert.equal(mergeLearned(own, [{ gtin: "00096619261574", kind: "match", upc: "00078742054261", title: "x", why: "usda", at: 9 }])["00096619261574"].key, 4252614);
+  // when the list drops the answer, the phone has no match left for it (Walmart's answer had replaced it)
+  assert.deepEqual(mergeLearned(merged, []), {});
+  // the item is not on this phone (its department is not downloaded): its name is shown as a hint, never a price
+  const away = await resolveCode(db, "096619261574", undefined, { learned: { "00096619261574": { key: 999, title: "LEGO Classic Bricks", at: 1, shared: true, listed: true, why: "walmart" } } });
+  assert.equal(away.kind, "unknown"); assert.equal(away.title, "LEGO Classic Bricks"); assert.equal(away.priceCents, null);
+  assert.match(notesFor(away).map((n) => n.text).join(" "), /Walmart lists this barcode as “LEGO Classic Bricks”, but no price is on file/);
+});
+
+test("a shared match says why it spread", async () => {
+  const db = mkDb();
+  const by = (why) => mergeLearned({}, [{ gtin: "00096619000027", kind: "match", upc: "0078742054261", title: "Corn", why, at: Date.UTC(2026, 11, 20) }]);
+  const usda = await resolveCode(db, "096619000027", undefined, { learned: by("usda") });
+  assert.equal(usda.kind, "closest"); assert.equal(usda.learned.why, "usda");
+  assert.match(notesFor(usda).map((n) => n.text).join(" "), /matched to this Walmart item by a volunteer on Dec \d+ by a search by name\. It agrees with the product name USDA FoodData Central has for this barcode\./);
+  const two = await resolveCode(db, "096619000027", undefined, { learned: by("two volunteers") });
+  assert.match(notesFor(two).map((n) => n.text).join(" "), /A second volunteer made the same match\./);
+  const off = await resolveCode(db, "096619000027", undefined, { learned: by("openfacts") });
+  assert.match(notesFor(off).map((n) => n.text).join(" "), /Open Food Facts has for this barcode/);
+});
+
+test("a product another source names is shown at the equivalent the lookup worked out, priced from a Walmart item by its barcode", async () => {
+  const db = mkDb();
+  const found = { "04099100012347": { src: "usda", brand: "Clancy's", name: "Baked Potato Crisps", quantity: "6 oz", est: 189, conf: "medium", tier: true, basis: "00078742054261", basisId: 1, at: "2026-12-22" } };
+  const r = await resolveCode(db, "4099100012347", undefined, { prefixes: PREFIXES, found });
+  assert.equal(r.kind, "equivalent"); assert.equal(r.priceCents, 189); assert.equal(r.title, "Clancy's Baked Potato Crisps, 6 oz"); assert.equal(r.key, "e:04099100012347");
+  assert.equal(r.equiv.basis.id, 1, "the basis is the listing the pipeline named"); assert.equal(r.equiv.storeTier, true); assert.equal(r.equiv.confidence, "medium");
+  const note = notesFor(r).map((n) => n.text).join(" ");
+  assert.match(note, /Not sold at Walmart\. Valued at the price of the closest Walmart equivalent by type and size \(fair match\)/);
+  assert.match(note, /Named by USDA FoodData Central; found by the daily lookup/); assert.match(note, /A store brand/);
+  // the basis item is not on this phone: the value stands, without the "no longer listed" warning of a monthly equivalent
+  const noBasis = await resolveCode(db, "4099100012347", undefined, { found: (g) => ({ ...found[g], basis: "00000000000999" }) });
+  assert.equal(noBasis.kind, "equivalent"); assert.equal(noBasis.equiv.basis, null);
+  assert.doesNotMatch(notesFor(noBasis).map((n) => n.text).join(" "), /no longer listed/);
+  // order: the price list, then the phone's monthly equivalents, then a match, then what the lookup found
+  assert.equal((await resolveCode(db, "078742054261", undefined, { found: { "00078742054261": found["04099100012347"] } })).kind, "exact");
+  assert.equal((await resolveCode(db, "4099100000000", undefined, { found: { "04099100000000": found["04099100012347"] } })).priceCents, 198, "the monthly equivalent on the phone");
+  const mine = await resolveCode(db, "4099100012347", undefined, { found, learned: { "04099100012347": { key: 78742054261, title: "Corn", at: 1 } } });
+  assert.equal(mine.kind, "closest", "the phone's own match is used at once and stays");
+});
+
+test("a product a source can only name is a hint on the unknown sheet", async () => {
+  const db = mkDb();
+  const names = { "04099100012347": { src: "openfacts", brand: "Clancy's", name: "Kettle Chips", quantity: "" } };
+  const r = await resolveCode(db, "4099100012347", undefined, { prefixes: PREFIXES, names });
+  assert.equal(r.kind, "unknown"); assert.equal(r.priceCents, null); assert.equal(r.title, "Clancy's Kettle Chips"); assert.equal(r.hint.src, "openfacts");
+  const notes = notesFor(r).map((n) => n.text);
+  assert.match(notes[0], /Open Food Facts lists this barcode as “Clancy's Kettle Chips”, but no price is on file for it\. Search by that name and size/);
+  assert.equal(notes.filter((t) => /not in the price list and has no equivalent on file|which Walmart does not sell, and it is not on file/.test(t)).length, 0, "one note, not two");
+  const plain = await resolveCode(db, "4099100012347", undefined, { names: () => null });
+  assert.equal(plain.hint, undefined); assert.match(plain.title, /^Barcode /);
+});
