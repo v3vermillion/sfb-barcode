@@ -28,6 +28,8 @@ jobs:
       - run: pip install -q -r requirements.txt pyyaml
       - name: Crawler tests
         run: python -m unittest discover tests -v
+      - name: Crawler tests with the clock moved 400 days ahead (no test may depend on today's date)
+        run: python tests/later_clock.py 400
       - name: Workflow and action files parse
         run: |
           set -u

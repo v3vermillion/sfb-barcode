@@ -390,6 +390,10 @@ class PlanBase(unittest.TestCase):
         self.root = self.store.ROOT
         self.wm = FakeWM()
         p = mock.patch.object(ci, "_wm", lambda: self.wm); p.start(); self.addCleanup(p.stop)
+        # the fixtures are dated relative to NOW (sizing(1) is "sized yesterday"), so every plan runs at NOW: read from the
+        # wall clock, a sizing file written by a test turned 30 days old on 2026-11-06 and five tests began to fail on a
+        # date, not on a change (issue #61). A test that needs another time patches ci.utcnow itself.
+        p = mock.patch.object(ci, "utcnow", lambda: NOW); p.start(); self.addCleanup(p.stop)
         self.fetched = []                     # the Open Facts download is never made by a test
         p = mock.patch.object(ci.identify, "fetch", lambda: self.fetched.append(True)); p.start(); self.addCleanup(p.stop)
         self.depts = [str(d["id"]) for d in self.store.config()["departments"]]
