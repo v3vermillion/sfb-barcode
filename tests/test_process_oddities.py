@@ -1,11 +1,13 @@
-"""Decision of 2026-12-22, the owner's data oddities traced to their source: a carried-over row is judged by today's
-listing rules ("RAGU'" by RAGÚ at $19.49), and a size Walmart's size field gives in fl oz is ounces in an aisle sold by
-weight (canned green beans)."""
+"""Decision of 2026-12-22, the owner's five data oddities traced to their source: a carried-over row is judged by today's
+listing rules ("RAGU'" by RAGÚ at $19.49), a size Walmart's size field gives in fl oz is ounces in an aisle sold by weight
+(canned green beans), and a listing Walmart no longer sells, priced far above the other listings of its own line, is not
+shown as that item's price ("Great Value Fruit Cocktail, 30 oz" at $21.55)."""
 import importlib, os, shutil, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
 VEG = "Home Page/Food/Pantry/Canned goods/Canned vegetables"
+FRUIT = "Home Page/Food/Pantry/Canned goods/Canned fruit"
 
 
 def prev(i, name, price, brand="Great Value", size=None, unit=None, pack=1, dept="Food", path=VEG, cat="6", stock="Available",
@@ -162,6 +164,56 @@ class AisleUnits(Base):
         self.assertEqual(self.process.relabel_aisle_units(rows, {"Food"})["rows"], 1)
         self.assertEqual(self.process.relabel_aisle_units(self.aisle(20, path=deep) + [self.field(7, "Libby's Whole Green Beans", path=deep)],
                                                           {"Food"})["rows"], 0, "fewer than 50 sized names anywhere: no verdict")
+
+
+class Build(Base):
+    def build(self, published):
+        run = "run-x"
+        self.store.write_json(self.tmp / "state" / "run.json", {"run_id": run, "plan": "refresh", "status": "crawled",
+                              "departments": [{"id": "1115193", "name": "Household Essentials", "status": "done"}]})
+        self.store.write_jsonl_gz(self.tmp / "raw" / run / "1115193" / "part-0001.jsonl.gz", [
+            {"itemId": 1, "upc": "013700433856", "name": "Hefty Ultra Strong 13 Gallon Trash Bags, 40 Bags", "brandName": "Hefty", "salePrice": 10.52,
+             "marketplace": False, "stock": "Available", "categoryPath": "Home Page/Household Essentials/Paper & Plastic/Trash Bags"}])
+        self.store.write_jsonl_gz(self.tmp / "build" / "published" / "items.jsonl.gz", published)
+        stats = self.process.build()
+        return {r["id"]: r for r in self.store.iter_jsonl_gz(self.tmp / "build" / "candidate" / "items.jsonl.gz")}, stats
+
+    def test_the_owner_s_rows_through_a_build_that_only_carries_them_over(self):
+        # the line as published: every listing out of stock online, the October shelf prices past their age limit
+        cocktail = [prev(i, name, price, size=size, unit="oz", path=FRUIT, stock="Not available", flags=["carried_over"]) for i, name, price, size in (
+            (10315436, "Great Value Fruit Cocktail in Heavy Syrup, 30 oz", 2.78, 30.0), (10315492, "Great Value Fruit Cocktail in Heavy Syrup, 15.25 oz", 1.08, 15.25),
+            (10415642, "Great Value No Sugar Added Fruit Cocktail in Water, 14.5 oz", 1.72, 14.5), (10451003, "Great Value Fruit Cocktail in Juice, 15 oz", 1.78, 15.0))]
+        odd = prev(663086260, "Great Value Fruit Cocktail, 30 oz", 21.55, size=30.0, unit="oz", path=FRUIT, stock="Not available", flags=["carried_over"])
+        ragu = prev(26923478, "RAGU'", 19.49, brand="RAGÚ", path="Home Page/Food/Pantry/Bulk food/Institutional Food", cat="7",
+                    stock="Not available", flags=["no_size", "carried_over"])
+        beans = prev(10312181, "Libby's Whole Green Beans", 1.52, brand="Libby's", size=14.5, unit="fl oz", size_src="size_field", flags=["carried_over"])
+        shelf = [prev(1000 + i, f"Del Monte Cut Green Beans {i}, 14.5 oz Can", 1.28, brand="Del Monte", size=14.5, unit="oz") for i in range(55)]
+        coop = prev(30, "Backyard Chicken Coop with Nesting Box, Wooden Hen House", 219.99, brand="ANPPORT", dept="Pets",
+                    path="Home Page/Pets/Farm Animals/Chicken Supplies", cat="19")
+        rows, stats = self.build(cocktail + [odd, ragu, beans, coop] + shelf)
+
+        r = rows[663086260]                                   # the case price is not shown as the can's
+        self.assertTrue(r["price_withheld"]); self.assertEqual(r["price"], 21.55); self.assertIn("price_withheld", r["flags"])
+        self.assertTrue(2.0 <= r["equiv"]["price"] <= 4.0, "valued from the cans of its line: the 30 oz can is $2.78")
+        self.assertTrue(all(not rows[c["id"]].get("price_withheld") for c in cocktail))
+        self.assertEqual({k: stats["line_outliers"][k] for k in ("rows", "withheld", "pack_resolved", "suspect", "current_left")},
+                         {"rows": 1, "withheld": 1, "pack_resolved": 0, "suspect": 0, "current_left": 0})
+        self.assertEqual(stats["line_outliers"]["examples"][0]["id"], 663086260)
+
+        r = rows[26923478]                                    # the brand alone: barcode only, out of typed search
+        self.assertIn("placeholder", r["flags"]); self.assertEqual(r["listed_name"], "RAGU'"); self.assertNotEqual(r["name"], "RAGU'")
+        self.assertEqual(r["flags"].count("carried_over"), 1, "flagged once however many builds carry it"); self.assertEqual(r["price"], 19.49)
+
+        r = rows[10312181]                                    # a can of beans is sized by weight
+        self.assertEqual((r["size"], r["unit"], r["base_unit"]), (14.5, "oz", "oz")); self.assertIn("unit_by_aisle", r["flags"])
+        self.assertEqual((stats["aisle_units"]["rows"], stats["aisle_units"]["flagged"]), (1, 1))
+
+        self.assertNotIn(30, rows)                            # above the $150 ceiling set after its crawl
+        self.assertEqual(stats["rejects_by_department"]["Pets"], {"consumable_over_cap": 1})
+        self.assertEqual(stats["carried_rejudged"], {"carried": 63, "judged": True, "changed": 2, "reasons": {"consumable_over_cap": 1, "placeholder": 1}})
+        self.assertEqual(stats["carried_over"], 62); self.assertEqual(stats["rules_hash"], self.process.rules_hash())
+        for k in ("_kind", "_durable", "_why", "pack_options"):
+            self.assertFalse(any(k in x for x in rows.values()), k)
 
 
 if __name__ == "__main__":

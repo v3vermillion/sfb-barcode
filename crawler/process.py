@@ -188,6 +188,9 @@ def build():
     # a listing priced far above the item's own in-stock siblings (the other flavours of one product line) is a stale
     # listing, withheld and valued from a sibling below; after pack resolution, so a case the name supports stays a case
     valuation.withhold_sibling_outliers(rows.values())
+    # then a listing Walmart no longer sells, far above the other listings of its own line per unit: read as the pack its
+    # name states, flagged as a likely multipack, or withheld when the name reads as one unit (2026-12-22)
+    line_stats = valuation.apply_line_outliers(rows.values(), consumable_depts)
     valuation.withhold_kind_outliers(rows.values())        # then far above the same kind of item (the broader family)
     raw_share, unit_priced, outliers = unit_outlier_stats(rows.values(), group_min)
     for o in outliers:
@@ -238,7 +241,7 @@ def build():
         "store_prices": {"rows": store_priced, "store": (storeprice.config() or {}).get("name")},
         "family_prices": {"rows": family_rows, "lines": family_lines,
                           "rule": "an out-of-stock variant takes the price at least 3 in-stock variants of its line agree on"},
-        "aisle_units": aisle_units,
+        "line_outliers": line_stats, "aisle_units": aisle_units,
         "rules_hash": rules,
         "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k != "placeholder"), "judged": rejudge,
                              "changed": sum(rejudged.values()), "reasons": {k: v for k, v in sorted(rejudged.items()) if v}},
