@@ -358,6 +358,39 @@ class Weekly(unittest.TestCase):
         self.assertIn("no pipeline run has started for 9 hours", repair.stopped("active", iso(9), NOW, 6))
         self.assertIn("no run on record", repair.stopped("active", None, NOW, 6))
 
+    def stopped_hub(self, state, runs):
+        answers = iter(runs)
+        hub = FakeHub({"actions/workflows/pipeline.yml": {"state": state}})
+        call = hub._call
+
+        def run(args, stdin=None):
+            if any("pipeline.yml/runs" in a for a in args):
+                return json.dumps({"workflow_runs": [{"created_at": next(answers)}]})
+            return call(args, stdin)
+        hub._run = run
+        return hub
+
+    def test_a_stopped_pipeline_is_started_first_and_is_an_alert_only_when_that_does_not_take(self):
+        import tempfile
+        from pathlib import Path
+        w = CFG["watch"]
+        with tempfile.TemporaryDirectory() as d:
+            hub = self.stopped_hub("active", [iso(9), iso(0)])
+            self.assertEqual(repair._watch_stopped(hub, w, NOW, Path(d), lambda s: None), "clear")
+            self.assertEqual([p for m, p, b in hub.sent], ["actions/workflows/pipeline.yml/dispatches"])
+            hub = self.stopped_hub("active", [iso(9), iso(9)])
+            self.assertEqual(repair._watch_stopped(hub, w, NOW, Path(d), lambda s: None), "alert")
+            self.assertIn("started a run", (Path(d) / "pipeline-stopped.md").read_text())
+
+    def test_a_pipeline_a_person_switched_off_is_never_switched_back_on(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            hub = self.stopped_hub("disabled_manually", [iso(1), iso(1)])
+            self.assertEqual(repair._watch_stopped(hub, CFG["watch"], NOW, Path(d), lambda s: None), "alert")
+            self.assertEqual(hub.sent, [], "neither enabled nor started")
+            self.assertIn("switched off by a person", (Path(d) / "pipeline-stopped.md").read_text())
+
     def test_the_daily_follow_up_starts_what_is_due_and_nothing_else(self):
         waiting = issue("gates-hold", n=8)
         hub = FakeHub({"issues": [issue(), waiting], "issues/7/comments": [], "issues/8/comments": [bot({"state": "started", "attempt": 1}, 1)]})

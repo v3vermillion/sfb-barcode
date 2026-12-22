@@ -840,6 +840,9 @@ def _watch_stopped(hub, w, now, out, sleep):
     # first the plain fix: switch it back on and start a run; only when that does not take is it a problem to repair
     tried = []
     try:
+        if st == "disabled_manually":
+            # a person switched it off: never switched back on by a script (the same rule as keepalive.yml)
+            raise RuntimeError("the workflow was switched off by a person, so it was left off")
         if st != "active":
             hub._run(["api", "-X", "PUT", f"repos/{hub.repo}/actions/workflows/pipeline.yml/enable"])
             tried.append("switched the workflow back on")
@@ -851,11 +854,12 @@ def _watch_stopped(hub, w, now, out, sleep):
             print(f"pipeline was stopped ({why}); {' and '.join(tried)}: running again")
             return "clear"
     except (RuntimeError, AttributeError) as err:
-        tried.append(f"could not restart it: {str(err)[:200]}")
+        tried.append(f"not restarted: {str(err)[:200]}")
     (out / "pipeline-stopped.md").write_text(
         f"The pipeline has stopped entirely: {why}.\n\nTried without success: {'; '.join(tried) or 'nothing'}.\n\n"
         "The app keeps working on the last published price list. Find why no run starts (the schedule, the Worker's cron watchdog and its "
-        "`GH_DISPATCH_TOKEN`, a disabled workflow, a run stuck in the `pipeline` concurrency group) and fix it.")
+        "`GH_DISPATCH_TOKEN`, a run stuck in the `pipeline` concurrency group) and fix it. A workflow a person switched off is the "
+        "owner's to switch on: Actions tab, pipeline, Enable workflow.")
     return "alert"
 
 
