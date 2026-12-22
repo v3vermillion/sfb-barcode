@@ -105,8 +105,91 @@ class Decide(unittest.TestCase):
             for gs in ("hold", "needs_review", "awaiting_approval"):
                 self.assertEqual(dec(state(st), g=gates(gs)), "none", (st, gs))
 
-    def test_hold_stands_even_when_the_manifest_is_old(self):
-        self.assertEqual(dec(state("needs_review"), man=manifest(100, version="run-0"), g=gates("hold")), "none")
+    def test_a_hold_stops_nothing_else(self):
+        # 2026-12-22: a held candidate used to answer "none" here, and one held department froze every other
+        # department, the weekly audit and the store prices for two months (issues #51, #60)
+        fresh = dict(audit={"checked": iso(1)}, identify={"refreshed": iso(1)})
+        held = state("needs_review", run_id="run-2")
+        man = manifest(100, version="run-0")
+        self.assertEqual(dec(held, man=man, g=gates("hold")), "audit")
+        self.assertEqual(dec(held, man=man, g=gates("hold"), audit=fresh["audit"]), "identify")
+        self.assertEqual(dec(held, man=man, g=gates("hold"), **fresh, store={"store_id": "2266", "due": 5}), "store")
+        self.assertEqual(dec(held, man=man, g=gates("hold"), **fresh), "none")
+
+    def test_a_held_candidate_is_replaced_by_a_fresh_crawl_once_the_hold_is_a_week_old(self):
+        fresh = dict(audit={"checked": iso(1)}, identify={"refreshed": iso(1)})
+        man = manifest(100, version="run-0")
+        g = gates("hold")
+        for days, want in ((0, "none"), (6.9, "none"), (7.1, "start-full"), (60, "start-full")):
+            g["checked"] = iso(days)
+            self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, **fresh), want, days)
+        # the newer of the two stamps counts, the window is schedule.hold_recrawl_days, and a hold nobody can date
+        # (no stamp in gates.json, none in the state) never keeps a crawl from starting
+        g["finalized"] = iso(1)
+        self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, **fresh), "none")
+        self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, cfg={**CFG, "hold_recrawl_days": 0.5}, **fresh), "start-full")
+        del g["finalized"]; del g["checked"]
+        self.assertEqual(dec(state("needs_review", run_id="run-2"), man=man, g=g, **fresh), "none", "dated by the state's last write")
+        self.assertEqual(dec(state("needs_review", run_id="run-2", updated="junk"), man=man, g=g, **fresh), "start-full")
+        # nothing published yet: the first candidate keeps its window too, then a fresh crawl replaces it
+        g = gates("hold")
+        self.assertEqual(dec(state("needs_review"), g=g), "none")
+        g["checked"] = iso(8)
+        self.assertEqual(dec(state("needs_review"), g=g), "start-full")
+
+    def test_a_held_department_does_not_stop_the_others_refreshing(self):
+        scope = [{"name": "Food", "consumable": True}, {"name": "Home", "consumable": False}, {"name": "Office", "consumable": False}]
+        fresh = dict(identify_latest={"refreshed": iso(1)}, store_latest=STORE_FRESH)
+        d = lambda st, man, g, now=NOW, audit_latest={"checked": iso(1)}: ci.decide(
+            st, man, None, audit_latest, g, CFG, now, current_hash=HASH, scope=scope, **fresh)
+        dates = lambda **days: {n: {"crawled": iso(a)} for n, a in days.items()}
+        held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}])
+        g = gates("hold"); g["checked"] = iso(2)
+        # Office is held (2 days); Food came due meanwhile: it is refreshed, Office is not crawled again yet
+        man = {**manifest(40, version="run-0"), "departments": dates(Food=40, Home=10, Office=45)}
+        self.assertEqual(ci.held_departments(held, man, g, CFG, NOW), {"Office": 2.0})
+        self.assertEqual(ci.due_departments(man, None, CFG, scope, NOW, held={"Office": 2.0}), (["Food"], False))
+        self.assertEqual(d(held, man, g), "start-refresh")
+        # every other department due: still a refresh of those, never a "full" that would re-crawl the held one
+        man_all = {**man, "departments": dates(Food=40, Home=40, Office=45)}
+        self.assertEqual(d(held, man_all, g), "start-refresh")
+        # nothing else due: the audit and the rest go on, and the run idles only when nothing is due
+        man_none = {**man, "departments": dates(Food=0, Home=10, Office=45)}
+        self.assertEqual(d(held, man_none, g), "none")
+        self.assertEqual(d(held, man_none, g, audit_latest=None), "audit")
+        # a week into the hold the department is crawled afresh, like any other that is due
+        self.assertEqual(d(held, man_none, g, now=NOW + timedelta(days=6)), "start-refresh")
+        self.assertEqual(ci.held_departments(held, man_none, g, CFG, NOW + timedelta(days=6)), {})
+        self.assertEqual(ci.due_now({"state": held, "manifest": man_none, "gates": g, "cfg": CFG, "scope": scope, "cadence": None},
+                                    NOW + timedelta(days=6)), (["Office"], False))
+
+    def test_departments_a_publish_set_aside_or_a_crawl_left_behind_keep_their_window(self):
+        scope = [{"name": "Food", "consumable": True}, {"name": "Office", "consumable": False}]
+        fresh = dict(identify_latest={"refreshed": iso(1)}, store_latest=STORE_FRESH)
+        d = lambda st, man, now=NOW: ci.decide(st, man, None, {"checked": iso(1)}, None, CFG, now, current_hash=HASH, scope=scope, **fresh)
+        # manifest.held: Office was set aside by the publish of run-1 three days ago and keeps its older rows
+        man = {**manifest(1), "departments": {"Food": {"crawled": iso(1)}, "Office": {"crawled": iso(45)}},
+               "held": {"Office": {"since": iso(3), "run_id": "run-1", "gate": "live_match"}}}
+        self.assertEqual(d(state("published"), man), "none")
+        self.assertEqual(d(state("published"), man, NOW + timedelta(days=5)), "start-refresh")
+        self.assertEqual(d(state("published"), {**man, "held": {"Office": {"since": "junk"}}}), "start-refresh", "unreadable date: crawl")
+        self.assertEqual(d(state("published"), {**man, "held": ["junk"]}), "start-refresh")
+        # state.held_over: the crawl of Food replaced a held candidate of Office; after it publishes Office still waits
+        man = {**manifest(0), "departments": {"Food": {"crawled": iso(0)}, "Office": {"crawled": iso(45)}}}
+        st = state("published", held_over={"Office": {"since": iso(4), "run_id": "run-0", "gate": "live_match"}})
+        self.assertEqual(d(st, man), "none")
+        self.assertEqual(d(st, man, NOW + timedelta(days=4)), "start-refresh")
+
+    def test_held_over_names_what_a_new_crawl_must_remember(self):
+        g = gates("hold"); g["checked"] = iso(2); g["gates"] = {"live_match": {"pass": False}, "sentinels": {"pass": True}}
+        held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}],
+                     held_over={"Toys": {"since": iso(5), "run_id": "run-1"}, "Old": {"since": iso(9)}})
+        self.assertEqual(ci.held_over(held, manifest(40, version="run-0"), g, CFG, NOW),
+                         {"Office": {"since": iso(2), "run_id": "run-2", "gate": "live_match"}, "Toys": {"since": iso(5), "run_id": "run-1"}})
+        g["checked"] = iso(8)                                     # the hold has outlived its window: nothing to carry
+        self.assertEqual(ci.held_over({**held, "held_over": {}}, manifest(40, version="run-0"), g, CFG, NOW), {})
+        self.assertEqual(ci.held_over(state("published"), manifest(1), None, CFG, NOW), {})
+        self.assertEqual(ci.held_over(None, None, None, None, NOW), {})
 
     def test_transient_hold_is_rechecked_after_six_hours(self):
         g = gates("hold"); g["transient"] = True
@@ -131,7 +214,8 @@ class Decide(unittest.TestCase):
     def test_candidate_already_published_for_this_run_falls_through(self):
         # manifest.version == run_id: the hold is history; the fresh manifest means audit is next
         self.assertEqual(dec(state("built", run_id="run-1"), man=manifest(1, version="run-1"), g=gates("hold")), "audit")
-        self.assertEqual(dec(state("built", run_id="run-2"), man=manifest(1, version="run-1"), g=gates("hold")), "none")
+        # an unpublished held candidate (run-2) beside a published list: the hold stands and the audit goes on
+        self.assertEqual(dec(state("built", run_id="run-2"), man=manifest(1, version="run-1"), g=gates("hold")), "audit")
 
     def test_current_hash_computed_from_repo_files_when_not_given(self):
         g = gates("hold", ci.config_hash())
@@ -771,6 +855,136 @@ class Continue(PlanBase):
         with mock.patch.object(self.process, "build", lambda: built.append(1)), mock.patch.object(self.qa, "check", lambda wm=None: "hold"):
             o, _ = self.run_plan("--plan", "continue")
         self.assertEqual(o["work"], "recheck"); self.assertEqual(built, [1])
+
+    # ---- a hold cannot freeze the pipeline (2026-12-22)
+    def held_office(self, hold_days=2, **dates):
+        """A held refresh of Office Supplies beside a published list whose departments were last crawled `dates` days ago."""
+        names = [d["name"] for d in self.store.config()["departments"]]
+        self.assertIn("Office Supplies", names); self.assertIn("Food", names)
+        self.write("state/run.json", state("needs_review", run_id="run-2", plan="refresh",
+                                           departments=[{"id": "x", "name": "Office Supplies", "status": "done", "pages": 9, "items": 90}]))
+        g = gates("hold", ci.config_hash()); g["checked"] = iso(hold_days); g["gates"] = {"live_match": {"pass": False}}
+        self.write("build/candidate/gates.json", g)
+        self.candidate()
+        self.write("build/published/manifest.json", {**manifest(40, version="run-0"), "departments": {
+            n: {"crawled": iso(dates.get(n.split()[0], 3))} for n in names}})
+        self.write("audit/latest.json", {"checked": iso(1)}); self.write("identify/latest.json", {"refreshed": iso(1)})
+        self.write("store_prices/latest.json", STORE_FRESH)
+        return names
+
+    def test_a_refresh_of_the_other_departments_starts_beside_a_held_candidate(self):
+        self.held_office(Food=31, Office=45)
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "start-refresh")
+        st = self.read("state/run.json")
+        self.assertEqual((st["plan"], st["status"]), ("refresh", "crawling"))
+        self.assertEqual([d["name"] for d in st["departments"]], ["Food"], "the held department is not crawled again yet")
+        self.assertEqual(st["held_over"], {"Office Supplies": {"since": iso(2), "run_id": "run-2", "gate": "live_match"}})
+        text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("refresh crawl of: Food", text); self.assertIn("held departments not crawled in this run", text)
+        # the held candidate is still on disk: plan=approve can publish it while the new crawl runs
+        self.assertTrue((self.root / "build" / "candidate" / "items.jsonl.gz").exists())
+        # and while Food is crawled, built and published, Office Supplies keeps waiting out its week
+        self.write("state/run.json", {**st, "status": "published"})
+        self.write("build/published/manifest.json", {**self.read("build/published/manifest.json"), "version": st["run_id"]})
+        man = self.read("build/published/manifest.json"); man["departments"]["Food"] = {"crawled": iso(0)}
+        self.write("build/published/manifest.json", man)
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "none")
+        with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(days=5.5)):
+            o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "start-refresh", "a week after the hold began the department is crawled afresh")
+
+    def test_a_hold_a_week_old_is_replaced_by_a_fresh_crawl_of_its_department(self):
+        self.held_office(hold_days=8, Office=45)
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "start-refresh")
+        st = self.read("state/run.json")
+        self.assertEqual([d["name"] for d in st["departments"]], ["Office Supplies"]); self.assertNotIn("held_over", st)
+
+    def test_a_standing_hold_lets_the_audit_run_and_status_says_so(self):
+        self.held_office(Office=45)
+        (self.root / "audit" / "latest.json").unlink()
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "audit")
+        self.write("audit/latest.json", {"checked": iso(1)})
+        _, text = self.run_plan("--plan", "status")
+        self.assertIn("- hold: candidate run-2 held 2.0 d", text); self.assertIn("Office Supplies (2.0 d)", text)
+        self.assertIn("A hold stops nothing else", text)
+
+    def test_a_hold_that_belongs_to_one_department_sets_it_aside_and_checks_the_rest(self):
+        self.write("state/run.json", state("crawled", run_id="run-3"))
+        self.candidate()
+        (self.root / "raw" / "run-3" / "976759").mkdir(parents=True)
+        seen, built = [], []
+        def check(wm=None):
+            st = self.read("state/run.json")
+            seen.append(sorted(st.get("set_aside") or {}))
+            if not st.get("set_aside"):
+                self.write("build/candidate/gates.json", {**gates("hold"), "set_aside_suggested": {
+                    "Office Supplies": {"gate": "live_match", "detail": "20/40 sampled prices within tolerance (50.0%)"}}})
+                return "hold"
+            self.write("build/candidate/gates.json", {**gates("review"), "set_aside": st["set_aside"]})
+            return "review"
+        with mock.patch.object(self.process, "build", lambda: built.append(1)), mock.patch.object(self.qa, "check", check):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(seen, [[], ["Office Supplies"]]); self.assertEqual(len(built), 2, "built, then rebuilt without the department")
+        self.assertEqual(o["review"], "pending"); self.assertEqual(o["alert"], "none")
+        aside = self.read("state/run.json")["set_aside"]["Office Supplies"]
+        self.assertEqual((aside["gate"], aside["at"]), ("live_match", NOW.isoformat(timespec="seconds")))
+        self.assertIn("Some departments set aside:** Office Supplies", Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_a_hold_that_stays_after_the_set_aside_is_a_hold_and_nothing_is_set_aside_twice(self):
+        self.write("state/run.json", state("crawled", run_id="run-3"))
+        self.candidate()
+        (self.root / "raw" / "run-3" / "976759").mkdir(parents=True)
+        n = []
+        def check(wm=None):
+            n.append(1)
+            self.write("build/candidate/gates.json", {**gates("hold"), "set_aside_suggested": {"Toys": {"gate": "live_match", "detail": "x"}}})
+            return "hold"
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", check):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(len(n), 2); self.assertEqual(o["alert"], "gates-hold")
+        self.assertEqual(set(self.read("state/run.json")["set_aside"]), {"Toys"})
+        # without the raw pages there is nothing to rebuild from: the hold stands as it is
+        self.write("state/run.json", state("needs_review", run_id="run-4"))
+        self.write("build/candidate/gates.json", gates("hold", "stale-hash")); del n[:]
+        with mock.patch.object(self.process, "build", side_effect=AssertionError("no rebuild")), mock.patch.object(self.qa, "check", check):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(len(n), 1); self.assertNotIn("set_aside", self.read("state/run.json"))
+
+    def test_a_recheck_judges_the_whole_run_again(self):
+        # the owner fixed a rule: the department that was set aside gets its chance back
+        self.write("state/run.json", state("needs_review", run_id="run-3", set_aside={"Toys": {"gate": "live_match", "detail": "x", "at": "x"}}))
+        self.write("build/candidate/gates.json", gates("hold", "stale-hash"))
+        self.candidate()
+        (self.root / "raw" / "run-3" / "976759").mkdir(parents=True)
+        seen = []
+        def build():
+            seen.append(self.read("state/run.json").get("set_aside"))
+        with mock.patch.object(self.process, "build", build), mock.patch.object(self.qa, "check", lambda wm=None: "review"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "recheck"); self.assertEqual(seen, [None])
+
+    def test_a_publish_that_set_departments_aside_keeps_the_hold_issue_open(self):
+        self.write("state/run.json", state("crawled", run_id="run-3"))
+        self.candidate()
+        def publish(approve=False):
+            self.write("build/published/manifest.json", {"version": "run-3", "items": 1, "published": iso(0), "held": {
+                "Office Supplies": {"since": iso(0), "run_id": "run-3", "gate": "live_match", "detail": "20/40 within tolerance"},
+                "Toys": {"since": iso(3), "run_id": "run-1", "gate": "live_match", "detail": "older"}}})
+            (self.root / "build" / "published" / "report.md").write_text("# report of run-3\n")
+            self.write("state/run.json", state("published", run_id="run-3")); return True
+        with mock.patch.object(self.process, "build", lambda: None), mock.patch.object(self.qa, "check", lambda wm=None: "ready"), \
+             mock.patch.object(self.qa, "publish", publish):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["alert"], "gates-hold"); self.assertEqual(o["next"], "continue")
+        self.assertIn("published without 1 department(s)", o["alert_title"])
+        body = self.body(o)
+        self.assertIn("**Office Supplies**: live_match: 20/40 within tolerance", body); self.assertNotIn("Toys", body)
+        self.assertIn("crawled again 7 days after", body); self.assertIn("# report of run-3", body)
+        self.assertNotIn("gates-hold", o["resolve"].split(",")); self.assertIn("stale-prices", o["resolve"].split(","))
 
     def test_approve_during_a_crawl_leaves_it_running(self):
         self.write("state/run.json", state("crawling"))

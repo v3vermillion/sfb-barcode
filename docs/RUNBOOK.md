@@ -91,7 +91,7 @@ its issues) in the GitHub app for phone notifications.
 | Issue | Meaning | What to do |
 |---|---|---|
 | `[pipeline-failed]` | a run crashed | read the failing step in the run; the next successful run closes it |
-| `[gates-hold]` | the candidate snapshot is held; the report is in the issue | fix a rule or threshold, or run `plan=approve` |
+| `[gates-hold]` | the candidate snapshot is held, or it was published without the departments named; the report is in the issue | fix a rule or threshold, or run `plan=approve`; nothing else waits for it |
 | `[review-key-missing]` | `ANTHROPIC_API_KEY` is not set | add the secret, or set `sample_review.required` false |
 | `[review-key-invalid]` | the key was rejected (401) or lacks permission (403) | replace the secret |
 | `[review-credits]` | the Anthropic account is out of credits | add credits (auto-reload is off) |
@@ -121,7 +121,14 @@ Read a log by hand: `python -m crawler.throttle store/throttle/<run>.events.json
 
 ### Holds and retries
 A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/categories.json` changes (the candidate's
-`gates.json` carries their hash). A hold marked `transient` (live check or review unavailable: key missing or rejected, credits, model, API) is rechecked after 6 hours.
+`gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else
+(2026-12-22): other departments are crawled and published when due, the weekly audit, identification and store prices go on.
+The held run's own departments are left alone for `hold_recrawl_days` (7) so `plan=approve` or a rule fix has a week; after
+that they are crawled afresh as soon as they are due. A hold that only some departments of a run cause (cut short, or the
+live check fails because of them) sets those aside: they keep their published rows (`manifest.held`), the rest publishes,
+and `[gates-hold]` stays open naming them. `plan=status` prints a `- hold:` line with what is held and for how long.
+An alert issue open for a week gets a reminder comment mentioning the owner, then one a week (`alerts` in data/schedule.json;
+`python -m crawler.alerts remind --dry-run` shows what would be posted). A hold marked `transient` (live check or review unavailable: key missing or rejected, credits, model, API) is rechecked after 6 hours.
 `peek` prints `work=inspect` when `state/run.json` is unreadable so the full job runs and fails loudly. The pipeline-failed issue
 is resolved only by a run whose Run step succeeded (a peek-only run clears nothing). Alerts from Finish win over Run over peek.
 `identify/latest.json` is a marker written by the identify plan (git keeps no file times). A skipped audit (no eligible rows) is

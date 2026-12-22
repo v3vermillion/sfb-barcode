@@ -192,6 +192,13 @@ jobs:
           mode: resolve
           key: ${{ steps.result.outputs.resolve }}
 
+      - name: Remind about alerts nobody has acted on
+        # an alert issue open for a week is said again, weekly, with a mention of the owner (crawler/alerts.py; cadence in
+        # data/schedule.json `alerts`). Every `continue` run looks (one API call when nothing is old); never fails the run.
+        if: always() && env.PLAN == 'continue'
+        continue-on-error: true
+        run: python -m crawler.alerts remind
+
       - name: Chain the next run
         # after Alert/Resolve so a failed dispatch never drops them; the 30-minute schedule covers a lost chain
         if: steps.result.outputs.next != ''
