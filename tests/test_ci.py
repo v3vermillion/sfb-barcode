@@ -1245,6 +1245,84 @@ class LiveState(PlanBase):
         self.run_plan("--plan", "continue", "--budget-min", "5")
         self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "build")
 
+class CallLimit(PlanBase):
+    """Walmart's daily call limit (crawler/quota.py): a job waits for room, nothing is chained, nothing fails."""
+
+    def full_ledger(self, n=4500):
+        self.write("state/calls.json", {"hours": {NOW.strftime("%Y-%m-%dT%H"): {"crawl": n}}})
+
+    def test_a_crawl_does_not_go_on_while_the_last_24_hours_are_full(self):
+        self.write("state/run.json", state("crawling", calls=4500))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        ran = []
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: ran.append(1) or "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(ran, [], "no Walmart call is made"); self.assertEqual(o["work"], "crawl")
+            self.assertEqual(o["next"], "", "nothing is chained: the schedule looks again")
+            self.assertEqual(o["alert"], "none")
+            text = (self.tmp / "summary.md").read_text()
+            self.assertIn("Walmart call limit: 4500 of 4500 calls used in the last 24 hours", text)
+            self.assertIn("5000 a day allowed, 500 kept for the app's live check", text)
+            self.full_ledger(4200)                                       # room for 300: the crawl goes on
+            o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(ran, [1]); self.assertEqual(o["next"], "continue")
+
+    def test_the_peek_stops_at_the_limit_without_a_checkout_and_says_when_there_is_room(self):
+        self.write("state/run.json", state("crawling", calls=4500))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        o, text = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "none")
+        self.assertIn("work=crawl waits: Walmart call limit", text)
+        self.assertIn("walmart calls: 4500 of 4500 in the last 24 h", text)
+        self.assertIn(f"waits until about {(NOW + timedelta(hours=25)).strftime('%Y-%m-%d %H')}:00 UTC", text)
+
+    def test_a_job_without_walmart_calls_is_not_held_by_the_limit(self):
+        self.full_ledger()
+        self.assertIsNone(ci._quota_blocked("identify", NOW)); self.assertIsNone(ci._quota_blocked("none", NOW))
+        self.assertTrue(ci._quota_blocked("audit", NOW)); self.assertTrue(ci._quota_blocked("start-full", NOW))
+
+    def test_a_crawl_that_meets_the_limit_is_not_chained_and_does_not_count_as_throttled(self):
+        self.write("state/run.json", state("crawling", calls=12))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "quota"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["next"], ""); self.assertEqual(o["alert"], "none")
+        self.assertFalse(self.read("state/run.json").get("throttled_runs"))
+        self.assertIn("Crawl paused at Walmart's daily call limit", (self.tmp / "summary.md").read_text())
+
+    def test_store_prices_that_meet_the_limit_are_not_chained(self):
+        res = {"status": "quota", "store_id": "2266", "due": 100, "checked": 60, "priced": 50, "gone": 7, "errors": 0,
+               "calls": 20, "remaining": 40, "by_dept": {}}
+        ci._outputs.pop("next", None)
+        with mock.patch.object(ci.storeprice, "refresh", lambda wm, b, now=None, cfg=None: res):
+            self.assertEqual(ci._store(60, wm=self.wm), "quota")
+        self.assertNotIn("next", ci._outputs)
+        self.assertIn("Store prices paused at Walmart's daily call limit", (self.tmp / "summary.md").read_text())
+
+    def test_a_job_stopped_by_the_limit_half_way_ends_the_run_without_failing_it(self):
+        from crawler.wm import DailyLimit
+        def audit():
+            raise DailyLimit("4500 Walmart calls in the last 24 hours")
+        with mock.patch.object(ci, "_audit", audit):
+            o, _ = self.run_plan("--plan", "audit")
+        self.assertEqual(o.get("alert", "none"), "none")
+        self.assertIn("Stopped at Walmart's daily call limit", (self.tmp / "summary.md").read_text())
+
+    def test_the_run_writes_the_ledger_with_the_kind_of_work(self):
+        from crawler import quota
+        meter = ci._meter("size")
+        self.wm.meter = meter
+        orig = self.wm.get
+        self.wm.get = lambda path: (meter.spend(), orig(path))[1]
+        self.run_plan("--plan", "size")
+        led = self.read("state/calls.json")
+        self.assertEqual(led["hours"], {NOW.strftime("%Y-%m-%dT%H"): {"size": self.size_calls}})
+        self.assertEqual(led["days"][NOW.strftime("%Y-%m-%d")]["total"], self.size_calls)
+        self.assertEqual(quota.load()[0], led["hours"])
+
+
 class StoreJob(PlanBase):
     def test_a_walmart_outage_pauses_store_prices_without_failing_the_run_or_chaining(self):
         sp = ci.storeprice

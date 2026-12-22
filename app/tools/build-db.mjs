@@ -32,6 +32,9 @@
 //   plu.json     codes with their price and the matched item as {shard, rank}
 // Items are stored in RANK order within a shard (best candidate first), so the search worker's bitset scan from rank 0
 // yields best-first results without sorting. Format 2 packs (one shard, files under the version folder) still load.
+// The manifest also dates the prices: `priceDate` is the list's own date, and a shard whose rows were carried over from an
+// earlier list (flags CARRIED: their department was not crawled in this run) states `carried: { date, items, depts }`, the
+// day those rows were last priced (section 2); a shard without it, or an older pack, leaves the app to its undated wording.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -168,12 +171,33 @@ const consumable = new Set(catCfg.departments.filter((d) => d.consumable).map((d
 const deptOrder = new Map(catCfg.departments.map((d, i) => [d.name, i]));
 const SHARD_OF = { Pharmacy: "Health and Medicine", "Premium Beauty": "Beauty" };    // tiny departments ride along
 const slug = (s) => String(s).toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+// The date of a carried-over price. A department that was not crawled in this run is carried over whole from the previous
+// list (crawler/process.py flags every such row carried_over), so its rows are as old as that department's last crawl:
+// the published manifest's departments[name].crawled (crawler/qa.py), or full_published for a department last crawled
+// before per-department dates existed. null when the manifest does not say (an old manifest, the fixture of old) or names
+// a day after the list's own: the pack then states no date and the app keeps its undated wording.
+const LIST_DATE = (srcStats.built || srcManifest.published || "").slice(0, 10);
+const dayOf = (s) => { const d = String(s || "").slice(0, 10); return /^\d{4}-\d\d-\d\d$/.test(d) ? d : null; };
+function carriedDate(dept) {
+  const e = srcManifest.departments?.[dept];
+  const d = dayOf(e && typeof e === "object" ? e.crawled : null) || dayOf(srcManifest.full_published);
+  return d && (!LIST_DATE || d <= LIST_DATE) ? d : null;
+}
 const groups = new Map();
-for (const it of items) {
-  const name = SHARD_OF[it.dept] || it.dept;
+const groupOf = (name, dept) => {
   let g = groups.get(name);
-  if (!g) { g = { name, tier: consumable.has(name) || consumable.has(it.dept) ? "core" : "more", items: [] }; groups.set(name, g); }
-  g.items.push(it);
+  if (!g) { g = { name, tier: consumable.has(name) || consumable.has(dept) || consumable.has(SHARD_OF[dept]) ? "core" : "more", items: [] }; groups.set(name, g); }
+  return g;
+};
+for (const it of items) groupOf(SHARD_OF[it.dept] || it.dept, it.dept).items.push(it);
+// A shard states ONE date for its carried-over rows. A small department that rides along in another's shard (SHARD_OF)
+// therefore gets a shard of its own in the one case where both were carried over from different lists.
+for (const [name, g] of [...groups]) {
+  const dates = new Set(g.items.filter((it) => it.flags & F.CARRIED).map((it) => carriedDate(it.dept)));
+  if (dates.size < 2) continue;
+  groups.delete(name);
+  for (const it of g.items) groupOf(it.dept, it.dept).items.push(it);
+  log(`shard ${slug(name)}: its departments were carried over from lists of different dates (${[...dates].join(", ")}), one shard each`);
 }
 const shards = [];
 for (const g of [...groups.values()].sort((a, b) => (a.tier === b.tier ? 0 : a.tier === "core" ? -1 : 1) || ((deptOrder.get(a.name) ?? 99) - (deptOrder.get(b.name) ?? 99)))) {
@@ -306,8 +330,12 @@ function writeShard(sh, si) {
       Buffer.from(p.off.buffer), p.bytes, Buffer.from(tokCat.buffer), u32([h.bytes.length]), Buffer.from(h.off.buffer), h.bytes]));
   }
   const gz = [files.cols, ...files.strings, files.upc, files.tokens].reduce((a, f) => a + f.gzBytes, 0);
-  log(`shard ${sh.id} (${sh.tier}): ${n.toLocaleString()} items, ${T.toLocaleString()} words, ${(gz / 1048576).toFixed(1)} MB`);
-  return { id: sh.id, name: sh.name, tier: sh.tier, depts: sh.depts, items: n, upcs, tokens: T, postings, gzBytes: gz, files };
+  // the rows carried over from an earlier list, and the day they were last priced (one date per shard, see section 2)
+  const old = its.filter((it) => it.flags & F.CARRIED);
+  const oldDate = old.length ? carriedDate(old[0].dept) : null;
+  const carried = oldDate ? { carried: { date: oldDate, items: old.length, depts: [...new Set(old.map((it) => it.dept))] } } : {};
+  log(`shard ${sh.id} (${sh.tier}): ${n.toLocaleString()} items, ${T.toLocaleString()} words, ${(gz / 1048576).toFixed(1)} MB${oldDate ? `, ${old.length.toLocaleString()} carried over from ${oldDate}` : ""}`);
+  return { id: sh.id, name: sh.name, tier: sh.tier, depts: sh.depts, items: n, upcs, tokens: T, postings, gzBytes: gz, ...carried, files };
 }
 const shardMeta = shards.map(writeShard);
 
@@ -389,7 +417,7 @@ function pluMatchWords(c) {
 const allFiles = [...shardMeta.flatMap((m) => [m.files.cols, ...m.files.strings, m.files.upc, m.files.tokens]), versionFiles.equiv, versionFiles.plu];
 const manifest = {
   format: "sfb-pack", formatVersion: FORMAT_VERSION, version, snapshot, published: srcManifest.published, built: new Date().toISOString(),
-  priceDate: (srcStats.built || srcManifest.published || "").slice(0, 10),
+  priceDate: LIST_DATE,
   items: N, upcs: shardMeta.reduce((a, m) => a + m.upcs, 0), equivalents: versionFiles._equivalents,
   tokens: shardMeta.reduce((a, m) => a + m.tokens, 0), postings: shardMeta.reduce((a, m) => a + m.postings, 0),
   fixture: Boolean(srcManifest.fixture), gatesPassed: srcManifest.gates_passed ?? null, approvedManually: srcManifest.approved_manually ?? null,

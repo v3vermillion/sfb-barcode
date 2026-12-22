@@ -60,7 +60,8 @@ import argparse, shutil, hashlib, inspect, json, os, subprocess, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import crawl, process, qa, identify, store, storeprice
+from . import crawl, process, qa, identify, quota, store, storeprice
+from .wm import DailyLimit
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 SCHEDULE = DATA / "schedule.json"
@@ -578,6 +579,7 @@ def _describe(inp, now):
         due, _ = due_now(inp, now)
         L.append(f"- cadence: plan of {str(cad.get('computed'))[:10]}, expected {cad.get('expected_close_rate')} vs target "
                  f"{cad.get('target_close_rate')} ({'fits' if cad.get('fits') else 'does not fit'}); due: {', '.join(due) or 'none'}")
+    L.append(_quota_line(now))
     return "\n".join(L)
 
 
@@ -594,16 +596,52 @@ def compact_store():
     g("push", "-q", "-f", "origin", "HEAD:data-store")
 
 
+_METER = None
+
+
+def _meter(kind=None):
+    """The run's call meter (crawler/quota.py): one per process, so every job of a run counts into the same ledger and
+    stops at the same limit. kind: what the calls from here on are for (size, crawl, gate, audit, store)."""
+    global _METER
+    if _METER is None:
+        _METER = quota.Meter(clock=lambda: utcnow())
+    if kind:
+        _METER.kind = kind if kind in quota.KINDS else "other"
+    return _METER
+
+
+def _kind(wm, kind):
+    """Label the calls a client makes from here on (a client without a meter, as in tests, is left alone)."""
+    meter = getattr(wm, "meter", None)
+    if meter is not None:
+        meter.kind = kind if kind in quota.KINDS else "other"
+
+
+def _quota_line(now):
+    hours, known = quota.load()
+    c = quota.config()
+    if not known:
+        return f"- walmart calls: no ledger yet (limit {c['limit']} in any {c['window_hours']} h)"
+    return (f"- walmart calls: {quota.used(hours, now, c['window_hours'])} of {c['limit']} in the last {c['window_hours']} h "
+            f"({c['per_day']} a day allowed, {c['reserve']} kept for the app's live check)")
+
+
+def _quota_blocked(work, now):
+    """A sentence when Walmart's daily call limit leaves no room for `work` now; None when it may start."""
+    return quota.blocked(work, quota.load()[0], quota.config(), now)
+
+
 def _wm():
     """One Walmart client per run, paced by the per-minute cap the last crawl inferred (state.pace.per_min),
-    so sizing, crawling, the live gate and the audit all share the same budget and the same cap."""
+    so sizing, crawling, the live gate and the audit all share the same budget and the same cap; every call is counted
+    against Walmart's daily limit (crawler/quota.py) and the client stops before the call that would pass it."""
     from .wm import Walmart
     cap = ((store.read_json(_state_path()) or {}).get("pace") or {}).get("per_min")
     quiet = volunteer_cap(schedule(), utcnow())
     if quiet:
         cap = min(int(cap), quiet) if cap else quiet
         print(f"volunteer hours: the pipeline keeps to {cap} calls/min")
-    return Walmart(max_per_min=cap)
+    return Walmart(max_per_min=cap, meter=_meter())
 
 
 def _read_state(strict=True):
@@ -630,7 +668,11 @@ def _ensure_sizing(wm, inp, now):
     if sizing_stale(inp["sizing"], inp["cfg"], now, inp["departments"]):
         from . import sizing
         summary("Sizing departments (one call each) before crawling.")
-        sizing.run(wm, now=now)
+        _kind(wm, "size")
+        try:
+            sizing.run(wm, now=now)
+        finally:
+            _kind(wm, "crawl")
         store.checkpoint("sizing refreshed")
         return True
     return False
@@ -638,7 +680,7 @@ def _ensure_sizing(wm, inp, now):
 
 def _crawl(budget_min, inp, start_plan=None, wm=None):
     """Optionally start a run, size departments when due, then crawl within the budget; chain and alert."""
-    from .wm import Throttled
+    from .wm import Throttled, DailyLimit
     state = _read_state()
     if start_plan and state and state.get("status") == "crawled":
         # A finished crawl is waiting to be built; crawl.start() would delete its raw pages. Build it instead and
@@ -671,6 +713,7 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
         summary("No crawl in progress.")
         return "idle"
     wm = wm or _wm()
+    _kind(wm, "crawl")
     now = utcnow()
     try:
         _ensure_sizing(wm, inp, now)
@@ -683,6 +726,9 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
     except Throttled as e:
         print(f"paused during sizing: {e}")
         outcome = "throttled"
+    except DailyLimit as e:
+        print(f"paused during sizing: {e}")
+        outcome = "quota"
     state = _read_state() or state
     cut = crawl.truncated(state)
     if cut:
@@ -721,6 +767,13 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
             set_out("next", "continue")
             summary("Crawl paused on budget; chaining the next run." if outcome == "budget"
                     else "Crawl complete; chaining the next run to build and check the snapshot.")
+        elif outcome == "quota":
+            # nothing is chained: the 30-minute schedule peeks at the ledger and starts the next run when there is room
+            c = quota.config()
+            when = quota.room_at(quota.load()[0], c, quota.need("crawl", c), utcnow())
+            summary(f"Crawl paused at Walmart's daily call limit ({c['limit']} calls in any {c['window_hours']} hours; "
+                    f"{c['per_day']} a day allowed, {c['reserve']} kept for the app's live check). Every page fetched is saved; "
+                    f"it goes on at about {when.strftime('%Y-%m-%d %H:%M') if when else '?'} UTC.")
     store.checkpoint(f"{state.get('run_id')} {outcome}")
     return outcome
 
@@ -778,6 +831,7 @@ def _build(recheck=False):
         summary(f"- build: {(time.time() - t0) / 60:.1f} min, peak memory {_peak_rss_gb():.2f} GB "
                 f"(runner {_total_ram_gb():.0f} GB)")
     wm = _wm() if _has_wm_credentials() else None
+    _kind(wm, "gate")
     status = _qa_check(wm)
     if status == "hold" and _set_aside(state, raw_dir):
         # the hold belonged to some departments only: they keep their published rows, and the rest is built and judged
@@ -1031,7 +1085,9 @@ def _audit():
         from . import audit
     except ImportError as e:
         raise SystemExit(f"crawler/audit.py is missing: {e}")
-    res = audit.run(_wm()) or {}
+    wm = _wm()
+    _kind(wm, "audit")
+    res = audit.run(wm) or {}
     status = res.get("status", "ok")
     now = utcnow().isoformat(timespec="seconds")
     if status == "skipped":
@@ -1105,7 +1161,9 @@ def _identify():
 
 def _size():
     from . import sizing
-    res = sizing.run(_wm())
+    wm = _wm()
+    _kind(wm, "size")
+    res = sizing.run(wm)
     store.checkpoint("sizing refreshed")
     summary("```\n" + sizing.table(res) + "\n```")
     return res
@@ -1117,6 +1175,11 @@ def _peek(inp, now):
     st = inp["status"]
     work = "inspect" if st["state"].startswith("unreadable") else decide_from(inp, now)
     print(_describe(inp, now))
+    wait = _quota_blocked(work, now)
+    if wait:
+        print(f"work={work} waits: {wait}")
+        summary(wait)
+        work = "none"
     print(f"work={work}")
     set_out("work", work)
     man = inp["manifest"]
@@ -1208,6 +1271,7 @@ def _store(budget_min, wm=None):
     while rows remain. The next build shows them."""
     from .wm import Throttled
     wm = wm or _wm()
+    _kind(wm, "store")
     try:
         res = storeprice.refresh(wm, budget_min)
     except Throttled as e:
@@ -1222,7 +1286,11 @@ def _store(budget_min, wm=None):
     summary(f"- store prices ({res.get('store_id')}): {res.get('checked', 0)} of {res.get('due', 0)} due rows checked, "
             f"{res.get('priced', 0)} priced, {res.get('gone', 0)} no longer listed{errs}, {res.get('calls', 0)} calls; "
             f"{res.get('remaining', 0)} still due")
-    if res.get("remaining"):
+    if res.get("status") == "quota":
+        c = quota.config()
+        summary(f"Store prices paused at Walmart's daily call limit ({c['limit']} calls in any {c['window_hours']} hours); "
+                "the rows checked so far are saved and the rest follows when there is room.")
+    elif res.get("remaining"):
         set_out("next", "continue")
     return res.get("status")
 
@@ -1234,6 +1302,14 @@ def _continue(budget_min):
     work = decide_from(inp, now)
     set_out("work", work)
     summary(f"### continue: {work}\n{_describe(inp, now)}")
+    wait = _quota_blocked(work, now)
+    if wait:
+        # Walmart's daily call limit (crawler/quota.py): the job waits, nothing is chained, and the ledger is written so
+        # the next peek can read it without a checkout
+        summary(wait)
+        _meter().save()
+        store.checkpoint("walmart call ledger")
+        return work
     if work in ("size", "crawl"):
         _crawl(budget_min, inp)
     elif work in ("start-full", "start-core", "start-refresh"):
@@ -1269,6 +1345,7 @@ def main(argv=None):
             inp = inputs()
             print(_describe(inp, utcnow()))
             print(f"next continue would: {decide_from(inp)}")
+            print(quota.table(quota.load()[0], days=14, now=utcnow()))
         elif a.plan == "continue":
             _continue(budget)
         elif a.plan in ("full", "core"):
@@ -1290,7 +1367,14 @@ def main(argv=None):
             _store(budget)
         if a.plan not in ("peek", "status"):
             _size_watch()
+    except DailyLimit as e:
+        # a job that cannot stop half way (the gate's or the audit's live check, sizing) met the limit after all: the run
+        # ends here without failing, and the next run with room does the job again
+        summary(f"Stopped at Walmart's daily call limit: {e}. Nothing is lost; the job runs again when there is room.")
     finally:
+        if _METER is not None and _METER.spent:
+            _METER.save()
+            store.checkpoint(f"walmart calls: {_METER.spent} this run")
         flush_outputs()
 
 

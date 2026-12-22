@@ -11,6 +11,8 @@ Pacing has three layers, all measured against request start times:
                  event log of the previous run.
   429 back-off   5 s doubling to 300 s (+0-2 s jitter) per consecutive 429; Throttled once a run has
                  waited max_throttle_wait (45 min) in total.
+On top of the pacing, `meter` (crawler/quota.py) counts every attempt against Walmart's daily call limit and raises
+DailyLimit before the attempt that would pass it.
 Every HTTP attempt and every 429 back-off sleep is appended to `events` so the run can be analysed
 afterwards: (request_start_epoch, status) with status 200/429/5xx or 0 for a network error, and
 (epoch, "sleep", seconds) for each back-off sleep. drain_events() hands the list over and clears it.
@@ -37,6 +39,10 @@ class Throttled(Exception):
     """Raised when Walmart keeps returning 429 beyond the allowed wait budget."""
 
 
+class DailyLimit(Exception):
+    """Raised before the call that would pass the pipeline's share of Walmart's daily call limit (crawler/quota.py)."""
+
+
 def _load_key(raw: str):
     raw = raw.replace("\\n", "\n").strip()
     if "BEGIN" not in raw:
@@ -47,7 +53,7 @@ def _load_key(raw: str):
 
 class Walmart:
     def __init__(self, consumer_id=None, private_key=None, key_version=None,
-                 min_interval=1.25, max_throttle_wait=45 * 60, session=None, log=print, max_per_min=None):
+                 min_interval=1.25, max_throttle_wait=45 * 60, session=None, log=print, max_per_min=None, meter=None):
         self.consumer_id = consumer_id or os.environ["WM_CONSUMER_ID"].strip()
         self.key = _load_key(private_key or os.environ["WM_PRIVATE_KEY"])
         self.key_version = (key_version or os.environ.get("WM_KEY_VERSION") or "1").strip()
@@ -60,6 +66,7 @@ class Walmart:
         self.throttle_waited = 0.0                # seconds slept in 429 back-off this run
         self.cap_waited = 0.0                     # seconds waited for the sliding window to make room
         self.calls = 0
+        self.meter = meter                        # crawler/quota.py Meter: counts every attempt, raises DailyLimit at the limit
         self.n429 = 0
         self.events = []                          # see module docstring; drained by crawl.run
         self._window = deque()                    # request start times inside the last WINDOW_S seconds
@@ -120,6 +127,8 @@ class Walmart:
                 time.sleep(wait)
             if self.max_per_min:
                 self._wait_for_window()
+            if self.meter is not None:
+                self.meter.spend()                # DailyLimit before the attempt that would pass the day's limit
             self._last = time.time()
             if self.max_per_min:
                 self._window.append(self._last)

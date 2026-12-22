@@ -119,6 +119,19 @@ came after fewer requests than a clean minute (an outage, not the cap) costing u
 cap 15% (not below 6) and every 50 successes raise it 10% back towards the starting cap. The job summary prints one pace line per crawl.
 Read a log by hand: `python -m crawler.throttle store/throttle/<run>.events.jsonl --cap <per_min>`.
 
+### Walmart's daily call limit (`walmart_calls` in data/schedule.json, crawler/quota.py)
+
+Walmart's terms allow 5,000 calls a day on the key. The pipeline counts every call it makes (every HTTP attempt, a 429
+or a retry included) in `state/calls.json` on the data-store branch, per UTC hour and kind of work, and stops before
+`per_day - reserve` (4,500) in any `window_hours` (24) in a row; the reserve (500) is left to the app's live check and
+manual probes, which the ledger cannot see. At the limit a crawl or a store-price pass saves what it has and waits; the
+gate's live check, the audit and sizing do not start without room for all of their calls. Nothing is chained and nothing
+alerts: the 30-minute peek reads the ledger and the run summary says "Walmart call limit: N of 4500 ... waits until about
+<time> UTC". `plan=status` prints calls per day for the last 14 days; the file's `days` object holds 45. To change the
+limit, edit `walmart_calls.per_day` or `reserve` (the owner's decision). The Worker's live check is not counted and has
+no daily cap of its own; Cloudflare's dashboard (Workers, sfb-valuation, Metrics, Subrequests by hostname) shows its calls.
+
+
 ### Holds and retries
 A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/categories.json` changes (the candidate's
 `gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else
@@ -171,8 +184,12 @@ nor first in line every run. Two whole chunks in a row failing on server errors 
 `Unavailable`, what it priced is saved, the run ends normally and the schedule retries later; it does not open an issue.
 
 ### Search gold set
-`data/gold-search.json` holds 351 queries as volunteers type them, each with the words the right item must contain (and a
-size when the query states one). deploy-app runs `app/tools/gold.mjs` on every real pack (not the fixture): the summary
+`data/gold-search.json` holds 382 queries as volunteers type them, each with the words the right item must contain (and a
+size when the query states one). An everyday word ("green beans", "tuna", "dish soap") also says what must lead: `top`
+(how high the right item must rank), `first` and `top3` (what the first result, or any of the first three, must not be:
+over `max_price`, a case or multipack with `single`, larger than `max_size`, carrying a word listed in `not`) and
+`distinct` (no product twice). The ceilings describe the kind of item with room for prices to move; when one fails,
+read the miss in the summary ("the first result $5.58 is over $1.5") before changing it. deploy-app runs `app/tools/gold.mjs` on every real pack (not the fixture): the summary
 lists every miss with the top 3 found; below 95% opens `[search-gold]`, below 90% the step fails and the live site keeps
 the previous build. Locally: `node --max-old-space-size=6144 app/tools/gold.mjs --db app/dist/db`. When a volunteer
 reports a wrong result, add it as a query first, then fix the ranking (app/public/js/db-worker.js) until it passes.
@@ -241,7 +258,7 @@ Manual run: Actions → deploy-app → Run workflow → data = auto | fixture | 
 
 After the first deploy the app is at `https://sfb-value.<account>.workers.dev` (rename or add a custom domain in the
 Cloudflare dashboard). Volunteers open it once online and "Add to Home Screen"; everything then works offline.
-The app checks `db/current.json` on each launch and downloads a new snapshot in the background. It shows the price date,
+The app checks `db/current.json` on each launch and downloads a new snapshot in the background: food and essentials always, the other departments as the volunteer's download choice allows (Settings › Prices; by default only on a reported Wi-Fi or after "Download now", docs/DECISIONS.md 2026-12-22). It shows the price date,
 turns the banner amber after 40 days without new prices and red after 60 (the list is rebuilt monthly), with an "Update now" button; it asks the browser for
 persistent storage on every platform. There is no Web Push (iOS cannot refresh data in the background from a push).
 

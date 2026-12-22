@@ -19,6 +19,8 @@ app/
     js/resolve.js    resolution engine (exact → label → PLU → equivalent → closest)
     js/scanner.js    camera (1080p, full-resolution decode, try-harder) + native BarcodeDetector (self-tested) or zxing-cpp wasm in a worker; zooms in by itself after 4 s without a read where the camera can and back out after 6 s more, and is back at 1x whenever it is not reading; UPC-E in every form a detector reports it
     js/staleness.js  how old the prices are (fresh / amber from 40 days / red from 60) in a volunteer's words
+    js/keyed.js      a barcode keyed outside a text box (a keyboard-wedge scanner): its Enter looks the code up and never presses a button
+    js/tally.js      the tally's arithmetic, no DOM: typed quantities (1 to 999, a weight to 0.01 lb), the question above 25, which adds share a line, changing a line, the shared text
     vendor/          zxing-wasm 3.1.5 reader (ESM, MIT; the wasm is zxing-cpp, Apache-2.0: both licence texts alongside)   fonts/  Geist + Geist Mono, Manrope for the boot screen wordmark (all OFL)
   tools/
     make_fixture.py  760k-row synthetic snapshot in the crawler's row format (through crawler/normalize.py); its
@@ -48,7 +50,9 @@ rests. Results are a bottom-anchored list: the best match sits right above the s
 upward, so the eye never travels. Tapping a result (or a scan, a produce code, a store label) opens a
 **bottom sheet** whose only loud element is the price, followed by the exact item (brand bold, variant, size,
 pack, per-item price for packs), the date the price was checked, a note explaining anything unusual, a
-quantity or weight stepper, and **Add to tally**. The sheet's coloured label names the resolution kind:
+quantity or weight (−, a box to type the number in on the phone's number pad, +; 1 to 999), and **Add to tally**, which
+asks first, in the sheet, when the quantity is above 25 ("Add 61 items? … 61 × $1.24 = $75.64"; Cancel keeps the sheet).
+The sheet's coloured label names the resolution kind:
 
 | label | when | what is shown |
 |---|---|---|
@@ -74,7 +78,10 @@ launch a four-step **walkthrough** runs over the real screen (find the item, add
 on this phone): the card sits beside its subject, flips or centres when there is no room, and the spotlit Scan button and
 search box work. It is shown once per phone and can be replayed from Settings (`?tour=1` forces it, `?tour=0` skips it,
 as the measuring tools do; a launch from the Scan shortcut skips it for that launch). The tally (items, total,
-share/copy, remove with Undo, clear with an in-app confirmation), settings (appearance, vibration where the phone can
+share/copy, remove with Undo, clear with an in-app confirmation; every line has the same −, box, + as the sheet, a typed
+change offers Undo, and a change that takes a line from 25 or fewer to more than 25 is asked about under the line; the
+same item added again at the same price, with the same pack choice and price source, goes onto its line, and the toast
+says the line's new quantity and offers Undo: `js/tally.js` `lineKey`), settings (appearance, vibration where the phone can
 vibrate, live price check; a Prices card with the date, the source and the size on the phone, Check for new prices; a
 three-step How to use; an About fold with the result-label legend, the small print and the build; Reset app data with an
 in-app confirmation), scanner with torch, manual barcode entry for denied cameras and keyboard-wedge scanners. Nothing in
@@ -102,7 +109,7 @@ list of 2026-10-13 (2.57M items, 2.45M barcodes, 118k equivalents) is 152 MB ove
 
 | file | contents |
 |---|---|
-| `<version>/manifest.json` | snapshot facts + `shards[]`: id, name, tier (`core` = consumable departments, `more` = durables), departments, item and token counts, and the path, size and gzip size of each shard file |
+| `<version>/manifest.json` | snapshot facts + `shards[]`: id, name, tier (`core` = consumable departments, `more` = durables), departments, item and token counts, and the path, size and gzip size of each shard file; `priceDate` is the list's date, and a shard whose rows were carried over from an earlier list (their department was not crawled for this one) states `carried: { date, items, depts }`, the day those rows were last priced (the published manifest's `departments[name].crawled`, else `full_published`) |
 | shard `cols` | per-item columns in the shard's rank order: price (u32 cents: what the app shows), size (f32), pack (u16), unit, basis, flags, category (u8), Walmart id (f64), GTIN-14 (f64), flags2 (u8: placeholder, price withheld, discontinued, value confidence, store price, unit suspect, pack listing), value basis and Walmart's own price of a withheld item (or, for one unit of a "(N pack)" bundle listing, the bundle's own price). Placeholders are in the UPC index but never in the token index |
 | shard `strings` | `brand\x1Fname` blobs with offset tables, split so no file exceeds Cloudflare's 25 MiB limit |
 | shard `upc` | sorted GTIN-14 keys → rank, primary listing first for each barcode |
@@ -117,8 +124,9 @@ candidates first and can stop early. Each posting list decodes into a `Uint32Arr
 prefixes are warmed after load and the rest live in a small LRU.
 
 **On the device** — `db-client.js` downloads the *core* shards first and opens the app on them (ready in under a
-second on the fixture), then fetches the *more* shards in the background and adds them to the open database
-("more" event). Shard files go into one Cache Storage bucket, `sfb-db-files`, shared across versions; each version's
+second on the fixture). The *more* shards follow the volunteer's download choice (`moreDecision()`, see "Offline and
+updates"): when it allows them they are fetched in the background and added to the open database ("more" event);
+otherwise they are `held` and the app says which departments are not on the phone. Shard files go into one Cache Storage bucket, `sfb-db-files`, shared across versions; each version's
 manifest and per-version files go into `sfb-db-<version>`. Downloads run three at a time with three retries and
 back-off; a network failure stops the queue and the app says "No connection — prices will download when it's back"
 and retries every 30 s. Opening a shard means: read its files from Cache Storage, inflate with `DecompressionStream`,
@@ -188,8 +196,18 @@ WebKit ignoring the viewport's `interactive-widget` key (kept for Chrome on Andr
 
 ## Offline and updates
 
-- First open online: shell precached (~1.2 MB), the core tier downloaded (69 MB for the real list, 32 MB on the test
-  fixture) with a progress bar, the rest in the background; "Add to Home Screen" keeps iOS from evicting storage.
+- First open online: shell precached (~1.2 MB), then the core tier (food and essentials: 56 MB of the 135 MB list of
+  2026-10-21, as the app counts megabytes) with a progress bar; the card says that size, the size of the other
+  departments (79 MB) and what happens to them. "Add to Home Screen" keeps iOS from evicting storage.
+- The other departments follow the download choice in Settings (`sfb.download` in localStorage, `docs/DECISIONS.md`
+  2026-12-22): **All departments, on any connection**; the default, **on Wi-Fi only** where the browser reports the
+  connection (Chrome on Android: `navigator.connection.type` is `wifi` or `ethernet` and Data Saver is off) and
+  **when I say** where it does not (Safari on an iPhone, desktop browsers), in both cases with a "Download now (79 MB)"
+  card on the home screen and in Settings whose go-ahead holds for that price list; or **Food and essentials only**.
+  Choosing never removes anything; "Remove them from this phone" is its own confirmed step. A phone that already held
+  other departments when the choice arrived is recorded as "all departments". A new price list follows the same
+  choice: its core always downloads, its other departments only when the choice allows. The browser tools emulate a
+  phone on Wi-Fi (`tools/connection.mjs`) unless a check says otherwise.
 - Every later open: shell from the service worker, pack from Cache Storage, no network needed. The core departments
   (consumables, 45% of the real list) open first and the app is ready on them; the other departments on the phone open
   right behind, three shards at a time, and join the search ("Adding more departments" meanwhile; a barcode they hold
@@ -259,4 +277,7 @@ dialogs are real `<dialog>` elements with focus trapping and Escape/back-button 
 `aria-live`; the scanner makes the page behind it inert and closes on Escape; the dock precedes the list in the DOM so
 Tab order follows the thumb (search → Scan → best result). The whole app works one-handed from the bottom of the
 screen and with an external keyboard (`/` focuses search, Enter opens the best result, digits + Enter from a
-keyboard-wedge scanner resolve the code directly).
+keyboard-wedge scanner resolve the code directly). A sheet opens with the focus on the sheet itself, never on a button:
+Enter does nothing there, the first Tab goes to **Add to tally**, and Tab then Enter (or a tap) adds. A scanner's Enter
+never adds: characters keyed outside a text box and ended by Enter are looked up as a code, wherever the focus is
+(`js/keyed.js`; with a result on screen the scanned item replaces it, and the tally or Settings close first).

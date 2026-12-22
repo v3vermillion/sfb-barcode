@@ -189,7 +189,8 @@ What the clauses say, shortest form. **"Today"** marks a clause that today's own
 
 - **A. Purpose (T1 §1):** the API is for "advertising Walmart.com products online" and nothing else without written
   permission. The app values donations and shows no link or advertisement. **Today.**
-- **B. Limit (T1 §1):** "5000 calls per day". The pipeline plans on about 11,000. **Today.**
+- **B. Limit (T1 §1):** "5000 calls per day". The pipeline planned on about 11,000 until 2026-12-22; since then it
+  keeps to 4,500 in any 24 hours and leaves 500 to the live check (docs/DECISIONS.md, that date), until the owner decides.
 - **C. Passing data on (T1 §3, T2 §3):** no product information "to any third party partner, network or agency". The
   price list is on the public `data-store` branch, in public Releases, and downloadable from the app's address.
   **Today**, and the central question for other food banks.
@@ -239,7 +240,8 @@ Each step is small and can be undone.
 
 ## Open questions for the owner
 
-1. Whose name is on the Walmart I/O account, and should it be the food bank's rather than a person's?
+1. Whose name is on the Walmart I/O account, and should it be the food bank's rather than a person's? **Answered
+   (owner, 2026-12-22): the key is registered on walmart.io under Strongsville Emergency Food Bank.**
 2. Is the account also enrolled in Walmart's affiliate programme through Impact? (Decides whether T2 applies.)
 3. What daily limit does the walmart.io dashboard show for this key?
 4. Should the `data-store` branch and the Releases stay public while Walmart is asked? A private repository would

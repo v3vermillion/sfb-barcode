@@ -248,7 +248,38 @@ export function pruneOwnMatches(learned, max) {
   return out;
 }
 
-/** Human notes that explain the price's provenance; shown under the title. */
+// ---- the date of a price
+// The price list has one date (the manifest's priceDate: the day it was built). A row whose department was not crawled
+// for that list is carried over from an earlier one, and its shard states the day those rows were last priced
+// (tools/build-db.mjs: shards[].carried.date, from the published manifest's per-department crawl dates). An item's id is
+// its shard's index in the manifest * 2^24 + its rank in the shard (db-worker.js gidOf).
+const SHARD_SPAN = 16777216;
+const isDay = (s) => typeof s === "string" && /^\d{4}-\d\d-\d\d$/.test(s);
+/** The date of the price a volunteer sees for an item: { date, list, carried }. `list` is the price list's date; `date`
+ *  is the same for a row crawled for it, the day the row was last priced for a carried-over row, and null for a
+ *  carried-over row in a pack that does not say (a pack built before 2026-12-22): the caller keeps the undated wording. */
+export function priceDateOf(item, manifest) {
+  const list = manifest?.priceDate || String(manifest?.published || "").slice(0, 10) || "";
+  if (!item?.carried) return { date: list, list, carried: false };
+  const d = manifest?.shards?.[Math.floor(Number(item.rank) / SHARD_SPAN)]?.carried?.date;
+  return { date: isDay(d) && (!list || d <= list) ? d : null, list, carried: true };
+}
+/** Every date the open list's prices are from: { list, carried: [{ date, depts: [names] }] oldest first }. `carried` is
+ *  empty when every department was crawled for this list, or the pack does not say. */
+export function priceDatesOf(manifest) {
+  const list = manifest?.priceDate || String(manifest?.published || "").slice(0, 10) || "";
+  const by = new Map();
+  for (const sh of manifest?.shards || []) {
+    const c = sh?.carried;
+    if (!c || !isDay(c.date) || (list && c.date > list)) continue;
+    if (!by.has(c.date)) by.set(c.date, new Set());
+    for (const d of c.depts?.length ? c.depts : [sh.name || sh.id]) by.get(c.date).add(d);
+  }
+  return { list, carried: [...by].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([date, depts]) => ({ date, depts: [...depts] })) };
+}
+
+/** Human notes that explain the price's provenance; shown under the title. ctx: priceDateLong (the price list's date in
+ *  words), carriedDateLong (the day a carried-over row was last priced, in words; empty when the pack does not say). */
 export function notesFor(res, ctx = {}) {
   const notes = [];
   const it = res.item;
@@ -296,13 +327,23 @@ export function notesFor(res, ctx = {}) {
       notes.push({ tone: "warn", text: "This barcode is not in the price list and has no equivalent on file. Search by the name and size on the label; this phone remembers the match for the next scan." });
       if (res.checkOk === false) notes.push({ tone: "warn", text: "The check digit does not match, so a digit may have been mistyped." });
     }
+    // departments that are not on this phone (waiting for a download, or left out by the choice in Settings): the item
+    // may simply be one of theirs, and a search by name cannot find it here either
+    // (ctx.missing: "Home and Toys are not on this phone yet")
+    if (ctx.missing && res.codeType !== "PLU" && !res.badDigits && !res.noPrice) {
+      notes.push({ tone: "", text: `${ctx.missing}, so an item from there is not found here.${ctx.liveCheck ? " When online, its Walmart price is checked live." : ""} Settings has the download.` });
+    }
   }
   if (res.scanned?.checkOk === null && (res.kind === "exact" || res.kind === "equivalent" || res.kind === "unknown")) {
     notes.push({ tone: "warn", text: "Entered without its check digit, so the barcode cannot be verified. Confirm that the name matches the package." });
   }
   if (it) {
     if (it.retired) notes.push({ tone: "", text: "This is an older barcode for this item. The price shown is the current price." });
-    if (it.carried) notes.push({ tone: "equiv", text: `This item's department was not part of the ${ctx.priceDateLong || "latest"} update, so its price is from the previous price list.` });   // a department is re-crawled every 30 days; between runs its rows carry over whole (crawler/process.py)
+    // a department is re-crawled every 30 days; between runs its rows carry over whole (crawler/process.py), and the pack
+    // says which day they were last priced (priceDateOf); a pack that does not keeps the undated sentence
+    if (it.carried) notes.push({ tone: "equiv", text: ctx.carriedDateLong
+      ? `This item's department was not part of the ${ctx.priceDateLong || "latest"} update. Its price was last updated on ${ctx.carriedDateLong}.`
+      : `This item's department was not part of the ${ctx.priceDateLong || "latest"} update, so its price is from the previous price list.` });
     if (it.promo) notes.push({ tone: "", text: "This was a Rollback or sale price at the last update." });
     // Walmart's online stock says nothing about a grocery (88% of the list is "not available" online: store-only goods),
     // so only the store's own shelf is worth a note (2026-10-19)

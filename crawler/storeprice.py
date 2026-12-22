@@ -372,7 +372,7 @@ def _fetch(wm, ids, sid, calls, errors=None, retries=None):
 def refresh(wm, budget_min, now=None, cfg=None):
     """Price due rows at the configured store until done, the budget ends or Walmart throttles (Throttled propagates
     after the records fetched so far are saved). Returns a summary; writes store_prices/latest.json."""
-    from .wm import Throttled
+    from .wm import Throttled, DailyLimit
     cfg = cfg or config()
     if not cfg:
         return {"status": "skipped", "reason": "no data/store.json store_id"}
@@ -446,6 +446,8 @@ def refresh(wm, budget_min, now=None, cfg=None):
     except Throttled:
         outcome = "throttled"
         raise
+    except DailyLimit:
+        outcome = "quota"       # Walmart's daily call limit: what was priced is saved, the rest waits for room
     finally:
         save(sid, recs)
         latest = _marker(sid, len(ids) - done, now, recs, cfg, by_dept, scope)
