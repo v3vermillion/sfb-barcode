@@ -56,4 +56,4 @@ A snapshot publishes only when every gate passes; otherwise it holds and an issu
   app-browsers.yml (manual: app perf + screenshots in Chromium and WebKit, comparison in the run summary); actions/alert (issue alerts)
 - pipeline/ — Cloudflare Worker (public /v1/price/<gtin> live check, token-gated test routes)
 - app/ — PWA (public/ shell + workers, tools/ fixture + pack builder + measure, tests/); deploy-app.yml deploys it
-- docs/ — PLAN, DECISIONS, SCHEMA, RUNBOOK, WORKFLOW
+- docs/ — PLAN, DECISIONS, SCHEMA, RUNBOOK, WORKFLOW, OTHER-FOOD-BANKS
