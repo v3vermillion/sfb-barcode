@@ -139,9 +139,14 @@ class Run(StoreCase, unittest.TestCase):
         self.store.write_json(self.qa.PUB / "manifest.json", man)
         self.write_gates(audit_sample=20, audit_per_department=10)
         changed = {r["id"]: r["price"] * 2 for r in self.rows if r["dept"] == "Food"}        # every Food price moved
-        wm = FakeWM(self.rows, prices=changed, missing=[2000])
+        sellers = [r["id"] for r in self.rows if r["dept"] == "Pets"][1:4]                    # the buy box is another seller's
+        wm = FakeWM(self.rows, prices={**changed, **{i: 99.0 for i in sellers}}, missing=[2000], other_seller=sellers)
         with mock.patch.object(self.audit, "_now", return_value=NOW):
             res = self.audit.run(wm=wm)
+        asked = {i for c in wm.requested for i in c}
+        hit = sum(str(i) in asked for i in sellers)
+        self.assertGreater(hit, 0); self.assertLessEqual(res["other_seller"], hit)     # res counts the random sample alone
+        self.assertEqual(res["by_dept"]["Pets"].get("other_seller", 0), hit, "counted on their own, in neither found nor missing")
         self.assertEqual(sum(len(c) for c in wm.requested), 40, "20 random rows plus 10 per department")
         self.assertEqual(res["stratified_rows"], 20); self.assertEqual((res["calls"], res["stratified_calls"]), (2, 1), "20 rows per call")
         bd = res["by_dept"]

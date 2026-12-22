@@ -201,11 +201,23 @@ def _consumable_departments():
         return set()
 
 
+def other_seller(it):
+    """A lookup answered with a marketplace seller's offer (the same fields storeprice.walmart_sold and the Worker's
+    walmartSold read): `marketplace` true, or a seller named that is not Walmart.com. An answer that says neither is
+    Walmart's own, as before."""
+    seller = str(it.get("sellerInfo") or "").strip().lower()
+    return it.get("marketplace") is True or bool(seller and seller != "walmart.com")
+
+
 def live_check(wm, sample, tolerance=0.05):
     """Compare snapshot prices with Walmart right now, LIVE_CHUNK ids per call. Stops at the first
     transport/throttle error and reports what it managed to check (error recorded, never raised).
-    Rates are over the rows Walmart still lists: a listing that is gone is not a wrong price (donors give old
-    stock, and the app keeps pricing it); it is counted in `missing` and reported on its own. `close` counts live
+    Rates are over the rows Walmart still lists and still sells itself: a listing that is gone is not a wrong price
+    (donors give old stock, and the app keeps pricing it); it is counted in `missing` and reported on its own. So is a
+    lookup that answers with another seller's offer (`other_seller`): the crawl keeps Walmart's own offers only
+    (soldByWmt=true) while a plain lookup answers with whoever holds the buy box, so such a row compares Walmart's last
+    price with a marketplace seller's (other_seller(): the rule the store prices and the app's live check already
+    follow; measured on the held snapshot of 2026-10-21, docs/DECISIONS.md 2026-12-22). `close` counts live
     prices within `tolerance` of the snapshot (exact included); `by_tier` splits consumable from durable rows."""
     by_id = {str(r["id"]): r for r in sample}
     # a row showing the store's price is compared with the store's price now, every other row with Walmart.com's
@@ -215,7 +227,7 @@ def live_check(wm, sample, tolerance=0.05):
     for store_rows in (False, True):
         ids = [i for i, r in by_id.items() if ("store_price" in (r.get("flags") or [])) == store_rows]
         chunks += [(ids[i:i + LIVE_CHUNK], sid if store_rows else None) for i in range(0, len(ids), LIVE_CHUNK)]
-    res = {"sample": len(by_id), "checked": 0, "exact": 0, "within_5pct": 0, "close": 0, "missing": 0, "calls": 0,
+    res = {"sample": len(by_id), "checked": 0, "exact": 0, "within_5pct": 0, "close": 0, "missing": 0, "other_seller": 0, "calls": 0,
            "tolerance": tolerance, "by_tier": {"consumable": {"found": 0, "exact": 0, "close": 0, "missing": 0},
                                               "durable": {"found": 0, "exact": 0, "close": 0, "missing": 0}},
            "examples": [], "error": None, "by_row": {}}
@@ -236,6 +248,10 @@ def live_check(wm, sample, tolerance=0.05):
                 res["missing"] += 1; tier["missing"] += 1; res["by_row"][iid] = "missing"
                 res["examples"].append({"id": r["id"], "name": r["name"], "snapshot": r["price"], "live": None})
                 continue
+            if other_seller(it):
+                # the buy box is another seller's right now: not Walmart's price, so neither right nor wrong
+                res["other_seller"] += 1; res["by_row"][iid] = "other_seller"
+                continue
             tier["found"] += 1
             # a pack_listing row is one unit of a bundle listing: Walmart's price for the listing is for all of them
             n = r.get("listing_pack") if "pack_listing" in (r.get("flags") or ()) else None
@@ -254,12 +270,13 @@ def live_check(wm, sample, tolerance=0.05):
                     res["by_row"][iid] = "far"
                 res["examples"].append({"id": r["id"], "name": r["name"], "snapshot": r["price"], "live": round(live_price, 2)})
     n = res["checked"]
-    found = n - res["missing"]
+    found = n - res["missing"] - res["other_seller"]
     res["found"] = found
     res["match_rate"] = round(res["exact"] / found, 4) if found else None
     res["within_5pct_rate"] = round(res["within_5pct"] / found, 4) if found else None
     res["close_rate"] = round(res["close"] / found, 4) if found else None
     res["missing_rate"] = round(res["missing"] / n, 4) if n else None
+    res["other_seller_rate"] = round(res["other_seller"] / n, 4) if n else None
     for t in res["by_tier"].values():
         t["close_rate"] = round(t["close"] / t["found"], 4) if t["found"] else None
     res["examples"].sort(key=lambda e: -(abs(e["snapshot"] - e["live"]) / e["snapshot"] if e["live"] is not None and e["snapshot"] else 9e9))
@@ -288,8 +305,10 @@ def gate_live(rows, wm, cfg, seed):
     found, tiers = res["found"], res["by_tier"]
     pct = lambda v: f"{v:.1%}" if isinstance(v, (int, float)) else "-"
     detail = (f"{res['close']}/{found} within {tol:.0%} ({pct(res['close_rate'])}; exact {res['exact']}, {pct(res['match_rate'])}) "
-              f"of the rows Walmart still lists; no longer listed: {res['missing']} of {res['checked']} "
-              f"({pct(res['missing_rate'])}, not counted as wrong); consumable {pct(tiers['consumable']['close_rate'])} "
+              f"of the rows Walmart still lists and sells itself; no longer listed: {res['missing']} of {res['checked']} "
+              f"({pct(res['missing_rate'])}, not counted as wrong); answered with another seller's offer: "
+              f"{res.get('other_seller', 0)} ({pct(res.get('other_seller_rate'))}, not counted); "
+              f"consumable {pct(tiers['consumable']['close_rate'])} "
               f"of {tiers['consumable']['found']}, durable {pct(tiers['durable']['close_rate'])} of {tiers['durable']['found']}; "
               f"{res['calls']} calls")
     if res["error"]:
