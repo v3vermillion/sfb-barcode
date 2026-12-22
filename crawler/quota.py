@@ -46,8 +46,10 @@ SAVE_EVERY = 25             # calls between rewrites of the ledger file
 KINDS = ("size", "crawl", "gate", "audit", "store", "lookup", "other")
 # room a job needs before it starts: jobs that cannot stop half way (the gate's and the audit's live check, sizing)
 # need their whole cost, a crawl or a store-price pass stops by itself at the limit
-NEED = {"build": 80, "recheck": 80, "audit": 150, "size": 60}
-WALMART_JOBS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "store")
+# the daily barcode lookup needs no room to start: it has its own allowance (lookup_per_day), does its other steps
+# without Walmart and lets the barcodes wait when there is none (crawler/lookup.py)
+NEED = {"build": 80, "recheck": 80, "audit": 150, "size": 60, "lookup": 0}
+WALMART_JOBS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "store", "lookup")
 
 
 def path():

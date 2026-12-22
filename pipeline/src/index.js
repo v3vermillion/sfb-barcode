@@ -392,7 +392,7 @@ export class Learned {
     return { ok: true, used: used + 1, limit };
   }
   // {"days": {"YYYY-MM-DD": calls, ...}, "last24h": calls} for the kept days (UTC), as JSON text (kept a minute). The
-  // weekly check in GitHub Actions reads exactly this shape.
+  // weekly look in GitHub Actions (watch.yml, crawler/repair.py _watch_calls) reads `days` in exactly this shape.
   callsJson(now = Date.now()) {
     if (!this.cache.calls || now - this.cache.calls.at > 60000) {
       const days = {};
@@ -621,7 +621,7 @@ async function unknownRoute(req, env) {
 }
 
 // GET /v1/calls: the Walmart calls this Worker made, {"days": {"YYYY-MM-DD": n, ...}, "last24h": n}: per UTC day for the
-// kept days (45) and in the last 24 hours. Numbers only, no credential: the weekly check adds them to the pipeline's
+// kept days (45) and in the last 24 hours. Numbers only, no credential: the weekly look (watch.yml) adds them to the pipeline's
 // own ledger. The limit they are held to is WM_DAILY_RESERVE (/health shows it).
 async function callsRoute(req, env) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });

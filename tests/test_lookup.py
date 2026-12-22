@@ -266,7 +266,14 @@ class Run(Base):
             res = self.go(FakeWorker([CRISPS, NOWHERE, KETTLE]), FakeWalmart(fail_after=1, error=err))
             self.assertEqual((res["status"], res["waiting_for_walmart"], self.wm.calls), ("waiting", 2, 1), type(err).__name__)
             self.assertTrue(any("Walmart lookups stopped" in n for n in res["notes"]))
+            self.assertIn(type(err).__name__, res["walmart_error"], "the caller is told what stopped Walmart")
             self.assertEqual(len(self.log()[1]), 1)
+
+    def test_a_refused_key_is_reported_to_the_caller_and_the_barcodes_wait(self):
+        res = self.go(FakeWorker([CRISPS, NOWHERE]), FakeWalmart(fail_after=0, error=RuntimeError("HTTP 401 for /items?upc=1: unauthorized")))
+        self.assertIn("HTTP 401 ", res["walmart_error"]); self.assertEqual((res["status"], res["waiting_for_walmart"]), ("waiting", 2))
+        self.assertEqual(self.read("lookup/latest.json")["walmart_error"], res["walmart_error"])
+        self.assertNotIn("walmart_error", self.go(FakeWorker([CRISPS, NOWHERE])), "answered again: nothing to report")
 
     def test_an_api_that_could_not_be_asked_leaves_the_barcode_pending_not_unknown(self):
         res = self.go(FakeWorker([NOWHERE]), of=FakeSource(asked=False))

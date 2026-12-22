@@ -512,10 +512,12 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
                 wm_items[g] = walmart_lookup(wm, g)
             except (DailyLimit, Throttled) as e:
                 waiting = todo[i:]
+                res["walmart_error"] = f"{type(e).__name__}: {str(e)[:160]}"
                 res["notes"].append(f"Walmart lookups stopped: {str(e)[:160]}")
                 break
-            except Exception as e:      # an outage on Walmart's side: these barcodes wait, the run goes on
+            except Exception as e:      # an outage or a refused key on Walmart's side: these barcodes wait, the run goes on
                 waiting = todo[i:]
+                res["walmart_error"] = f"{type(e).__name__}: {str(e)[:160]}"
                 res["notes"].append(f"Walmart lookups stopped: {type(e).__name__}: {str(e)[:160]}")
                 break
         res["walmart_calls"] = getattr(wm, "calls", 0) - before

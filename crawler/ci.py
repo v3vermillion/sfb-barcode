@@ -29,30 +29,31 @@ Outputs written to $GITHUB_OUTPUT (every run writes all of them):
   alert_body_file absolute path of a markdown file holding the body (outside the store)
   resolve         comma-separated alert keys whose condition cleared this run (may be empty)
 
-Alert keys (one GitHub issue per key, label pipeline-alert, see .github/actions/alert):
-  pipeline-failed     the workflow failed (raised by the workflow's `if: failure()` step, resolved by the
-                      next successful run)
-  gates-hold          the candidate snapshot is held by the gates; body = build/candidate/report.md
-  review-key-invalid  the sample review's API call was rejected: invalid/revoked key (401) or no permission (403)
-  review-credits      the sample review's API call failed because the Anthropic account is out of credits
-  review-key-missing  the sample review was skipped because ANTHROPIC_API_KEY is not set, so the
-                      snapshot is held
-  review-model        the review model is retired or not on the key (404) and no replacement could be listed
-                      (the review itself first tries the newest current model: review.fallback_model)
-  schedule-gap        pipeline runs arrived more than SCHEDULE_GAP_HOURS apart while idle: GitHub is dropping the
-                      30-minute schedule and the Cloudflare watchdog (pipeline Worker cron) is not dispatching
-  audit-regression    the weekly live audit found the published prices drifting (audit.run alert flag)
-  accuracy-budget     the per-department refresh plan cannot hold the target within the Walmart quota (cadence.plan fits=false)
-  data-store-size     the files on the data-store branch passed 1 GB (store.STORE_ALERT_BYTES)
-  snapshot-archive    a published snapshot could not be kept as a GitHub Release for rollback
-  audit-failed        the live audit could not reach Walmart (an HTTP 4xx at once, else AUDIT_ERRORS_ALERT attempts)
-  stale-prices        the published snapshot is older than schedule.stale_days and no crawl is running
-  throttled           three or more consecutive crawl runs ended rate limited (state.throttled_runs)
-  deploy-failed / deploy-mismatch   raised by deploy-app.yml
+Alert keys (one GitHub issue per key, label pipeline-alert, see .github/actions/alert). crawler/alerts.py KINDS is the
+whole list with who each one is for and the one thing to do; since 2026-12-22 an issue opens only when the pipeline
+could not get around the problem by itself:
+  gates-hold          the gates held the same department's crawl twice in a row (a first hold is only reported: the
+                      department keeps its published prices and is crawled afresh a week later)
+  review-key-invalid / review-credits / review-key-missing / review-model
+                      the sample review cannot run (key, credits, model); the candidate publishes on the deterministic
+                      gates alone after sample_review.unavailable_grace_days
+  walmart-key         Walmart answers 401/403, the WM_* secrets are missing, or it rate limited every run for
+                      health.THROTTLE_PERSON_DAYS: Walmart jobs wait, one call tries again every health.RETRY_HOURS
+  crawl-truncated     the same department ended early or was refused in two crawls in a row (the first time it is
+                      set aside, the rest publishes, and it is crawled afresh a week later)
+  audit-failed        the live audit could not run AUDIT_ERRORS_ALERT times in a row for another reason than the key
+  stale-prices        the published snapshot is older than schedule.stale_days and the pipeline is not getting a new one
+  data-store-size     the data-store branch is past 1 GB after everything that can be rebuilt was removed
+  snapshot-archive    a published snapshot could not be kept as a GitHub Release in health.ARCHIVE_ALERT_AFTER tries
+  pipeline-failed     a run failed and so did its automatic retry (raised by the workflow; a job that crashes twice is
+                      stepped over, see crawler/health.py)
+  deploy-failed / deploy-mismatch / search-gold   raised by deploy-app.yml
   tests-failed        raised by tests.yml on main
-Resolution: published -> gates-hold, review-key-missing, review-key-invalid, review-credits, review-model, stale-prices (a publish
-under the review grace keeps the review-* issues open); crawl progress -> throttled; runs close together -> schedule-gap;
-audit ok -> audit-regression, audit-failed; a successful run -> pipeline-failed (done by the workflow).
+Retired (alerts.RETIRED: fixed by the pipeline itself, closed if still open): schedule-gap, throttled, audit-regression,
+accuracy-budget.
+Resolution: published -> gates-hold, review-*, stale-prices (a publish under the review grace keeps the review-* issues
+open); a crawl without leftovers -> crawl-truncated; audit ok -> audit-failed; Walmart answering -> walmart-key; a run
+that ends well with no job stepped over -> pipeline-failed.
 
 Local use: WM_CONSUMER_ID / WM_PRIVATE_KEY set and SFB_STORE pointing at a data-store checkout.
 """
@@ -60,7 +61,7 @@ import argparse, shutil, hashlib, inspect, json, os, subprocess, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import crawl, process, qa, identify, quota, store, storeprice
+from . import alerts as alert_kinds, crawl, health, process, qa, identify, quota, store, storeprice
 from .wm import DailyLimit
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -74,15 +75,15 @@ PLANS = ("continue", "full", "core", "approve", "identify", "audit", "size", "st
 # gates.json statuses that mean "held, waiting for a decision" (new qa: hold; old qa: needs_review / awaiting_approval)
 HOLD_STATUSES = ("hold", "needs_review", "awaiting_approval")
 CANDIDATE_STATES = ("built", "needs_review", "awaiting_approval")
-THROTTLED_ALERT_AFTER = 3
 SIZING_ERROR_RETRY_DAYS = 1
 # a hold that qa marked transient (live check or review could not run) is re-checked this often, not every 30 min
 TRANSIENT_RETRY_HOURS = 6
-AUDIT_ERRORS_ALERT = 3          # consecutive failed audit attempts (one per TRANSIENT_RETRY_HOURS) before audit-failed
+AUDIT_ERRORS_ALERT = 12         # consecutive failed audit attempts (one per TRANSIENT_RETRY_HOURS: three days) before audit-failed
+# work that gets a new price list published; while the next run does one of these, old prices are being dealt with
+WHOLE_RUN = "(the whole run)"   # a held run whose state names no department is counted under this name
+FRESHENING = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh")
 PUBLISH_RESOLVES = ("gates-hold", "review-key-missing", "review-key-invalid", "review-credits", "review-model", "stale-prices")
 REVIEW_ALERTS = ("review-key-missing", "review-key-invalid", "review-credits", "review-model")
-SCHEDULE_GAP_HOURS = 3          # an idle gap between pipeline runs longer than this (within SCHEDULE_GAP_WINDOW_H) is a
-SCHEDULE_GAP_WINDOW_H = 24      # dropped schedule: the watchdog (pipeline Worker cron, RUNBOOK) should keep it under an hour
 
 # store paths (functions, so a reloaded store.ROOT is honoured)
 _state_path = lambda: store.ROOT / "state" / "run.json"
@@ -432,7 +433,8 @@ def due_departments(manifest, cadence, cfg, scope, now, held=None):
             # on and Food, Pharmacy, Personal Care and Pets never came due: audit W2-001, 2026-10-21.)
             when = fallback_full
         age = age_days(when, now)
-        if age is None or age > cad.interval_for(name, cadence, bool(d.get("consumable")), cfg):
+        if age is None or age > cad.interval_for(name, cadence, bool(d.get("consumable")), cfg) \
+                or cad.recrawl_due(name, cadence, when, age, cfg):     # the last audit found its prices drifted
             due.append(name)
     return due, bool(scope) and len(due) == len(scope)
 
@@ -595,6 +597,9 @@ def _describe(inp, now):
         L.append(f"- cadence: plan of {str(cad.get('computed'))[:10]}, expected {cad.get('expected_close_rate')} vs target "
                  f"{cad.get('target_close_rate')} ({'fits' if cad.get('fits') else 'does not fit'}); due: {', '.join(due) or 'none'}")
     L.append(_quota_line(now))
+    trouble = health.describe(health.load(), now)
+    if trouble:
+        L.append(trouble)
     return "\n".join(L)
 
 
@@ -644,6 +649,189 @@ def _quota_line(now):
 def _quota_blocked(work, now):
     """A sentence when Walmart's daily call limit leaves no room for `work` now; None when it may start."""
     return quota.blocked(work, quota.load()[0], quota.config(), now)
+
+
+# ----------------------------------------------------------------------------- getting around trouble (crawler/health.py)
+
+_HEALTH = None                                           # this run's copy of state/health.json (main() resets it)
+_RUN = {"work": None, "refused": False, "throttled": False, "saved": None}
+
+
+def _h():
+    global _HEALTH
+    if _HEALTH is None:
+        _HEALTH = health.load()
+        _RUN["saved"] = json.dumps(_HEALTH, sort_keys=True)
+    return _HEALTH
+
+
+def _save_health(now, why):
+    """Write state/health.json and commit it when it differs from what is on the branch. Never a second failure."""
+    h = _h()
+    cur = json.dumps(h, sort_keys=True)
+    if cur == _RUN.get("saved"):
+        return False
+    try:
+        health.save(h, now)
+        _RUN["saved"] = cur
+        store.checkpoint(why)
+    except Exception as e:                               # noqa: BLE001 - the record is a help, never a second failure
+        print(f"health record not saved ({type(e).__name__}: {e})")
+        return False
+    return True
+
+
+def _around(inp, work, now):
+    """The inputs as decide() must see them to pick what comes after `work`, for a job that is stepped over: its own
+    input reads as done for now. For a job of the run in state/run.json the run is parked: nothing of it is done and
+    no other crawl starts in its place (decide()'s rollback pause does exactly that), while the audit, the
+    identification data and the store prices go on. None: nothing is known to come after `work` (a job kind this
+    function has no line for, or a run job with nothing published yet)."""
+    stamp = now.isoformat(timespec="seconds")
+    inp = dict(inp)
+    if work == "audit":
+        inp["audit"] = {"status": "stepped-over", "checked": stamp}
+    elif work == "identify":
+        inp["identify"] = {"refreshed": stamp}
+    elif work == "store":
+        inp["store_prices"] = {"due": 0, "next_due": "9999-12-31"}
+    elif work == "lookup":
+        inp["lookup"] = {"status": "stepped-over", "checked": stamp}
+    elif work in health.RUN_JOBS and isinstance(inp.get("manifest"), dict):
+        inp["state"] = None
+        inp["manifest"] = {**inp["manifest"], "rolled_back_at": stamp}
+    else:
+        return None
+    return inp
+
+
+def _walmart_wait(work, now, h):
+    """A sentence when `work` calls Walmart and Walmart is not to be called now: the secrets are missing, the key is
+    refused, or run after run was rate limited (health.blocked). None when it may start."""
+    if work in health.WALMART_JOBS and not _has_wm_credentials():
+        return (f"The repository secrets WM_CONSUMER_ID / WM_PRIVATE_KEY are not set, so {work} waits. The published "
+                "price list stays live.")
+    return health.blocked(work, h, now)
+
+
+def _next_work(inp, now, h):
+    """decide(), going past the jobs that cannot usefully run now, so that one of them never keeps the others waiting:
+    a job that crashed health.CRASHES_BEFORE_STEP_OVER times in a row, until its next try is due (health.RETRY_HOURS:
+    it no longer fails a run every 30 minutes), and a job that calls Walmart while Walmart is not to be called
+    (_walmart_wait). Returns (work, the crashed jobs stepped over, [(job, why it waits)])."""
+    work = decide_from(inp, now)
+    crashed, waiting, seen = [], [], inp
+    while work != "none":
+        if health.stepped_over(h, work, now):
+            crashed.append(work)
+        else:
+            wait = _walmart_wait(work, now, h)
+            if not wait:
+                break
+            waiting.append((work, wait))
+        seen = _around(seen, work, now)
+        work = decide_from(seen, now) if seen else "none"
+        if work in crashed or work in [w for w, _ in waiting]:
+            work = "none"
+    return work, crashed, waiting
+
+
+def _walmart_watch(h, now):
+    """[walmart-key]: the Walmart conditions only the owner can clear. Raised while one stands, with a body that does
+    not change from run to run (the issue is opened once); resolved when none does."""
+    w = h.get("walmart") if isinstance(h.get("walmart"), dict) else {}
+    days = health.throttle_days(h, now)
+    if not _has_wm_credentials():
+        title, why = "the Walmart key is missing", "The repository secrets `WM_CONSUMER_ID` and `WM_PRIVATE_KEY` are not set."
+    elif isinstance(w.get("refused"), dict):
+        title = "Walmart refuses the key"
+        why = (f"Since {str(w['refused'].get('since'))[:16]} UTC Walmart answers the pipeline's calls with "
+               f"`{w['refused'].get('error')}`. That is what a rotated, expired or revoked key looks like.")
+    elif days is not None and days >= health.THROTTLE_PERSON_DAYS and int((w.get("throttled") or {}).get("runs") or 0) >= health.THROTTLE_RUNS:
+        title = f"Walmart has rate limited every run for {health.THROTTLE_PERSON_DAYS} days"
+        why = (f"Since {str(w['throttled'].get('since'))[:16]} UTC every run ended rate limited (HTTP 429) although each "
+               f"waited out Walmart's back-off and the pipeline pauses {health.THROTTLE_PAUSE_HOURS} hours between tries. "
+               "The key may be limited or suspended on Walmart's side: the walmart.io dashboard says.")
+    else:
+        resolve("walmart-key")
+        return False
+    alert("walmart-key", title,
+          alert_kinds.do("walmart-key") + "\n\n" + why + "\n\n"
+          f"Meanwhile the published price list stays live and the app works from it. Jobs that call Walmart wait; one "
+          f"call tries again every {health.RETRY_HOURS} hours, and this issue closes by itself when Walmart answers.")
+    return True
+
+
+def _crash_watch(h, now):
+    """[pipeline-failed] for a job that keeps crashing and is being stepped over (the workflow raises the same key for
+    a run that failed twice for any other reason). The body names the job and its error and does not change between
+    tries, so the issue is opened once."""
+    crashes = h.get("crashes") if isinstance(h.get("crashes"), dict) else {}
+    bad = {w: r for w, r in sorted(crashes.items()) if isinstance(r, dict) and int(r.get("count") or 0) >= health.CRASHES_BEFORE_STEP_OVER}
+    if not bad:
+        return False
+    alert("pipeline-failed", "a pipeline job keeps failing: " + ", ".join(bad),
+          alert_kinds.do("pipeline-failed") + "\n\n"
+          + "\n".join(f"- **{w}** fails since {str(r.get('first'))[:16]} UTC: `{r.get('error')}`" for w, r in bad.items()) + "\n\n"
+          f"The pipeline steps over a job that fails twice in a row: it is tried again every {health.RETRY_HOURS} hours and "
+          "the other jobs go on meanwhile. The published price list stays live. This issue closes by itself when the "
+          "job works again.")
+    return True
+
+
+def _trouble(e, now):
+    """A `continue` run ended in an exception. True: it was Walmart refusing the key, which is recorded, said in
+    [walmart-key] and not a failure of the run (Walmart jobs wait, one call tries again every health.RETRY_HOURS).
+    False: a crash, recorded against the job so that the second in a row makes the pipeline step over it; the caller
+    raises it again and the run fails."""
+    h = _h()
+    work = _RUN.get("work") or "inspect"
+    h.pop("running", None)
+    refusal = isinstance(e, RuntimeError) and health.is_refusal(e)
+    if refusal:
+        health.refused(h, e, now)
+        _RUN["refused"] = True
+        summary(f"**Walmart refused the key** during {work}: `{str(e)[:200]}`. Nothing is lost; Walmart jobs wait and one "
+                f"call tries again every {health.RETRY_HOURS} hours. The published price list stays live.")
+        _walmart_watch(h, now)
+    else:
+        rec = health.crashed(h, work, f"{type(e).__name__}: {e}", now)
+        print(f"{work} crashed ({rec['count']} in a row): {type(e).__name__}: {e}")
+    _save_health(now, f"health: {work} " + ("refused by Walmart" if refusal else "crashed"))
+    return refusal
+
+
+def _begin(work, h, now):
+    """Mark `work` as running before it starts, so a run that is killed (out of memory, the 6-hour limit) is counted as
+    a crash by the next one (health.settle) instead of being repeated for ever."""
+    if work == "none":
+        return
+    h["running"] = {"work": work, "since": now.isoformat(timespec="seconds")}
+    _save_health(now, f"health: {work} started")
+
+
+def _ended_well(now, plan=None):
+    """The plan ran to its end: forget the job's crashes, note that Walmart answered, say what still stands
+    ([walmart-key], [pipeline-failed]) and close what does not."""
+    h = _h()
+    work = _RUN.get("work")
+    if _outputs.get("review") == "pending":
+        # the sample review and `--plan finish` follow in the same workflow run: the job is not over. Its mark stays, so
+        # a review step or a finish that crashes or is killed counts against the job (health.settle in the next run)
+        # and is stepped over like any other crash; `finish` takes the mark away when it ends well.
+        work = None
+    else:
+        mark = h.pop("running", None)
+        if plan == "finish" and isinstance(mark, dict):
+            work = mark.get("work")
+    if work and work != "none":
+        health.worked(h, work)
+    if _METER is not None and _METER.spent and not _RUN["refused"] and not _RUN["throttled"]:
+        health.answered(h)
+    _walmart_watch(h, now)
+    if not _crash_watch(h, now):
+        resolve("pipeline-failed")
+    _save_health(now, "health")
 
 
 def _wm():
@@ -746,38 +934,42 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
         outcome = "quota"
     state = _read_state() or state
     cut = crawl.truncated(state)
+    h, days = _h(), inp["cfg"].get("hold_recrawl_days", 7) if isinstance(inp.get("cfg"), dict) else 7
     if cut:
-        alert("crawl-truncated", f"{len(cut)} department crawl(s) ended early or were refused",
-              f"The crawl `{state.get('run_id')}` could not complete these: Walmart ended them well short of the page count "
-              "it reports itself (even after retrying from the next cursor), or refused the category id:\n\n"
-              + "\n".join(f"- {c}" for c in cut) + "\n\n"
-              "They are marked `truncated` or `failed`, so the snapshot holds at the departments_complete gate instead of "
-              "publishing a gap. Fix in data/categories.json: give a cut-short department a `split` (child nodes, each "
-              "crawled on its own), or correct or remove a refused child node id; the running crawl picks the edit up and "
-              "re-crawls just that department.")
+        # the first time is the pipeline's to deal with: the gates set the department aside, the rest publishes, and it is
+        # crawled afresh `hold_recrawl_days` later (Walmart's short answers often are passing). Only a department cut
+        # short in two crawls in a row needs a decision about its child categories, which is crawl scope: the owner's.
+        repeat = health.again(h, "truncated", _cut_departments(state), state.get("run_id"), utcnow())
+        if repeat:
+            alert("crawl-truncated", f"{len(repeat)} department(s) cut short or refused in two crawls in a row: " + ", ".join(repeat),
+                  alert_kinds.do("crawl-truncated") + "\n\n"
+                  f"The crawl `{state.get('run_id')}` could not complete these: Walmart ended them well short of the page count "
+                  "it reports itself (even after retrying from the next cursor), or refused the category id:\n\n"
+                  + "\n".join(f"- {c}" for c in cut) + "\n\n"
+                  f"It is the second crawl in a row for {', '.join(repeat)}, so waiting did not help. Meanwhile the other "
+                  "departments publish as usual, and these keep the prices already published and are tried again every "
+                  f"{days:g} days. The lasting fix is in data/categories.json: a `split` (child nodes, each crawled on its "
+                  "own) for a department that is cut short, or a corrected child node id for one that is refused; the "
+                  "running crawl picks the edit up and re-crawls just that department.")
+        else:
+            summary("- cut short or refused by Walmart in this crawl: " + "; ".join(cut) + ". First time: nobody is asked. "
+                    f"The gates set these aside (they keep their published prices), the rest publishes, and they are crawled "
+                    f"afresh {days:g} days later.")
     else:
-        resolve("crawl-truncated")
+        whole = [d.get("name") for d in state.get("departments") or [] if isinstance(d, dict) and d.get("status") == "done"]
+        health.cleared(h, "truncated", whole)
+        if not health.repeated(h, "truncated"):
+            resolve("crawl-truncated")
     before = int(state.get("throttled_runs") or 0)
     if outcome == "throttled":
         state["throttled_runs"] = before + 1
         _write_state(state)
-        # chain like a budget pause: the run already sat out up to Walmart's 45-minute back-off cap before giving up,
-        # so the next run starts well spaced; the 30-minute schedule stays the backstop if the chain is lost
-        set_out("next", "continue")
-        summary(f"Paused by Walmart rate limiting ({state['throttled_runs']} run(s) in a row) after the back-off cap; "
-                "chaining the next run.")
-        if state["throttled_runs"] >= THROTTLED_ALERT_AFTER:
-            alert("throttled", f"Walmart rate limiting for {state['throttled_runs']} consecutive runs",
-                  f"The crawl `{state.get('run_id')}` ended rate limited (HTTP 429 beyond the per-run wait cap) in "
-                  f"{state['throttled_runs']} consecutive runs.\n\n- calls so far: {state.get('calls')}\n"
-                  f"- time spent waiting on 429s: {state.get('throttle_wait_s')} s\n\n"
-                  "Each run waits out Walmart's back-off before the next one is chained; nothing is lost. If this persists for a day, the key "
-                  "may be limited on Walmart's side (walmart.io dashboard) or the pacing in crawler/wm.py needs to slow down.")
+        _throttled(f"Crawl paused by Walmart rate limiting after the back-off cap ({state.get('calls')} calls so far, "
+                   f"{state.get('throttle_wait_s')} s spent waiting on 429s).")
     else:
         if before:
             state["throttled_runs"] = 0
             _write_state(state)
-        resolve("throttled")
         if outcome in ("budget", "done"):
             set_out("next", "continue")
             summary("Crawl paused on budget; chaining the next run." if outcome == "budget"
@@ -789,8 +981,32 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
             summary(f"Crawl paused at Walmart's daily call limit ({c['limit']} calls in any {c['window_hours']} hours; "
                     f"{c['per_day']} a day allowed, {c['reserve']} kept for the app's live check). Every page fetched is saved; "
                     f"it goes on at about {when.strftime('%Y-%m-%d %H:%M') if when else '?'} UTC.")
+            _finished_first(inp, utcnow())
     store.checkpoint(f"{state.get('run_id')} {outcome}")
     return outcome
+
+
+def _cut_departments(state):
+    """The names of the departments crawl.truncated() speaks of."""
+    return sorted({d.get("name") for d in (state or {}).get("departments") or []
+                   if isinstance(d, dict) and d.get("name")
+                   and any(t.get("status") in ("truncated", "failed") for t in (d.get("units") or [d]))})
+
+
+def _throttled(what):
+    """A run ended rate limited (HTTP 429 beyond the per-run wait cap). The first runs chain the next one, which starts
+    well spaced because this one sat out Walmart's back-off. After health.THROTTLE_RUNS in a row nothing is chained and
+    Walmart jobs wait health.THROTTLE_PAUSE_HOURS (health.blocked): the pipeline slows down by itself instead of asking
+    someone to look (it was a [throttled] issue until 2026-12-22). Only rate limiting that lasts
+    health.THROTTLE_PERSON_DAYS is Walmart's decision about the key, and is said in [walmart-key]."""
+    rec = health.throttled(_h(), utcnow())
+    _RUN["throttled"] = True
+    if rec["runs"] < health.THROTTLE_RUNS:
+        set_out("next", "continue")
+        summary(f"{what} {rec['runs']} run(s) in a row; chaining the next run.")
+    else:
+        summary(f"{what} {rec['runs']} runs in a row: nothing is chained, and the pipeline waits "
+                f"{health.THROTTLE_PAUSE_HOURS} hours before it calls Walmart again. Nothing is lost.")
 
 
 # ----------------------------------------------------------------------------- work: build / check / publish
@@ -912,23 +1128,41 @@ def _publish(state, approve=False):
         print("publish declined by qa.publish; treating the snapshot as held")
         _hold(state)
         return False
+    freed = _prune_published(state.get("run_id"))
     store.checkpoint(f"{state.get('run_id')} published" + (" (approved manually)" if approve else ""))
     compact_store()
     man = store.read_json(_manifest_path()) or {}
     grace = (man.get("gates") or {}).get("review_grace") if isinstance(man.get("gates"), dict) else None
     aside = {k: v for k, v in (man.get("held") or {}).items() if isinstance(v, dict) and v.get("run_id") == man.get("version")} \
         if isinstance(man.get("held"), dict) else {}
-    resolve(*(k for k in PUBLISH_RESOLVES if not (grace and k in REVIEW_ALERTS) and not (aside and k == "gates-hold")))
-    if aside:
-        days = schedule().get("hold_recrawl_days", 7)
-        alert("gates-hold", f"snapshot {man.get('version')} published without {len(aside)} department(s) the gates held",
-              "The other departments of this run passed every gate and are published. These were set aside and keep the "
-              "prices already published for them:\n\n"
+    # the departments this publish carries fresh are held no longer; the ones it set aside are noted, and only a
+    # department the gates hold in two crawls in a row is a person's to decide (the first time it keeps its published
+    # prices and is crawled afresh `hold_recrawl_days` later, which is the pipeline's own fix)
+    h = _h()
+    health.cleared(h, "holds", [WHOLE_RUN] + [d.get("name") for d in state.get("departments") or []
+                                              if isinstance(d, dict) and d.get("name") not in aside])
+    repeat = health.again(h, "holds", list(aside), man.get("version"), utcnow()) if aside else []
+    standing = health.repeated(h, "holds")
+    resolve(*(k for k in PUBLISH_RESOLVES if not (grace and k in REVIEW_ALERTS) and not (standing and k == "gates-hold")))
+    days = schedule().get("hold_recrawl_days", 7)
+    if repeat:
+        alert("gates-hold", f"the gates held {', '.join(repeat)} in two crawls in a row",
+              alert_kinds.do("gates-hold") + "\n\n"
+              f"Snapshot `{man.get('version')}` is published: the other departments of this run passed every gate. These "
+              "were set aside and keep the prices already published for them:\n\n"
               + "\n".join(f"- **{n}**: {v.get('gate')}: {v.get('detail')}" for n, v in sorted(aside.items())) + "\n\n"
-              f"Each is crawled again {days:g} days after it was set aside (`hold_recrawl_days` in data/schedule.json) and "
-              "this issue closes when a later snapshot publishes them. Sooner: fix the cause (data/categories.json for a "
-              "department that Walmart cuts short, data/gates.json for a threshold) and run the workflow with plan=full.\n\n"
+              f"It is the second crawl in a row for {', '.join(repeat)}, so a fresh crawl did not help: a rule, a threshold "
+              "or the department's categories need a decision (data/gates.json, data/categories.json). Meanwhile each is "
+              f"crawled again every {days:g} days (`hold_recrawl_days` in data/schedule.json) and this issue closes when a "
+              "snapshot publishes them.\n\n"
               "## Report\n\n" + _read_text(store.ROOT / "build" / "published" / "report.md", "(no report)"))
+    elif aside:
+        summary("- set aside by the gates (they keep their published prices; first time, so nobody is asked: each is "
+                f"crawled afresh {days:g} days from now): "
+                + "; ".join(f"{n} ({v.get('gate')}: {v.get('detail')})" for n, v in sorted(aside.items())))
+    if freed:
+        summary(f"- data-store: {freed / 1048576:.0f} MB removed (the candidate's copy of the item list and this run's raw "
+                "pages; both are in the published snapshot now)")
     _archive_published()
     set_out("next", "continue")
     note = ""
@@ -940,26 +1174,61 @@ def _publish(state, approve=False):
     return True
 
 
-def _archive_published():
+def _prune_published(run_id):
+    """After a publish, remove what the published snapshot now holds: the candidate's copy of the item list (the publish
+    copied it) and the raw pages of the run it was built from (a later crawl starts from none: crawl.start deletes
+    them all anyway). Together they are two thirds of the data-store branch, so it stays far below the size at which
+    [data-store-size] would ask someone to move files. Reports, gates and stats of the candidate stay (small, and the
+    peek reads them). Returns the bytes removed; the caller's checkpoint commits it."""
+    pub = store.ROOT / "build" / "published"
+    man = store.read_json(pub / "manifest.json")
+    if not isinstance(man, dict) or not run_id or man.get("version") != run_id or not store.jsonl_exists(pub / "items.jsonl.gz"):
+        return 0                                     # only ever for the run that is published, and never without its list
+    freed = 0
+    cand = store.ROOT / "build" / "candidate" / "items.jsonl.gz"
+    stats = store.read_json(cand.with_name("stats.json"))
+    if isinstance(stats, dict) and stats.get("run_id") == run_id:      # a newer, held candidate is never touched
+        for f in [cand, *store.shards(cand)]:
+            if f.is_file():
+                freed += f.stat().st_size
+                f.unlink()
+    raw = store.ROOT / "raw" / str(run_id)
+    if raw.is_dir():
+        freed += sum(f.stat().st_size for f in raw.rglob("*") if f.is_file())
+        shutil.rmtree(raw)
+    return freed
+
+
+def _archive_published(retry=False):
     """Keep the published snapshot as a GitHub Release for rollback (newest three kept). A failure never undoes the
-    publish: it opens [snapshot-archive] and the next publish tries again."""
+    publish: the upload is tried again by later runs, health.RETRY_HOURS apart (_continue), and [snapshot-archive]
+    opens only when health.ARCHIVE_ALERT_AFTER tries failed."""
     from . import releases
     pub = store.ROOT / "build" / "published"
     man = store.read_json(pub / "manifest.json") or {}
     if not releases.available():
         print("snapshot archive skipped: gh / GH_TOKEN / GITHUB_REPOSITORY not available (local run)")
         return
+    h = _h()
     try:
         tag = releases.archive(pub, man)
         deleted = releases.prune()
     except releases.ReleaseError as e:
-        alert("snapshot-archive", f"published snapshot {man.get('version')} not kept for rollback",
-              f"The snapshot was published, but uploading it as a GitHub Release (for plan=rollback) failed:\n\n`{e}`\n\n"
-              "Rollback to earlier kept snapshots still works. The next publish tries again; to retry now, re-run the "
-              "workflow with plan=status after fixing the cause.")
+        rec = health.archive_failed(h, man.get("version"), e, utcnow())
+        summary(f"- the release copy of `{man.get('version')}` (for plan=rollback) could not be uploaded "
+                f"(try {rec['attempts']}): `{e}`. The publish stands; the upload is tried again in {health.RETRY_HOURS} hours.")
+        if rec["attempts"] >= health.ARCHIVE_ALERT_AFTER:
+            alert("snapshot-archive", f"published snapshot {man.get('version')} not kept for rollback",
+                  alert_kinds.do("snapshot-archive") + "\n\n"
+                  f"The snapshot is published and live, but uploading it as a GitHub Release (for plan=rollback) failed "
+                  f"{rec['attempts']} times since {str(rec.get('first'))[:16]} UTC; the last answer was:\n\n`{e}`\n\n"
+                  f"Rollback to the earlier kept snapshots still works, and the upload is tried again every "
+                  f"{health.RETRY_HOURS} hours; this issue closes when it succeeds.")
         return
+    health.archived(h)
     resolve("snapshot-archive")
-    summary(f"- kept for rollback as release `{tag}`" + (f"; removed {', '.join(deleted)}" if deleted else ""))
+    summary(f"- kept for rollback as release `{tag}`" + (f"; removed {', '.join(deleted)}" if deleted else "")
+            + (" (after a failed upload earlier)" if retry else ""))
 
 
 def _rollback(target):
@@ -989,6 +1258,7 @@ def _rollback(target):
     man["rolled_back"] = {"from": cur, "to": snap["version"], "at": now}
     store.write_json(pub / "manifest.json", man)
     store.checkpoint(f"rolled back to {snap['version']} (from {cur})")
+    health.archived(_h())                      # the snapshot that is live now is a kept one: nothing is left to upload
     resolve("snapshot-archive")
     summary(f"**Rolled back** to snapshot `{snap['version']}` ({man.get('items')} items, prices of "
             f"{str(man.get('published'))[:10]}); was `{cur}`. deploy-app ships it to the app next. New crawls pause for "
@@ -1001,6 +1271,14 @@ def _hold(state):
     verdict, _ = _load(_verdict_path())
     kind = verdict.get("error_kind") if isinstance(verdict, dict) and verdict.get("status") == "error" else None
     grace = _grace_note()
+    gates = store.read_json(_gates_path())
+    live = (gates.get("gates") or {}).get("live_match") if isinstance(gates, dict) and isinstance(gates.get("gates"), dict) else None
+    detail = str(live.get("detail") or "") if isinstance(live, dict) else ""
+    if isinstance(gates, dict) and gates.get("transient") is True and detail.startswith("live check unavailable") and health.is_refusal(detail):
+        # Walmart refused the live check, not the candidate: remember it, so Walmart jobs wait instead of trying every
+        # run. Only the live_match gate is read: the review's own "HTTP 401" is Anthropic's key, not Walmart's.
+        health.refused(_h(), detail, utcnow())
+        _RUN["refused"] = True
     if kind in ("auth", "permission", "credits", "model"):
         key = {"credits": "review-credits", "model": "review-model"}.get(kind, "review-key-invalid")
         if kind == "model":
@@ -1020,28 +1298,41 @@ def _hold(state):
             title = f"sample review: Anthropic API key not permitted, snapshot {run_id} held"
             fix = ("**Check the key's access**: the Anthropic API refused `ANTHROPIC_API_KEY` permission (HTTP 403), e.g. a "
                    "workspace without access to the review model. Use a key from a workspace that has it.")
-        body = (fix + f"\n\nAPI response: `{str(verdict.get('reason') or '')[:300]}`\n\n"
+        body = (alert_kinds.do(key) + "\n\n" + fix + f"\n\nAPI response: `{str(verdict.get('reason') or '')[:300]}`\n\n"
                 "The held candidate is re-checked every few hours; once fixed, the next re-check runs the review and "
                 "publishes if it passes (this issue then closes). To publish without the review, run the workflow with "
                 f"plan=approve.{grace}\n\n## Report\n\n" + report)
     elif isinstance(verdict, dict) and verdict.get("status") == "skipped":
         key = "review-key-missing"
         title = f"sample review skipped, snapshot {run_id} held"
-        body = (f"The sample review did not run: {verdict.get('reason', 'ANTHROPIC_API_KEY missing')}.\n\n"
+        body = (alert_kinds.do(key) + f"\n\nThe sample review did not run: {verdict.get('reason', 'ANTHROPIC_API_KEY missing')}.\n\n"
                 "Add the repository secret `ANTHROPIC_API_KEY` (Settings > Secrets and variables > Actions); the next "
                 "`continue` re-checks the candidate and publishes when the review passes. To publish without the review, "
                 f"run the workflow with plan=approve.{grace}\n\n## Report\n\n" + report)
     else:
         key = "gates-hold"
-        title = f"snapshot {run_id} held by the gates"
         days = schedule().get("hold_recrawl_days", 7)
-        body = ("The candidate snapshot was not published; the previous snapshot stays live.\n\n"
-                "Fix the cause (data/gates.json thresholds, data/sentinels.json, data/categories.json) and the next "
-                "`continue` re-evaluates automatically; or run the workflow with plan=approve to publish as is.\n\n"
+        names = [d.get("name") for d in state.get("departments") or [] if isinstance(d, dict) and d.get("name")] \
+            or [WHOLE_RUN]
+        repeat = health.again(_h(), "holds", names, run_id, utcnow())
+        if not repeat:
+            # the first hold of these departments is the pipeline's to deal with, not a person's: the previous prices
+            # stay live, everything else goes on, and the departments are crawled afresh `hold_recrawl_days` later
+            summary(f"**Held.** Snapshot {run_id} was not published; the previous snapshot stays live. It is the first "
+                    f"hold of its departments, so nobody is asked: they are crawled afresh {days:g} days from now, and "
+                    "other departments, the audit and the store prices go on meanwhile. An issue opens only if the "
+                    "fresh crawl is held as well. (plan=approve publishes this candidate as it is until then.)")
+            return
+        title = f"the gates held {len(repeat)} department(s) in two crawls in a row, snapshot {run_id} not published"
+        body = (alert_kinds.do(key) + "\n\n"
+                f"The candidate snapshot `{run_id}` was not published; the previous snapshot stays live. A fresh crawl was "
+                f"held again for: {', '.join(repeat)}. So waiting and crawling again did not help: a rule, a threshold or "
+                "the data needs a decision (data/gates.json thresholds, data/sentinels.json, data/categories.json; the "
+                "next `continue` re-evaluates the candidate when one of them changes), or plan=approve publishes it as "
+                "it is.\n\n"
                 f"Nothing else waits for this: departments that come due are crawled and published as usual, and the weekly "
-                f"audit and the store prices go on. This run's own departments are left alone for {days:g} days from the hold "
-                "(`hold_recrawl_days` in data/schedule.json); after that they are crawled afresh as soon as they are due, "
-                "which replaces this candidate. plan=approve publishes it until then.\n\n"
+                f"audit and the store prices go on. These departments are crawled afresh every {days:g} days "
+                "(`hold_recrawl_days` in data/schedule.json), which replaces this candidate.\n\n"
                 "## Report\n\n" + report)
     alert(key, title, body)
     summary(f"**Held.** {title}. The previous snapshot stays live.")
@@ -1082,9 +1373,16 @@ def _approve():
     elif state.get("status") in ("crawling", "crawled"):
         summary(f"Note: run {state.get('run_id')} is {state.get('status')}; it continues untouched, "
                 "the candidate on disk is what gets published.")
+    stats = store.read_json(store.ROOT / "build" / "candidate" / "stats.json")
+    if not isinstance(stats, dict) or not store.jsonl_exists(store.ROOT / "build" / "candidate" / "items.jsonl.gz"):
+        # no candidate, or the one there is published already (its item list is removed after a publish)
+        summary("Nothing to approve: there is no held candidate (the last one is published, or none was built).")
+        return False
     if qa.publish(approve=True):
+        _prune_published(stats.get("run_id"))
         store.checkpoint("approved snapshot published")
         compact_store()
+        health.cleared(_h(), "holds")             # the owner's answer to every hold
         resolve(*PUBLISH_RESOLVES)
         set_out("next", "continue")
         summary("**Published by manual approval.**")
@@ -1121,14 +1419,20 @@ def _audit():
     summary(body)
     if status == "error":
         reason = str(res.get("reason") or "")
-        # an HTTP 4xx other than 429 (key revoked or rotated, access removed) will not clear by itself: say so at once;
-        # throttling or network trouble gets AUDIT_ERRORS_ALERT attempts first
-        if "RuntimeError: HTTP 4" in reason or res["errors"] >= AUDIT_ERRORS_ALERT:
-            alert("audit-failed", f"live audit could not run ({res['errors']} attempt(s))",
-                  "The weekly live re-check of published prices could not reach Walmart. An HTTP 401/403 usually means "
-                  "the WM_CONSUMER_ID / WM_PRIVATE_KEY secrets or WM_KEY_VERSION no longer match the Walmart I/O "
-                  f"app; throttling or network errors clear by themselves. It is retried every {TRANSIENT_RETRY_HOURS} h "
-                  "and this issue closes after the next successful audit.\n\n" + body)
+        if health.is_refusal(reason):
+            # the key was refused (rotated, revoked): only the owner can clear that, and it is one issue for every
+            # Walmart job, [walmart-key] (_ended_well raises it), not one per job that notices
+            health.refused(_h(), reason, utcnow())
+            _RUN["refused"] = True
+        elif res["errors"] >= AUDIT_ERRORS_ALERT:
+            # throttling and network trouble clear by themselves and are retried every TRANSIENT_RETRY_HOURS; an audit
+            # that cannot run for three days is a defect or a change on Walmart's side
+            alert("audit-failed", f"live audit could not run in {res['errors']} tries",
+                  alert_kinds.do("audit-failed") + "\n\n"
+                  f"The weekly live re-check of published prices failed {res['errors']} times in a row, "
+                  f"{TRANSIENT_RETRY_HOURS} hours apart, and not because Walmart refuses the key. It is tried again every "
+                  f"{TRANSIENT_RETRY_HOURS} h meanwhile; crawls, publishes and store prices go on, and this issue closes "
+                  "after the next audit that runs.\n\n" + body)
         return res
     if status != "ok":
         return res          # skipped: waits a full period, no alert
@@ -1138,25 +1442,21 @@ def _audit():
         from . import cadence as cad
         summary("\n" + cad.markdown(plan))
         if plan.get("fits") is False:
-            alert("accuracy-budget", f"refresh plan reaches {plan.get('expected_close_rate', 0):.1%} within tolerance, target "
-                                     f"{plan.get('target_close_rate', 0):.0%}, inside the Walmart quota",
-                  "The per-department refresh plan (crawler/cadence.py, from the drift the weekly audits measured) cannot keep "
-                  "every department at the target share of prices within tolerance with the calls the quota allows. Two levers in "
-                  "data/schedule.json `refresh`: raise `crawl_share` (more of the daily quota for refresh crawls) or lower "
-                  "`target_close_rate`; or widen `live_match_tolerance` in data/gates.json. The plan below shows each department's "
-                  "measured drift, its interval and its cost.\n\n" + cad.markdown(plan))
-        else:
-            resolve("accuracy-budget")
-    if res.get("alert"):
+            # not a person's to answer (it was [accuracy-budget] until 2026-12-22): the plan is already the best the calls
+            # allow, and more accuracy needs more Walmart calls or a lower target, both the owner's to change at any time
+            summary(f"- the refresh plan reaches {plan.get('expected_close_rate', 0):.1%} of prices within tolerance; the "
+                    f"target is {plan.get('target_close_rate', 0):.0%}. Inside Walmart's daily call limit "
+                    f"({plan.get('calls_per_day', '?')} calls a day, `refresh.crawl_share` of them for refresh crawls) that "
+                    "is the best there is; the intervals above are what the pipeline keeps to.")
+    if res.get("recrawl"):
+        # prices drifted below the audit bar (data/gates.json audit_match_min): the pipeline crawls those departments
+        # again by itself (cadence.recrawl_due, inside the call limit); it was an [audit-regression] issue until 2026-12-22
         rate = res.get("close_rate")
         shown = f"{rate:.1%}" if isinstance(rate, (int, float)) and not isinstance(rate, bool) else "?"
-        alert("audit-regression", f"live audit: only {shown} of the sampled prices Walmart still lists are within "
-                                  f"{res.get('tolerance', 0.05):.0%}",
-              "The weekly live re-check of published prices fell below the threshold in data/gates.json "
-              "(audit_match_min). A core refresh is the usual fix; it starts by itself when due, or run the workflow "
-              "with plan=core.\n\n" + body)
-    else:
-        resolve("audit-regression")
+        summary(f"- only {shown} of the sampled prices are within {res.get('tolerance', 0.05):.0%}: below the audit bar. "
+                "Crawled again by the next runs (each once its last crawl is `refresh.min_days` old): "
+                + ", ".join(res["recrawl"]))
+        set_out("next", "continue")
     return res
 
 
@@ -1188,10 +1488,25 @@ def _size():
 
 def _peek(inp, now):
     st = inp["status"]
-    work = "inspect" if st["state"].startswith("unreadable") else decide_from(inp, now)
+    h = health.load()                            # the peek's own copy: nothing is written from here
+    left = isinstance(h.get("running"), dict)    # the last run never reached its end (no run is under way during a peek)
+    h = health.settle(h, now)
+    crashed, waiting, first = [], [], "inspect"
+    if st["state"].startswith("unreadable"):
+        # an unreadable state file fails the run that inspects it; after two such runs it is looked at every
+        # health.RETRY_HOURS instead of every 30 minutes
+        work = "none" if health.stepped_over(h, "inspect", now) else "inspect"
+    else:
+        first = decide_from(inp, now)
+        work, crashed, waiting = _next_work(inp, now, h)
     print(_describe(inp, now))
+    for job in crashed:
+        print(f"stepped over: {job} (crashed twice in a row; tried again {health.RETRY_HOURS} h after the last crash)")
+    for job, why in waiting:
+        print(f"{job} waits: {why}")
+        summary(why)
     wait = _quota_blocked(work, now)
-    if wait and inp.get("manifest") and lookup_due(inp["cfg"], inp.get("lookup"), now):
+    if wait and _lookup_turn(inp, now, h):
         # the daily barcode lookup takes the turn of a job that waits for Walmart's limit (it has its own small
         # allowance, crawler/quota.py): behind a crawl it would otherwise wait for weeks
         print(f"work={work} waits: {wait}")
@@ -1200,91 +1515,51 @@ def _peek(inp, now):
     if wait:
         print(f"work={work} waits: {wait}")
         summary(wait)
-        work = "none"
+    # a new price list is on its way when the job that is next gets one published and nothing but the daily call limit
+    # makes it wait. Then old prices are being dealt with and nobody is told, up to twice the limit.
+    under_way = first in FRESHENING and work == first
+    if wait:
+        # one case needs the run although no call can be made: a paused crawl whose finished departments can be
+        # published first (the full run ends the crawl there; it makes no Walmart call)
+        if work == "crawl" and finished_first(inp["state"], inp["manifest"], inp["cfg"], now):
+            print("work=crawl: the finished departments can be published first")
+        else:
+            work = "none"
+    if work == "none" and left:
+        # nothing else is due, but the crash of the run that was killed must be written down by a run (the peek writes
+        # nothing): otherwise every peek would count it afresh, as of now, and the job would never be tried again
+        work = "settle"
     print(f"work={work}")
     set_out("work", work)
+    _walmart_watch(h, now)
     man = inp["manifest"]
-    state = inp["state"] or {}
-    if isinstance(man, dict) and state.get("status") != "crawling":
+    if isinstance(man, dict):
         age = age_days(man.get("published"), now)
-        if age is not None and age > inp["cfg"]["stale_days"]:
+        limit = inp["cfg"]["stale_days"]
+        if age is not None and age > limit and (not under_way or age > 2 * limit):
             alert("stale-prices", f"published prices are {age:.0f} days old",
-                  f"The live snapshot `{man.get('version')}` was published on {man.get('published')} "
-                  f"({age:.0f} days ago; the limit is {inp['cfg']['stale_days']} days) and no crawl is running.\n\n"
-                  "The pipeline starts a refresh by itself when one is due; if this stays open, look at the latest "
-                  "pipeline runs and the other open pipeline-alert issues (a hold or repeated failures).")
-    _schedule_gap(now)
+                  alert_kinds.do("stale-prices") + "\n\n"
+                  f"The live snapshot `{man.get('version')}` was published on {str(man.get('published'))[:10]}; the limit is "
+                  f"{limit:g} days. " + ("A new one is being crawled or built, but it has taken more than twice the limit."
+                                         if under_way else "No new one is on its way: " + _stale_why(first, crashed, waiting)) + "\n\n"
+                  "The pipeline starts a refresh by itself when one is due, so this means something else stops it: the "
+                  "other open pipeline-alert issues and `plan=status` (Actions tab) say what. Volunteers keep the prices "
+                  "of the last publish meanwhile; the app says how old they are.")
+    _crash_watch(h, now)
     if work == "none":
         summary("Nothing to do.")
     return work
 
 
-def idle_gaps(runs, now, window_h=SCHEDULE_GAP_WINDOW_H):
-    """Hours of idle time between consecutive pipeline runs (one run's end to the next run's start) inside the last
-    window_h hours, newest first; the gap from the newest completed run to `now` is included when nothing is running.
-    runs: GitHub workflow run dicts (created_at, updated_at, status), any order."""
-    def ts(v):
-        try:
-            return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            return None
-    rows = sorted((r for r in runs if ts(r.get("created_at"))), key=lambda r: ts(r["created_at"]))
-    start = now - __import__("datetime").timedelta(hours=window_h)
-    gaps, prev_end = [], None
-    for r in rows:
-        began = ts(r["created_at"])
-        if prev_end is not None and began >= start:
-            gaps.append(max(0.0, (began - prev_end).total_seconds() / 3600))
-        ended = ts(r.get("updated_at")) if r.get("status") == "completed" else None
-        prev_end = max(prev_end, ended) if (prev_end and ended) else (ended or prev_end)
-        if r.get("status") != "completed":
-            prev_end = None            # still running: the next start is not an idle gap
-    if prev_end is not None and rows:
-        gaps.append(max(0.0, (now - prev_end).total_seconds() / 3600))
-    return list(reversed(gaps))
-
-
-def _recent_runs(limit=40):
-    """The newest pipeline runs from the GitHub API (gh); [] when gh or the repository is not available."""
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    if not repo or os.environ.get("SFB_NO_GH"):
-        return []
-    try:
-        out = subprocess.run(["gh", "api", f"repos/{repo}/actions/workflows/pipeline.yml/runs?per_page={limit}",
-                              "--jq", "[.workflow_runs[] | {created_at, updated_at, status, conclusion, event}]"],
-                             check=True, capture_output=True, text=True, timeout=60).stdout
-        runs = json.loads(out or "[]")
-        return runs if isinstance(runs, list) else []
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        print(f"schedule gap: could not list runs ({type(e).__name__}); skipped")
-        return []
-
-
-def _schedule_gap(now):
-    """Alert schedule-gap when the pipeline sat idle for more than SCHEDULE_GAP_HOURS between runs in the last day
-    (GitHub drops scheduled runs for hours at a time; the watchdog cron in the pipeline Worker is meant to fill that:
-    RUNBOOK "Schedule"); resolve it when every gap is short."""
-    runs = _recent_runs()
-    if len(runs) < 2:
-        return
-    gaps = idle_gaps(runs, now)
-    if not gaps:
-        return
-    worst = max(gaps)
-    if worst > SCHEDULE_GAP_HOURS:
-        alert("schedule-gap", f"pipeline runs {worst:.1f} h apart: the schedule is being dropped",
-              f"In the last {SCHEDULE_GAP_WINDOW_H} h the pipeline sat idle for up to {worst:.1f} h between runs "
-              f"(limit {SCHEDULE_GAP_HOURS} h; gaps, newest first: {', '.join(f'{g:.1f}' for g in gaps[:8])} h). GitHub delays and "
-              "drops scheduled workflow runs; the pipeline Worker's watchdog cron is meant to start a `continue` run "
-              "whenever none has run for 40 minutes.\n\n"
-              "**Fix**: give the Worker a GitHub token so it can dispatch runs: create a fine-grained personal access "
-              "token for this repository with *Actions: Read and write* (GitHub > Settings > Developer settings), then "
-              "add it as the secret `GH_DISPATCH_TOKEN` on the `sfb-valuation` Worker (Cloudflare dashboard > Workers "
-              "> sfb-valuation > Settings > Variables and Secrets). If the token exists, it may have expired: make a "
-              "new one. `/watchdog?token=<ADMIN_TOKEN>&dry=1` on the Worker shows what the watchdog sees. This issue "
-              "closes itself once runs arrive less than 3 h apart.")
-    else:
-        resolve("schedule-gap")
+def _stale_why(first, crashed, waiting):
+    """Why no new price list is coming, in words that do not change from one peek to the next (the issue is opened
+    once, and commented only when the reason changes)."""
+    if crashed:
+        return f"the job that would bring one ({', '.join(crashed)}) keeps failing and is tried again every {health.RETRY_HOURS} hours."
+    if waiting:
+        return (f"the job that would bring one ({', '.join(w for w, _ in waiting)}) waits on Walmart (the key is refused or "
+                "missing, or every run is rate limited).")
+    return "no crawl or build is due or running (`plan=status` says what the pipeline is doing instead)."
 
 
 def _store(budget_min, wm=None):
@@ -1296,8 +1571,7 @@ def _store(budget_min, wm=None):
     try:
         res = storeprice.refresh(wm, budget_min)
     except Throttled as e:
-        summary(f"Store prices paused by Walmart rate limiting ({e}); chaining the next run.")
-        set_out("next", "continue")
+        _throttled(f"Store prices paused by Walmart rate limiting ({e}).")
         return "throttled"
     except storeprice.Unavailable as e:
         # an outage on Walmart's side: what was priced is saved; the 30-minute schedule picks the rest up later
@@ -1316,10 +1590,17 @@ def _store(budget_min, wm=None):
     return res.get("status")
 
 
+def _lookup_turn(inp, now, h):
+    """True when the daily barcode lookup may take the turn of a job that waits for Walmart's daily call limit: a price
+    list is published, the lookup is due, it did not crash twice in a row and Walmart is not refusing the key."""
+    return bool(inp.get("manifest") and lookup_due(inp["cfg"], inp.get("lookup"), now)
+                and not health.stepped_over(h, "lookup", now) and not _walmart_wait("lookup", now, h))
+
+
 def _lookup():
     """The daily lookup of the barcodes the app found nowhere (crawler/lookup.py). Its Walmart calls are counted as kind
     `lookup` inside their own allowance; with no room the barcodes wait and the ledger says how many, so the next crawl
-    leaves that much room."""
+    leaves that much room. Walmart refusing the key is remembered like any job's (health.refused): the barcodes wait."""
     from . import lookup
     meter = _meter()
 
@@ -1333,28 +1614,72 @@ def _lookup():
     meter.save()
     store.checkpoint("barcode lookup")
     summary(lookup.summary_line(res))
+    err = res.get("walmart_error")
+    if err and health.is_refusal(err):
+        health.refused(_h(), err, utcnow())
+        _RUN["refused"] = True
+    elif err:
+        _RUN["throttled"] = True    # Walmart stopped the lookups: this run is no proof that Walmart answers again
     return res
+
+
+def finished_first(state, manifest, cfg, now):
+    """Under Walmart's daily call limit a crawl of every department takes days. While the published prices are older
+    than `stale_days`, a crawl that is paused at the limit between two departments ends there, so what it has finished
+    is built, checked and published now and the rest is crawled as the next refresh. Returns the departments left for
+    later ([] = the run goes on as it is). Pure: crawl.can_close() decides whether anything would be lost."""
+    age = age_days(manifest.get("published"), now) if isinstance(manifest, dict) else None
+    if age is not None and age <= cfg.get("stale_days", 45):
+        return []
+    return crawl.can_close(state)
+
+
+def _finished_first(inp, now):
+    later = finished_first(_read_state(), inp.get("manifest"), inp["cfg"], now)
+    if not later or not crawl.close_done():
+        return []
+    summary(f"**Publishing what is finished first.** The published prices are older than {inp['cfg'].get('stale_days', 45):g} days and the "
+            "crawl is paused at Walmart's daily call limit between two departments, so this run ends with the departments "
+            "it has finished: they are built, checked and published next. Crawled after that, as the next refresh: "
+            + ", ".join(later) + ".")
+    return later
 
 
 def _continue(budget_min):
     inp = inputs()
     now = utcnow()
+    h = health.settle(_h(), now)                 # a run that was killed left its mark: that job crashed
+    resolve(*alert_kinds.RETIRED)                # kinds the pipeline handles itself now: an issue still open is closed
+    _RUN["work"] = "inspect"
     _read_state()  # fail loudly on an unreadable state file
-    work = decide_from(inp, now)
+    work, crashed, waiting = _next_work(inp, now, h)
+    _RUN["work"] = work if work != "none" else None
     set_out("work", work)
     summary(f"### continue: {work}\n{_describe(inp, now)}")
+    for job in crashed:
+        summary(f"- stepped over: **{job}** crashed twice in a row (`{(h.get('crashes') or {}).get(job, {}).get('error')}`); "
+                f"it is tried again {health.RETRY_HOURS} hours after its last crash and the other jobs go on meanwhile.")
+    for job, why in waiting:
+        summary(f"- **{job}** waits: {why}")
+    if health.archive_due(h, (inp["manifest"] or {}).get("version"), now):
+        _archive_published(retry=True)           # the release copy of the live snapshot failed earlier: upload it now
     wait = _quota_blocked(work, now)
-    if wait and inp.get("manifest") and lookup_due(inp["cfg"], inp.get("lookup"), now):
+    if wait and _lookup_turn(inp, now, h):
         summary(wait)                    # the job waits for Walmart's limit; the daily barcode lookup takes its turn
         work, wait = "lookup", None
+        _RUN["work"] = work
         set_out("work", work)
     if wait:
         # Walmart's daily call limit (crawler/quota.py): the job waits, nothing is chained, and the ledger is written so
         # the next peek can read it without a checkout
+        _RUN["work"] = None
         summary(wait)
+        if work == "crawl":
+            _finished_first(inp, now)
         _meter().save()
         store.checkpoint("walmart call ledger")
         return work
+    _begin(work, h, now)
     if work in ("size", "crawl"):
         _crawl(budget_min, inp)
     elif work in ("start-full", "start-core", "start-refresh"):
@@ -1384,6 +1709,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     budget = a.budget_min if a.budget_min is not None else schedule()["budget_min"]
     _reset_outputs(a.plan)
+    global _HEALTH
+    _HEALTH = None
+    _RUN.update({"work": None, "refused": False, "throttled": False, "saved": None})
     try:
         if a.plan == "peek":
             _peek(inputs(), utcnow())
@@ -1416,10 +1744,18 @@ def main(argv=None):
             _lookup()
         if a.plan not in ("peek", "status"):
             _size_watch()
+            _ended_well(utcnow(), a.plan)
     except DailyLimit as e:
         # a job that cannot stop half way (the gate's or the audit's live check, sizing) met the limit after all: the run
         # ends here without failing, and the next run with room does the job again
         summary(f"Stopped at Walmart's daily call limit: {e}. Nothing is lost; the job runs again when there is room.")
+        _h().pop("running", None)
+        _save_health(utcnow(), "health")
+    except (Exception, SystemExit) as e:
+        # a scheduled run that ends in an exception: Walmart refusing the key is recorded and said, and is not a failure
+        # of the run; anything else is a crash, counted against the job so that the pipeline steps over it (_trouble)
+        if a.plan != "continue" or (isinstance(e, SystemExit) and not e.code) or not _trouble(e, utcnow()):
+            raise
     finally:
         if _METER is not None and _METER.spent:
             _METER.save()
@@ -1428,12 +1764,23 @@ def main(argv=None):
 
 
 def _size_watch():
-    """[data-store-size] when the files on the data-store branch pass store.STORE_ALERT_BYTES (1 GB): every pipeline and
-    deploy run checks the branch out, and GitHub recommends keeping a repository well under 5 GB. Files over GitHub's
-    100 MB limit cannot occur: store.write_jsonl_gz shards large files and store.checkpoint refuses to push one."""
+    """Keep the data-store branch small without asking anyone. Every publish already removes what the published snapshot
+    holds (_prune_published), which keeps the branch near 0.3 GB at rest and 0.7 GB during a full crawl. Past
+    store.STORE_ALERT_BYTES (1 GB) the same is done here for a branch that grew before that existed; [data-store-size]
+    opens only when the branch is still past the limit afterwards, which nothing in the present design does. Every
+    pipeline and deploy run checks the branch out, and GitHub recommends keeping a repository well under 5 GB. Files
+    over GitHub's 100 MB limit cannot occur: store.write_jsonl_gz shards large files and store.checkpoint refuses one."""
     if not store.ROOT.exists():
         return
     total = store.tree_bytes()
+    if total > store.STORE_ALERT_BYTES:
+        freed = _prune_published((store.read_json(_manifest_path()) or {}).get("version"))
+        if freed:
+            store.checkpoint("data-store pruned")
+            compact_store()
+            summary(f"- data-store branch was {total / 1048576:.0f} MB: removed {freed / 1048576:.0f} MB the published "
+                    "snapshot already holds (the candidate's copy of the item list, its run's raw pages)")
+            total = store.tree_bytes()
     by_dir = {}
     for p in store.ROOT.iterdir():
         if p.name == ".git":
@@ -1444,15 +1791,17 @@ def _size_watch():
     if total <= store.STORE_ALERT_BYTES:
         resolve("data-store-size")
         return
-    alert("data-store-size", f"data-store branch holds {total / 1024 ** 3:.2f} GB of files",
-          f"The data-store branch passed {store.STORE_ALERT_BYTES / 1024 ** 3:.0f} GB ({top}). Every pipeline and deploy run "
-          "downloads it, and GitHub recommends keeping repositories well under 5 GB.\n\n"
-          "Proposed fix (needs your decision; it touches the Cloudflare account): move the raw crawl pages "
-          "(`raw/<run>/`) to a Cloudflare R2 bucket (10 GB free, no egress fees). The crawler writes each part there "
-          "instead of the branch and process.build reads them back; the branch keeps the state, snapshots, history "
-          "and reports. It needs one R2 bucket and an API token limited to it, stored as repository secrets. Without new "
-          "accounts, the fallback is to upload each finished run's raw pages as a GitHub Release asset (2 GB per file) "
-          "and drop them from the branch once its snapshot is published.")
+    alert("data-store-size", f"data-store branch holds more than {store.STORE_ALERT_BYTES / 1024 ** 3:.0f} GB of files",
+          alert_kinds.do("data-store-size") + "\n\n"
+          f"The data-store branch is past {store.STORE_ALERT_BYTES / 1024 ** 3:.0f} GB although the pipeline removed "
+          f"everything the published snapshot already holds. Largest folders: {top}. Nothing stops: every pipeline and "
+          "deploy run downloads the branch, which only gets slower, and GitHub recommends keeping repositories well "
+          "under 5 GB.\n\n"
+          "What is left grows with time (price history) or with scope (raw pages of a crawl in progress), so the answer "
+          "is where the largest folder above should live. One option needs the owner's yes because it touches the "
+          "Cloudflare account: raw crawl pages in a Cloudflare R2 bucket (10 GB free, no egress fees). Without new "
+          "accounts: each finished run's raw pages as a GitHub Release asset (2 GB per file), or the price history "
+          "thinned to one point a month for prices older than a year.")
 
 
 if __name__ == "__main__":

@@ -102,6 +102,12 @@ def run(budget_min: float, wm: Walmart = None):
             t = unit if unit is not None else d
             if t["status"] in FINAL:
                 continue
+            meter = getattr(wm, "meter", None)
+            if meter is not None and not (t.get("pages") or t.get("next")) and meter.room() < meter.cfg.get("min_run_calls", 0):
+                # too little of the day's calls is left to be worth beginning this one: pause here, between
+                # departments, where the finished ones can be published first (ci._finished_first)
+                outcome = "quota"
+                break
             outcome, last_ckpt = _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt)
             if outcome not in ("done", "truncated", "failed"):
                 break
@@ -124,6 +130,39 @@ def run(budget_min: float, wm: Walmart = None):
     store.checkpoint(f"{state['run_id']} {outcome}")
     print(f"outcome: {outcome}")
     return outcome
+
+
+def can_close(state):
+    """The departments a crawling run has not begun, when the run could end now with the ones it has finished and lose
+    nothing: at least one department is done and no unfinished one has a page or a cursor. Otherwise []."""
+    if not isinstance(state, dict) or state.get("status") != "crawling":
+        return []
+    deps = state.get("departments") or []
+    rest = [d for d in deps if d.get("status") not in FINAL]
+
+    def begun(t):
+        return bool((t.get("pages") or 0) or t.get("next") or t.get("status") == "crawling")
+    if not rest or not any(d.get("status") == "done" for d in deps):
+        return []
+    if any(begun(d) or any(begun(u) or u.get("status") in FINAL for u in d.get("units") or []) for d in rest):
+        return []
+    return [d["name"] for d in rest]
+
+
+def close_done():
+    """End the run in progress with the departments it has finished (see can_close). The others leave the run; they
+    stay due, so the next refresh crawls them. Returns their names, or [] when the run goes on as it is."""
+    state = store.read_json(STATE)
+    names = can_close(state)
+    if not names:
+        return []
+    state["departments"] = [d for d in state["departments"] if d.get("status") in FINAL]
+    state["deferred"] = names
+    state["plan_was"], state["plan"] = state.get("plan"), "refresh"     # no longer every department (sync() adds none back)
+    state["status"] = "crawled"; state["crawled"] = now()
+    store.write_json(STATE, state)
+    store.checkpoint(f"{state['run_id']} ends with its finished departments; later: {', '.join(names)}"[:200])
+    return names
 
 
 def truncated(state):

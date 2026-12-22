@@ -1,0 +1,105 @@
+name: repair
+
+# The automatic repair (owner, 2026-12-22; docs/DECISIONS.md). No step here is AI and none costs money:
+#   plan    an alert was raised (.github/actions/alert starts this with the issue number): decide with
+#           crawler/repair.py, and when an attempt is due start a Claude Code session on the owner's Claude plan with
+#           one HTTPS request (scheduled task `routine_id` in data/repair.json, CLAUDE_ROUTINE_TOKEN secret)
+#   land    the test suites finished on a `claude/repair-<issue>-<attempt>` pull request: merge it when
+#           crawler/repair.py gate() allows, otherwise mention the owner
+#   result  the session said in a comment that the problem is the owner's or needs no change: record it
+# Everything runs the code on main; a pull request's own code is never checked out here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "number of the alert issue"
+        required: true
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: repair-${{ inputs.issue }}        # never two for the same problem
+      cancel-in-progress: false
+    permissions:
+      contents: write        # a repair that made things worse is reverted on main
+      issues: write
+      pull-requests: write
+      actions: write         # start the checks a push would have started
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 200
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Decide and act
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+          ISSUE: ${{ inputs.issue }}
+        run: python -m crawler.repair plan --issue "$((ISSUE))"
+
+  land:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+      && startsWith(github.event.workflow_run.head_branch, 'claude/repair-')
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: repair-land-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    permissions:
+      contents: write        # the merge
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v5      # main: this event always runs the default branch's files
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Merge or hand to the owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -u
+          pr="$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq '.[0].number // empty')"
+          if [ -z "$pr" ]; then echo "no open pull request for $BRANCH"; exit 0; fi
+          python -m crawler.repair land --pr "$pr"
+
+  result:
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request
+      && github.event.comment.user.login == github.repository_owner
+      && startsWith(github.event.comment.body, '<!-- sfb-repair-result ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Record the session's result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          COMMENT: ${{ github.event.comment.id }}
+        run: python -m crawler.repair result --issue "$((ISSUE))" --comment "$((COMMENT))"
