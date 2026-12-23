@@ -54,12 +54,12 @@ DEFAULTS = {
     "stale_hours": 6, "lost_max": 8, "lost_wait_hours": 24, "check_after_hours": 48, "check_after_hours_max": 336, "revert_window_hours": 72,
     "worse_kinds": ["tests-failed", "pipeline-failed", "deploy-failed", "deploy-mismatch", "search-gold"],
     # kinds whose condition is only looked at again after days: a fix or a "no change" is not judged before this many hours
-    "slow_kinds": {"gates-hold": 240, "crawl-truncated": 240, "calls-over-limit": 192, "pipeline-stopped": 192, "stale-prices": 72},
+    "slow_kinds": {"gates-hold": 240, "crawl-truncated": 240, "calls-over-limit": 192, "pipeline-stopped": 192, "stale-prices": 72, "review-junk": 48},
     "max_files": 25, "max_lines": 600,
     # the only files a repair may change by itself (`*` stays inside one folder); everything else goes to the owner
     "auto_paths": ["crawler/*.py", "app/public/js/*.js", "tests/test_*.py", "app/tests/*.test.mjs", "docs/*.md", "data/schedule.json"],
     # and of those, never these
-    "owner_paths": ["crawler/qa.py", "crawler/review.py", "crawler/quota.py", "crawler/repair.py", "crawler/alerts.py", "crawler/wm.py"],
+    "owner_paths": ["crawler/qa.py", "crawler/review.py", "crawler/planreview.py", "crawler/quota.py", "crawler/repair.py", "crawler/alerts.py", "crawler/wm.py"],
     "owner_json_keys": {"data/schedule.json": ["walmart_calls", "alerts"]},
     "test_paths": ["tests/**", "app/tests/**"], "code_paths": ["crawler/**", "app/public/js/**"],
     # a new test file with one of these in it could switch tests off: it goes to the owner

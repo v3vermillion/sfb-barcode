@@ -143,6 +143,7 @@ app keeps the last published price list and no other job stops (tests/test_ci.py
 | `[search-gold]` | the search gold set fell below 95% on a deploy | between 90% and 95% the build is deployed; below 90% the live app keeps its build | No. Ranking or a wrong expectation is fixed in code |
 | `[calls-over-limit]` | the weekly look found more than 5,000 Walmart calls on a UTC day (pipeline ledger plus the Worker's count) | the pipeline's own stop at 4,500 and the Worker's share stay in force | No. The automatic repair finds what counted past the limit |
 | `[pipeline-stopped]` | the weekly look found the pipeline switched off or without a run for six hours, and switching it on and starting it did not take | the app works from the last published list | No. The automatic repair looks at why it does not start |
+| `[review-junk]` | the sample review of a published list found systematic junk or a junk rate above the target (the rows are in the issue) | the list stays published; nothing is held | No. The automatic repair fixes the rule that let the rows in, or answers that they are real products; the issue closes when it has answered |
 | `[deploy-failed]` | the app deploy failed twice | the failed run is run again once (retry.yml); every later pipeline run deploys again | No |
 | `[deploy-mismatch]` | the live build does not match what was deployed, after two tries | as above; the live app keeps the build it had | No |
 | `[tests-failed]` | the test suite failed on main twice (a cancelled run is not a failure) | the failed run is run again once (retry.yml) | No. The test or the code is fixed |
@@ -222,6 +223,33 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
   again, at once the first time and then once every `lost_wait_hours`; after `lost_max` of them it counts.
 - By hand: Actions, repair, Run workflow, issue number. Actions, watch, Run workflow for the weekly look.
 - New alert kinds from the weekly look: `[calls-over-limit]`, `[pipeline-stopped]`.
+
+### The sample review (after a publish, on the owner's Claude plan)
+
+Since 2026-12-23 no money is spent on API credits, and no review can hold a price list (docs/DECISIONS.md that date).
+`sample_review.required` is false in `data/gates.json`: a list publishes when the deterministic gates pass. The second
+pair of eyes runs afterwards, free of charge:
+
+- `review.yml` looks every three hours (`python -m crawler.planreview look`, no AI). For the list that is published
+  now it reads `build/published/review-sample.jsonl` on the data-store branch (up to 600 rows the build drew from the
+  rows new since the previous list; fewer than 50: nothing to judge) and starts one Claude Code session through the
+  scheduled task `SFB repair` (the `fire` job; the same `CLAUDE_ROUTINE_TOKEN`). The session follows
+  `.github/review/prompt.md`: it judges every row against `data/review-criteria.md` in batches of 300 and pushes one
+  file, `review/verdict.json`, to the branch `claude/review-<version>`.
+- The next look checks that file against the sample (every row covered, junk rows only from the sample) and decides
+  with the same plain code as before (`crawler/review.py` `decide`: systematic junk, the 95% lower bound above
+  `max_junk_rate`, or the raw rate at `hard_max_junk_rate`). A pass is only logged. A fail opens `[review-junk]` with
+  the rows, which starts the automatic repair; the issue closes once the repair has answered (a merged fix, or "nothing
+  to change"), and the review of the next list shows whether the rows are gone.
+- Nothing waits for it. A session the plan's usage limit cut off leaves no verdict: another is started after
+  `retry_hours` (12), at most `tries` (3) for one list and `per_month` (8) in 30 days, and then that list goes without
+  a review. A verdict that does not fit the sample is thrown away the same way. The branch is removed when another
+  list is published.
+- The record is GitHub's own: the `fire` runs of the workflow (their title is `review <version> try <n>`), the verdict
+  branch, and the alert issue. Switch: `review.enabled` in data/repair.json. By hand: Actions, review, Run workflow
+  (empty version: look now; a published list's version: start its session, which counts as a try).
+- The scheduled task's own instructions (kept on the Claude account) send a session to `.github/repair/prompt.md` when
+  its start message names an alert issue and to `.github/review/prompt.md` when it names a price list.
 
 ### Walmart's daily call limit (`walmart_calls` in data/schedule.json, crawler/quota.py)
 

@@ -123,6 +123,11 @@ KINDS = {
         "who": "auto",
         "meanwhile": "The app works from the last published list. The weekly look already tried to switch the pipeline "
                      "back on and start it."},
+    # raised by the sample review after a publish (.github/workflows/review.yml, crawler/planreview.py)
+    "review-junk": {
+        "who": "auto",
+        "meanwhile": "The list is published and stays live. The automatic repair looks for the rule that let the rows in; "
+                     "the issue closes when it has answered, and the review of the next list shows whether they are gone."},
 }
 OWNER_KINDS = tuple(k for k, v in KINDS.items() if v["who"] == "owner")
 # kinds that asked for a person until 2026-12-22 and are handled by the pipeline itself now: never opened, and closed
