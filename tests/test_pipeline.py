@@ -74,6 +74,14 @@ class T(unittest.TestCase):
         self.sent.write_text(json.dumps({"sentinels": [{"q": "gv corn", "all": ["great value", "corn"], "size": [15.25, "oz"]}]}))
         self.qa.SENTINELS = self.sent
 
+    def require_review(self):
+        """The shipped data/gates.json with the sample review required (it ships switched off since 2026-12-23)."""
+        cfg = json.loads(self.qa.GATES.read_text())
+        cfg["sample_review"]["required"] = True
+        path = Path(self.tmp) / "g.json"
+        path.write_text(json.dumps(cfg))
+        self.qa.GATES = path
+
     def tearDown(self):
         shutil.rmtree(self.tmp)
         for k, v in self.saved_env.items():
@@ -85,7 +93,22 @@ class T(unittest.TestCase):
         v.update(kw)
         self.store.write_json(self.qa.CAND / "review-verdict.json", v)
 
+    def test_the_shipped_gates_publish_without_a_review(self):
+        # owner, 2026-12-23: no money for API credits. data/gates.json ships sample_review.required false, so a candidate
+        # that passes every other gate is ready at once: no review step, no verdict, nothing to wait for
+        self.assertIs(json.loads(self.qa.GATES.read_text())["sample_review"]["required"], False)
+        self.crawl.start("core")
+        self.assertEqual(self.crawl.run(60, wm=FakeWM()), "done")
+        self.process.build()
+        self.assertEqual(self.qa.check(wm=FakeWM()), "ready")
+        g = self.store.read_json(self.qa.CAND / "gates.json")
+        self.assertTrue(g["gates"]["sample_review"]["pass"]); self.assertIn("not required", g["gates"]["sample_review"]["detail"])
+        self.assertTrue(self.qa.publish())
+        man = self.store.read_json(self.qa.PUB / "manifest.json")
+        self.assertTrue(man["gates_passed"]); self.assertFalse(man["approved_manually"]); self.assertEqual(man["gates"]["failed"], [])
+
     def test_full_flow_with_pause_and_resume(self):
+        self.require_review()
         self.crawl.start("core")
         out1 = self.crawl.run(60, wm=FakeWM(throttle_after=3))
         self.assertEqual(out1, "throttled")
