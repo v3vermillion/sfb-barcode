@@ -1505,7 +1505,9 @@ def _peek(inp, now):
     for job, why in waiting:
         print(f"{job} waits: {why}")
         summary(why)
+    due = work                                   # the job that is next, whoever takes its turn below
     wait = _quota_blocked(work, now)
+    limited = bool(wait)
     if wait and _lookup_turn(inp, now, h):
         # the daily barcode lookup takes the turn of a job that waits for Walmart's limit (it has its own small
         # allowance, crawler/quota.py): behind a crawl it would otherwise wait for weeks
@@ -1517,7 +1519,8 @@ def _peek(inp, now):
         summary(wait)
     # a new price list is on its way when the job that is next gets one published and nothing but the daily call limit
     # makes it wait. Then old prices are being dealt with and nobody is told, up to twice the limit.
-    under_way = first in FRESHENING and work == first
+    # (`due`, not `work`: the lookup that takes a waiting build's turn does not make the build any less on its way)
+    under_way = first in FRESHENING and due == first
     if wait:
         # one case needs the run although no call can be made: a paused crawl whose finished departments can be
         # published first (the full run ends the crawl there; it makes no Walmart call)
@@ -1540,7 +1543,7 @@ def _peek(inp, now):
             alert("stale-prices", f"published prices are {age:.0f} days old",
                   alert_kinds.do("stale-prices") + "\n\n"
                   f"The live snapshot `{man.get('version')}` was published on {str(man.get('published'))[:10]}; the limit is "
-                  f"{limit:g} days. " + ("A new one is being crawled or built, but it has taken more than twice the limit."
+                  f"{limit:g} days. " + (_stale_under_way(due, now if limited else None)
                                          if under_way else "No new one is on its way: " + _stale_why(first, crashed, waiting)) + "\n\n"
                   "The pipeline starts a refresh by itself when one is due, so this means something else stops it: the "
                   "other open pipeline-alert issues and `plan=status` (Actions tab) say what. Volunteers keep the prices "
@@ -1549,6 +1552,20 @@ def _peek(inp, now):
     if work == "none":
         summary("Nothing to do.")
     return work
+
+
+def _stale_under_way(job, limited_at=None):
+    """What to say about old prices whose new list is on its way but has taken more than twice the limit. `limited_at`:
+    the time of the peek when the job that brings it waits only for Walmart's daily call limit; the alert then says so
+    and when the job starts (to the hour, so the words stay the same from one peek to the next)."""
+    if limited_at is None:
+        return "A new one is being crawled or built, but it has taken more than twice the limit."
+    what = {"build": "build", "recheck": "build", "size": "sizing pass"}.get(job, "crawl")
+    cfg = quota.config()
+    when = quota.room_at(quota.load()[0], cfg, quota.need(job, cfg), limited_at)
+    at = f"starts about {when.strftime('%Y-%m-%d %H:%M')} UTC" if when else "cannot start at this limit"
+    return (f"A new one is on its way, but it has taken more than twice the limit. Nothing is broken: the {what} waits "
+            f"only for Walmart's daily call limit ({cfg['limit']} calls in {cfg['window_hours']} hours) and {at}.")
 
 
 def _stale_why(first, crashed, waiting):

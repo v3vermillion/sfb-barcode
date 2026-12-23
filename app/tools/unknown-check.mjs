@@ -13,7 +13,7 @@ const ITEMS = path.join(args.store || "build/fixture-store", "build", "published
 const items = zlib.gunzipSync(fs.readFileSync(ITEMS)).toString().split("\n").filter(Boolean).slice(0, 400).map((l) => JSON.parse(l)).filter((r) => r.upc && r.price);
 const withCheck = (b) => { let s = 0; [...b].reverse().forEach((d, i) => (s += Number(d) * (i % 2 ? 1 : 3))); return b + ((10 - (s % 10)) % 10); };
 const g14 = (u) => u.padStart(14, "0");
-const U = { none: withCheck("81234500011"), named: withCheck("81234500012"), found: withCheck("81234500013"), listed: withCheck("81234500014"), offline: withCheck("81234500015") };
+const U = { none: withCheck("81234500011"), named: withCheck("81234500012"), found: withCheck("81234500013"), listed: withCheck("81234500014"), offline: withCheck("81234500015"), full: withCheck("81234500016") };
 const basis = items[0], listed = items[1];
 const posts = [], votes = [], gets = [];
 let fails = 0;
@@ -81,6 +81,18 @@ const id = await page.evaluate(() => JSON.parse(localStorage.getItem("sfb.device
 check("the tag is not the phone's number and the number is in no request", !!v && !!id && !id.includes(v.tag) && ![...posts, ...votes, ...gets].some((b) => String(b).includes(id)), `tag ${v?.tag}`);
 text = await openCode(U.none);
 check("the phone uses its own match at once", !/not in price list/i.test(text), text.slice(0, 160));
+
+// 200 numbers already wait (a long day offline): the next one is still saved, in the oldest one's place
+await close();
+await ctx.setOffline(true);
+const full = Array.from({ length: 200 }, (_, i) => g14(withCheck(String(81234600000 + i))));
+await page.evaluate((q) => localStorage.setItem("sfb.unknown.v1", JSON.stringify({ sent: {}, queue: q })), full);
+await openCode(U.full); await close();
+const kept = await page.evaluate(() => JSON.parse(localStorage.getItem("sfb.unknown.v1") || "{}"));
+check("with 200 numbers waiting, a new one is saved and the oldest goes", (kept.queue || []).length === 200 && kept.queue[199] === g14(U.full) && !kept.queue.includes(full[0]) && kept.queue[0] === full[1],
+  `${(kept.queue || []).length} waiting, last ${(kept.queue || []).at(-1)}`);
+await page.evaluate(() => localStorage.setItem("sfb.unknown.v1", JSON.stringify({ sent: {}, queue: [] })));
+await ctx.setOffline(false);
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 await browser.close();
 console.log(fails ? `unknown-check: ${fails} FAILED` : "unknown-check: all passed");

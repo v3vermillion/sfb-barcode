@@ -1852,6 +1852,43 @@ class CallLimit(PlanBase):
         self.assertIn("walmart calls: 4500 of 4500 in the last 24 h", text)
         self.assertIn(f"waits until about {(NOW + timedelta(hours=25)).strftime('%Y-%m-%d %H')}:00 UTC", text)
 
+    def test_old_prices_whose_build_waits_only_for_the_call_limit_are_on_their_way_and_the_alert_says_so(self):
+        # The crawl is done and its build needs room for 80 calls the last 24 hours do not have. That is a new list on
+        # its way, also at the peek where the daily barcode lookup takes the waiting build's turn: until 2026-12-23 that
+        # peek opened [stale-prices] with "no crawl or build is due", and the automatic repair started for nothing.
+        self.write("state/run.json", state("crawled"))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        starts = f"build waits only for Walmart's daily call limit (4500 calls in 24 hours) and starts about {(NOW + timedelta(hours=25)).strftime('%Y-%m-%d %H')}:00 UTC"
+        bodies = []
+        for lookup_due, work in ((True, "lookup"), (False, "none")):
+            self.write("lookup/latest.json", {"checked": iso(3), "status": "ok"} if lookup_due else LOOKUP_FRESH)
+            self.write("build/published/manifest.json", manifest(50))
+            with mock.patch.object(ci, "utcnow", lambda: NOW):
+                o, text = self.run_plan("--plan", "peek")
+            self.assertEqual(o["work"], work); self.assertIn("work=build waits: Walmart call limit", text)
+            self.assertEqual(o["alert"], "none", "50 days old, the limit is 45: the build that is waiting deals with it")
+            # past twice the limit it is said, once, under the same key, with the reason and the time
+            self.write("build/published/manifest.json", manifest(95))
+            with mock.patch.object(ci, "utcnow", lambda: NOW):
+                o, _ = self.run_plan("--plan", "peek")
+            self.assertEqual((o["work"], o["alert"]), (work, "stale-prices"))
+            self.assertIn(starts, self.body(o)); self.assertIn("A new one is on its way", self.body(o))
+            self.assertNotIn("No new one is on its way", self.body(o)); self.assertNotIn("no crawl or build is due", self.body(o))
+            bodies.append(self.body(o))
+            with mock.patch.object(ci, "utcnow", lambda: NOW + timedelta(minutes=20)):
+                o, _ = self.run_plan("--plan", "peek")
+            bodies.append(self.body(o))
+        self.assertEqual(len(set(bodies)), 1, "the same words whoever has the turn and at the next peek: one issue, no comment every 30 minutes")
+        # a crawl that waits says crawl; with room again nothing waits and the old sentence stands
+        self.assertIn("the crawl waits only for", ci._stale_under_way("start-refresh", NOW))
+        self.assertIn("the sizing pass waits only for", ci._stale_under_way("size", NOW))
+        self.assertEqual(ci._stale_under_way("build"), "A new one is being crawled or built, but it has taken more than twice the limit.")
+        self.full_ledger(100)
+        with mock.patch.object(ci, "utcnow", lambda: NOW):
+            o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual((o["work"], o["alert"]), ("build", "stale-prices")); self.assertIn("is being crawled or built", self.body(o))
+
     def test_a_job_without_walmart_calls_is_not_held_by_the_limit(self):
         self.full_ledger()
         self.assertIsNone(ci._quota_blocked("identify", NOW)); self.assertIsNone(ci._quota_blocked("none", NOW))

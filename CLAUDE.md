@@ -43,7 +43,7 @@ money, a credential only they can create, a Walmart decision, or a fix that may 
   `[crawl-truncated]` (a department cut short or refused twice in a row: it needs a `split` or a corrected node id),
   `[review-model]` (set the `SFB_REVIEW_MODEL` variable; the review first tries the newest current model itself), `[pipeline-failed]`
   (a run failed twice, or a job keeps crashing: the issue names it), `[audit-failed]` (12 tries), `[deploy-failed]`, `[deploy-mismatch]`,
-  `[tests-failed]` (each after the automatic second attempt), `[stale-prices]` (old prices and no new list on its way),
+  `[tests-failed]` (each after the automatic second attempt), `[stale-prices]` (old prices and no new list on its way; a build or crawl that waits only for the call limit is on its way, and past twice `stale_days` the alert says when it starts),
   `[data-store-size]` (branch still past 1 GB after the pipeline removed what it can rebuild), `[snapshot-archive]` (4 failed uploads),
   `[search-gold]` (the 382-query search gold set fell below 95%: fix ranking or a wrong expectation). Retired, never opened:
   `[schedule-gap]`, `[throttled]`, `[audit-regression]`, `[accuracy-budget]`. Issues close themselves when the condition clears.
@@ -74,6 +74,6 @@ money, a credential only they can create, a Walmart decision, or a fix that may 
 - data/gates.json — acceptance thresholds (null = measure only; `line_outliers`, `aisle_units`, `carried_rejudged` are measured since 2026-12-22 for the data-oddity rules: a listing no longer sold, named and read as one unit, priced more than 6x three single units of the same product is withheld, everything else the rule finds is only counted and no pack is re-read, a size-field "fl oz" in a weight aisle is ounces (flag `unit_by_aisle`), carried-over rows are judged again by today's rules whenever the rules changed: crawler/valuation.py `line_outliers`, crawler/process.py `relabel_aisle_units`, `rejudge_carried`); data/schedule.json — cadence; data/review-criteria.md — sample review rules
 - .github/workflows/ — pipeline.yml (30-min continue, manual plans), deploy-app.yml, tests.yml, retry.yml (a failed run is run again once), keepalive.yml,
   app-browsers.yml (manual: app perf + screenshots in Chromium and WebKit, comparison in the run summary); actions/alert (issue alerts)
-- pipeline/ — Cloudflare Worker (public /v1/price/<gtin> live check, /v1/unknown and /v1/learned: barcodes found nowhere and confirmed matches, /v1/calls: its own Walmart calls, held to 500 in 24 hours; cron: schedule watchdog and the lookup's answers; token-gated test routes)
+- pipeline/ — Cloudflare Worker (public /v1/price/<gtin> live check, /v1/unknown and /v1/learned: barcodes found nowhere and confirmed matches (at most 2,000 new barcodes and 2,000 votes a UTC day; a second volunteer's agreeing vote counts only ten minutes or more after the first, a full set of votes takes no more, and only a source's answer replaces a match that has spread: docs/DECISIONS.md 2026-12-22 and 2026-12-23), /v1/calls: its own Walmart calls, held to 500 in 24 hours; cron: schedule watchdog and the lookup's answers; token-gated test routes)
 - app/ — PWA (public/ shell + workers, tools/ fixture + pack builder + measure, tests/); deploy-app.yml deploys it
 - docs/ — PLAN, DECISIONS, SCHEMA, RUNBOOK, WORKFLOW, OTHER-FOOD-BANKS

@@ -44,12 +44,20 @@ Public key format accepted by the portal: base64 body only (no BEGIN/END lines).
   the edge cache is not a call.
 - POST /v1/unknown — PUBLIC (no token): `{gtins: [...]}` (20 at most; or `{gtin}`), barcodes a phone found nowhere. Each
   must pass the barcode check (8, 12, 13 or 14 digits with a valid check digit; a store's 2-prefixed number is refused);
-  nothing else in the body is read; no Walmart call. 30 a minute per caller and 20 reports a minute in all. Answers
-  `{ok, stored, known}`. GET /v1/unknown returns what the daily lookup reads: `{ok, count, unknown: [{gtin, n, state}],
-  matches: [{gtin, upc, n}]}` (1,000 of each at most; `matches` are volunteers' matches no source has judged yet).
+  nothing else in the body is read; no Walmart call. 30 a minute per caller, 20 reports a minute in all, and 2,000 new
+  barcodes a UTC day in all: beyond that it answers 429 `{ok: false, reason: "rate limited", daily: true, stored, known,
+  refused}` and writes nothing for the refused ones (the app keeps the numbers and sends them again). A stored
+  barcode's count `n` rises at most once a UTC day. Answers `{ok, stored, known}`. GET /v1/unknown returns what the
+  daily lookup reads: `{ok, count, unknown: [{gtin, n, state}], matches: [{gtin, upc, n}]}` (the 300 barcodes waiting
+  longest for their first lookup; `matches` are the 100 oldest matches no source has judged yet). It is built at most
+  once a minute, whatever is written meanwhile.
 - GET|POST /v1/learned — PUBLIC (no token). POST `{gtin, upc, title, tag}` is one phone's match of a barcode to a Walmart
   item (`tag`: 8 to 64 hex digits the phone works out from a random number of its own and the barcode; `forget: true`
-  takes the phone's match back: the app's Undo), 30 a minute per caller. A match does not spread by itself. GET
+  takes the phone's match back: the app's Undo), 30 a minute per caller, 20 a minute in all and 2,000 votes a UTC day
+  in all (429 with `daily: true` beyond). Six phones are remembered for a barcode: a seventh is refused with 409
+  `{ok: false, reason: "full"}` and none is pushed out. A match does not spread by itself; with no source, a second
+  phone's vote counts only ten minutes after the first, and a match spread that way is replaced only by the pipeline's
+  answer (known limit: anyone can send two tags; docs/DECISIONS.md 2026-12-22). GET is built at most every 15 minutes and
   returns only what may spread, `{ok, version, count, learned, found, names}`: `learned` holds `{gtin, kind: "match",
   upc, title, why, at}` (`why`: the source whose product name the match agrees with, or "two volunteers") and
   `{gtin, kind: "item", upc, id, title, why}` (Walmart lists the barcode under that item); `found` holds equivalents
@@ -129,7 +137,7 @@ app keeps the last published price list and no other job stops (tests/test_ci.py
 | `[review-model]` | the review model is gone and no replacement could be listed | lists the current models and takes the newest; after 21 days publishes without the review | No. Set the `SFB_REVIEW_MODEL` variable |
 | `[pipeline-failed]` | a run failed twice, or one job keeps crashing | a failed run is run again once (retry.yml); a job that crashes twice in a row is stepped over and tried again every 6 hours while the other jobs go on | No. The issue names the job and its error |
 | `[audit-failed]` | the weekly audit could not run in 12 tries (3 days) | retries every 6 hours; a 401/403 goes to `[walmart-key]` instead | No |
-| `[stale-prices]` | the published prices are older than `stale_days` and no new list is on its way (or older than twice that) | starts every refresh itself; says nothing while a crawl or build is under way | No. The other open issues say what stops it |
+| `[stale-prices]` | the published prices are older than `stale_days` and no new list is on its way (or older than twice that; the issue then says when a build or crawl that waits only for Walmart's call limit starts) | starts every refresh itself; says nothing while a crawl or build is under way, also one that waits for the call limit while the barcode lookup has its turn | No. The other open issues say what stops it |
 | `[data-store-size]` | the data-store branch is past 1 GB after the pipeline removed what it can rebuild | every publish removes the candidate copy and the raw pages of the published snapshot; past 1 GB it removes them again and compacts | No, until raw pages must move: a new store (Cloudflare R2) needs the owner's yes |
 | `[snapshot-archive]` | a publish could not be kept as a GitHub Release in 4 tries | the publish stands; the upload is tried again every 6 hours | No |
 | `[search-gold]` | the search gold set fell below 95% on a deploy | between 90% and 95% the build is deployed; below 90% the live app keeps its build | No. Ranking or a wrong expectation is fixed in code |
@@ -198,7 +206,9 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
 - Switch: `enabled` in data/repair.json. Off: no session starts and nobody is told; alerts stay open issues.
 - One-time setup by the owner: the secret `CLAUDE_ROUTINE_TOKEN` (claude.ai/code/routines, task `SFB repair`, menu, Edit,
   Trigger +, API, Generate token; then GitHub, Settings, Secrets and variables, Actions, New repository secret). The
-  token does not expire; Regenerate replaces it.
+  token does not expire; Regenerate replaces it. In the same Edit dialog the task's Repository row must name
+  `v3vermillion/sfb-barcode` (if the row is missing: Advanced settings, General, Repository): without it a session starts
+  but GitHub refuses its push and its comments, so it ends with nothing to show (found by the first real run, 2026-12-23).
 - The record: comments by github-actions[bot] on the alert issue that start with `<!-- sfb-repair`. States: started,
   merged, pr (waiting for the owner), failed, no_change, owner, reverted, revert_failed, unstarted, mention.
 - What may merge without the owner: only files in `auto_paths`, never `owner_paths` or `owner_json_keys`, no existing
@@ -234,10 +244,14 @@ it reads `GET /v1/unknown` from the Worker (address: the `LIVE_CHECK_URL` reposi
 with; without it the job only says "no worker address"), looks each barcode up (the published list; Walmart by barcode
 inside its allowance; identify's monthly product files; the Open Facts API, no key; USDA's API only with the optional
 `FDC_API_KEY` secret) and judges volunteers' matches against the product name it found. On the data-store branch:
-`lookup/state.json` (every barcode followed, 4,000 at most), `lookup/latest.json` (the last run: counts, calls, notes,
+`lookup/state.json` (every barcode followed: 1,000 at most still waiting for an answer, `max_waiting`, and 4,000 in
+all, `max_answers`), `lookup/latest.json` (the last run: counts, calls, notes, `waiting`, `not_taken`, `gave_way`,
 status `ok` | `waiting` | `unreachable` | `no worker address`) and the public log the Worker's cron reads
-(`lookup/answers.json` = `{gen, seq, page_size}`, `lookup/log/g<gen>-<page>.json`). The run summary has one line,
-"barcode lookup: N waiting at the Worker, N looked up (...)". Nothing alerts (the job raises no alert kind of its own): a
+(`lookup/answers.json` = `{gen, seq, page_size, updated}`, `lookup/log/g<gen>-<page>.json`; a lost state file, a state
+that does not match the published index, or another `page_size` starts a new generation, never a used one). The run
+summary has one line, "barcode lookup: N waiting at the Worker, N looked up (...)"; when new barcodes found no room it
+says "N new barcodes NOT taken for lack of room" (they wait at the Worker; a full waiting list first gives the places
+of the barcodes tried most often without an answer to new ones). Nothing alerts (the job raises no alert kind of its own): a
 source that is down, a full allowance or an unreachable Worker leaves the barcodes waiting and the job comes back in 3
 hours instead of 24. It is one of the jobs that call Walmart (`WALMART_JOBS` in crawler/health.py and crawler/quota.py):
 while Walmart refuses the key it waits like the others, a refusal met during its own calls is remembered

@@ -5,7 +5,7 @@ import { DbClient } from "./db-client.js";
 import { classifyCode, formatGtin } from "./barcode.js";
 import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
-import { reportable, cleanState, noteUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared } from "./unknown.js";   // barcodes found nowhere, and what the daily lookup found
+import { reportable, recordUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared } from "./unknown.js";   // barcodes found nowhere, and what the daily lookup found
 import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
 import { priceDateOf, priceDatesOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
 import { connectionInfo, reportsWifi } from "./db-client.js";   // what the browser says about the connection (the download choice)
@@ -107,9 +107,7 @@ const UNKNOWN_KEY = "sfb.unknown.v1";
 let unknownBusy = false;
 function reportUnknown(res) {
   if (!LIVE_URL || !reportable(res)) return;
-  const before = cleanState(readJson(UNKNOWN_KEY, {}));
-  const after = noteUnknown(before, res.gtin);
-  if (after.queue.length !== before.queue.length || Object.keys(after.sent).length !== Object.keys(before.sent).length) writeJson(UNKNOWN_KEY, after);
+  recordUnknown(() => readJson(UNKNOWN_KEY, {}), (state) => writeJson(UNKNOWN_KEY, state), res.gtin);
   flushUnknown();
 }
 async function flushUnknown() {

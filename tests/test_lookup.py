@@ -115,6 +115,39 @@ class Agreement(unittest.TestCase):
         from crawler import lookup
         self.lookup = lookup
 
+    def test_a_multi_pack_a_short_name_and_a_store_brand_without_its_size_do_not_agree(self):
+        a = self.lookup.agrees
+        pairs = [
+            # a multi-pack never agrees with a single: one can against twelve, one can against eight
+            ({"brand": "Pedigree", "name": "Dog Food Chicken", "quantity": "13.2 oz"},
+             row(5, "Pedigree Chopped Ground Dinner Chicken Wet Dog Food Variety, 12 Count", 15.98, 12, "ct", brand="Pedigree"), "pack"),
+            ({"brand": "Bush's", "name": "Beans", "quantity": "16 oz"}, row(7, "Bush's Original Baked Beans, 8 Pack Cans", 15.98, 8, "ct", brand="Bush's"), "pack"),
+            ({"brand": "Coca-Cola", "name": "Coca-Cola Classic Cola Soda", "quantity": "12 fl oz"},
+             row(1, "Coca-Cola Classic Cola Soda Pop, 24 Pack Cans", 13.98, 24, "ct", brand="Coca-Cola"), "pack"),
+            ({"brand": "Nature Valley", "name": "Crunchy Granola Bars Oats Honey", "quantity": "12 pack"},
+             row(8, "Nature Valley Crunchy Granola Bars Oats 'n Honey, 1.49 oz", 0.98, 1.49, "oz", brand="Nature Valley"), "pack"),
+            # a one- or two-word name says too little without a size that confirms it
+            ({"brand": "Tyson", "name": "Chicken", "quantity": ""}, row(3, "Tyson Fully Cooked Chicken Nuggets Family Pack, 5 lb", 14.97, 80, "oz", brand="Tyson"), "short"),
+            ({"brand": "Pedigree", "name": "Dog Food", "quantity": ""}, LIST[5], "short"),
+            ({"brand": "Snapple", "name": "Peach Tea", "quantity": ""}, row(5, "Snapple Diet Peach Tea, 16 fl oz bottle", 1.68, 16, "fl oz", brand="Snapple"), "short"),
+            # another chain's store brand against Walmart's own: the product words and, when both state one, the size
+            ({"brand": "Kroger", "name": "Milk", "quantity": ""}, row(2, "Great Value Chocolate Almond Milk, 64 fl oz", 2.98, 64, "fl oz", brand="Great Value"), "short"),
+            ({"brand": "Kirkland Signature", "name": "AA Batteries", "quantity": ""},
+             row(6, "Great Value Alkaline AA Batteries, 48 Count", 15.97, 48, "ct", brand="Great Value"), "short"),
+            ({"brand": "Kirkland Signature", "name": "AA Batteries", "quantity": ""}, row(6, "Great Value AA Batteries, 48 Count", 15.97, 48, "ct", brand="Great Value"), "short"),
+            ({"brand": "Clancy's", "name": "Baked Potato Crisps", "quantity": "36 oz"}, LIST[3], "size"),
+            ({"brand": "Clancy's", "name": "Baked Potato Crisps", "quantity": "6 count"}, LIST[3], "size"),
+        ]
+        for p, r, why in pairs:
+            self.assertEqual(a(p, r), (False, why), (p["name"], r["name"]))
+        # the size is what confirms a short name, and a pack whose total is the product's is the same thing
+        self.assertEqual(a({"brand": "Tyson", "name": "Chicken Nuggets", "quantity": "5 lb"}, pairs[4][1]), (True, "ok"))
+        self.assertEqual(a({"brand": "Kroger", "name": "Almond Milk", "quantity": "64 fl oz"}, pairs[7][1]), (True, "ok"))
+        self.assertEqual(a({"brand": "Coca-Cola", "name": "Coca-Cola Classic Cola Soda", "quantity": "24 x 12 fl oz"},
+                           row(1, "Coca-Cola Classic Cola Soda Pop, 12 fl oz Cans, 24 Pack", 13.98, 12, "fl oz", pack=24, brand="Coca-Cola")), (True, "ok"))
+        self.assertEqual(self.lookup.name_words({"brand": "Jimmy Dean", "name": "Original Sausage Patties"}), 3)
+        self.assertEqual(self.lookup.name_words({"brand": "Bush's", "name": "Bush's Beans, 16 oz"}), 1)
+
     def test_matches_that_agree_with_the_product_name(self):
         a = self.lookup.agrees
         pairs = [
@@ -280,8 +313,29 @@ class Run(Base):
         self.assertEqual((res["status"], res["found"]["pending"], res["published"]), ("waiting", 1, 0))
         self.assertEqual(self.read("lookup/state.json")["barcodes"][NOWHERE]["tries"], 0)
         self.assertEqual(self.wm.calls, 1)
+        self.assertEqual(self.read("lookup/state.json")["barcodes"][NOWHERE]["wm"], "2026-12-22", "Walmart answered: not found")
         res = self.go(FakeWorker([NOWHERE]))
         self.assertEqual((res["status"], res["found"]["none"]), ("ok", 1))
+        self.assertEqual((self.wm.calls, res["walmart_calls"], self.of.calls), (0, 0, 1), "Walmart already said no: only the source still owed is asked")
+        self.assertNotIn("wm", self.read("lookup/state.json")["barcodes"][NOWHERE])
+        self.now += timedelta(days=1)
+        self.assertEqual(self.go(FakeWorker([NOWHERE]))["walmart_calls"], 1, "its retry day: Walmart is asked again, once")
+
+    def test_walmart_is_not_asked_twice_for_barcodes_the_other_sources_could_not_finish(self):
+        # the Open Facts cap leaves 3 of 5 for the next run; the retry day's round is no different
+        codes = [f"{40000000000000 + i}" for i in range(5)]
+        calls = []
+        for _ in range(3):
+            res = self.go(FakeWorker(codes), of=self.lookup.OpenFacts(self.lookup.config({"open_facts_calls": 6}), mock.Mock(get=lambda *a, **k: mock.Mock(status_code=404)), sleep=lambda x: None))
+            calls.append((res["walmart_calls"], res["found"]["pending"]))
+        self.assertEqual(calls, [(5, 3), (0, 1), (0, 0)], "5 barcodes, 5 Walmart calls")
+        self.now += timedelta(days=1)
+        calls = []
+        for _ in range(3):
+            res = self.go(FakeWorker(codes), of=self.lookup.OpenFacts(self.lookup.config({"open_facts_calls": 6}), mock.Mock(get=lambda *a, **k: mock.Mock(status_code=404)), sleep=lambda x: None))
+            calls.append(res["walmart_calls"])
+        self.assertEqual(calls, [5, 0, 0], "the retry day: one call each again, not one a run")
+        self.assertEqual({e["tries"] for e in self.read("lookup/state.json")["barcodes"].values()}, {2})
 
     def test_a_volunteers_match_is_judged_against_the_source_name(self):
         good, bad = LIST[3]["upc"], LIST[5]["upc"]             # Great Value Baked Potato Crisps; dog food
@@ -301,9 +355,16 @@ class Run(Base):
         self.go(FakeWorker([], [(NOWHERE, good)]))
         rec = self.log()[1][-1]
         self.assertEqual(rec, {"seq": rec["seq"], "gtin": NOWHERE, "kind": "none", "retry": True})
-        # a match with an item that is not in the price list is left unjudged
-        self.go(FakeWorker([], [(CRISPS, "00000000009999")]))
-        self.assertNotIn("00000000009999", self.read("lookup/state.json")["barcodes"][CRISPS]["votes"])
+        # a match with an item that is not in the price list disagrees (no phone could show it), so the Worker stops
+        # offering it; when a new list has the item, it is judged again
+        new = "00000000000109"
+        self.go(FakeWorker([], [(CRISPS, new)]))
+        self.assertEqual(self.read("lookup/state.json")["barcodes"][CRISPS]["votes"][new], "disagree")
+        self.assertIn(new, self.log()[1][-1]["disagree"])
+        self.store.write_jsonl_gz(self.tmp / "build" / "published" / "items.jsonl.gz", LIST + [row(109, "Great Value Baked Potato Crisps Family Size, 6.25 oz", 2.5, 6.25, "oz", brand="Great Value")])
+        self.store.write_json(self.tmp / "build" / "published" / "manifest.json", {"version": "run-2"})
+        self.go(FakeWorker())
+        self.assertEqual(self.read("lookup/state.json")["barcodes"][CRISPS]["votes"], {good: "agree", bad: "disagree", new: "agree"})
 
     def test_a_new_price_list_rechecks_every_followed_barcode_for_free(self):
         self.go(FakeWorker([NOWHERE, CRISPS]))
@@ -350,15 +411,105 @@ class Run(Base):
         self.assertEqual({r["kind"] for r in recs}, {"name"}); self.assertTrue(all(len(r["agree"]) + len(r["disagree"]) == 2 for r in recs))
         self.assertTrue(all(f.name.startswith("g0002-") for f in (self.tmp / "lookup" / "log").iterdir()), "the earlier generation's pages are removed")
 
-    def test_the_followed_barcodes_are_capped(self):
+    def test_only_barcodes_still_waiting_for_an_answer_count_against_the_cap(self):
+        inlist = [r["upc"] for r in LIST[:5]]
+        cfg = {"max_waiting": 2, "max_answers": 6}
+        res = self.go(FakeWorker(inlist + [CRISPS]), cfg=cfg)
+        self.assertEqual((res["found"]["item"], res["found"]["equiv"], res["followed"], res["waiting"], res["not_taken"]), (5, 1, 6, 0, 0),
+                         "six answers, none of them waits: the cap of 2 is not touched")
+        codes = [f"{40000000000000 + i}" for i in range(6)]
+        res = self.go(FakeWorker(codes[:2]), cfg=cfg)
+        self.assertEqual((res["looked_up"], res["waiting"], res["not_taken"], res["followed"]), (2, 2, 0, 6), "answered barcodes hold no place: both new ones are taken")
+        st = self.read("lookup/state.json")["barcodes"]
+        self.assertEqual(sum(1 for g in inlist if g in st), 3, "kept in all: max_answers; the answers checked longest ago made room")
+        self.assertEqual(sorted(r["gtin"] for r in self.log()[1] if r["kind"] == "gone"), sorted(g for g in inlist if g not in st))
+        self.assertTrue(all(g in st for g in codes[:2]), "a barcode that waits is never forgotten for room")
+
+    def test_a_full_waiting_list_gives_the_place_of_the_most_tried_barcode_to_a_new_one(self):
+        codes = [f"{40000000000000 + i}" for i in range(6)]
+        cfg = {"max_waiting": 3}
+        self.go(FakeWorker(codes[:1]), cfg=cfg)
+        self.now += timedelta(days=1)
+        self.go(FakeWorker(codes[:3]), cfg=cfg)                 # codes[0] is tried a second time
+        st = lambda: self.read("lookup/state.json")["barcodes"]
+        self.assertEqual([st()[c]["tries"] for c in codes[:3]], [2, 1, 1])
+        wm = FakeWalmart({CASE: [{"itemId": 101, "name": "corn", "salePrice": 1.0}]})
+        res = self.go(FakeWorker([CASE, codes[3]]), wm, cfg=cfg)
+        self.assertEqual((res["found"]["item"], res["found"]["none"], res["gave_way"], res["not_taken"]), (1, 1, 2, 0), "junk that waits does not keep a real barcode out")
+        self.assertTrue(st()[codes[0]]["dropped"], "the one tried most often went first")
+        self.assertEqual(sum(1 for c in codes[:3] if st()[c].get("dropped")), 2)
+        self.assertEqual(res["waiting"], 2)
+        dropped = [r for r in self.log()[1] if r["kind"] == "none" and r["retry"] is False]
+        self.assertEqual(len(dropped), 2, "the Worker is told they are no longer tried")
+        self.assertIn("gave their place", " ".join(res["notes"]))
+
+    def test_new_barcodes_that_find_no_room_are_counted_in_the_summary(self):
         codes = [f"{40000000000000 + i}" for i in range(8)]
-        res = self.go(FakeWorker(codes), cfg={"max_answers": 5, "max_per_run": 4})
-        self.assertEqual(res["looked_up"], 4, "at most max_per_run a run")
-        res = self.go(FakeWorker(codes), cfg={"max_answers": 5, "max_per_run": 4})
-        self.assertEqual((res["looked_up"], res["followed"]), (1, 5)); self.assertTrue(any("not taken" in n for n in res["notes"]))
+        cfg = {"max_waiting": 3, "max_per_run": 6}
+        res = self.go(FakeWorker(codes[:3]), room=0, cfg=cfg)   # no Walmart call possible: three wait to be asked
+        self.assertEqual((res["waiting"], res["not_taken"]), (3, 0))
+        self.assertNotIn("NOT taken", self.lookup.summary_line(res))
+        res = self.go(FakeWorker(codes), room=0, cfg=cfg)
+        self.assertEqual((res["not_taken"], res["gave_way"], res["waiting"], res["followed"]), (5, 0, 3, 3), "a barcode not yet asked anywhere keeps its place")
+        self.assertIn("5 new barcodes NOT taken for lack of room", self.lookup.summary_line(res))
+        self.assertEqual(self.read("lookup/latest.json")["not_taken"], 5)
+        res = self.go(FakeWorker(codes), cfg=cfg)
+        self.assertEqual((res["looked_up"], res["not_taken"], res["found"]["none"]), (3, 5, 3), "the three are asked; the others still find no room")
+        res = self.go(FakeWorker(codes), cfg=cfg)
+        self.assertEqual((res["looked_up"], res["gave_way"], res["not_taken"]), (3, 3, 2), "asked and known nowhere: they give way to the next three")
+        self.assertIn("2 new barcodes NOT taken", self.lookup.summary_line(res))
+
+    def test_settings_out_of_range_keep_their_bounds(self):
         self.assertEqual(self.lookup.config({"max_answers": 99999, "page_size": 0, "retry_days": "x", "every_hours": 0})["max_answers"], 4500)
-        c = self.lookup.config({"page_size": 0, "retry_days": "x", "every_hours": 0, "worker_url": 7})
-        self.assertEqual((c["page_size"], c["retry_days"], c["every_hours"], c["worker_url"]), (1, [1, 3, 7, 14, 30], 1, ""))
+        c = self.lookup.config({"page_size": 0, "retry_days": "x", "every_hours": 0, "worker_url": 7, "max_answers": 50})
+        self.assertEqual((c["page_size"], c["retry_days"], c["every_hours"], c["worker_url"], c["max_waiting"]), (1, [1, 3, 7, 14, 30], 1, "", 50))
+        self.assertEqual(self.lookup.config(None)["max_waiting"], 1000)
+
+    def test_a_log_written_afresh_keeps_the_runs_gone_records_and_an_empty_one_still_moves_the_index(self):
+        codes = [f"{40000000000000 + i}" for i in range(8)]
+        cfg = {"page_size": 3}
+        self.go(FakeWorker(codes), cfg=cfg)
+        for d in (1, 4, 11, 25, 55):
+            self.now = NOW + timedelta(days=d)
+            self.go(FakeWorker(), cfg=cfg)
+        self.assertEqual((self.log()[0]["gen"], self.log()[0]["seq"]), (1, 16))
+        self.now = NOW + timedelta(days=146)                    # forget day: 8 "gone" records would overflow the log
+        res = self.go(FakeWorker(), cfg=cfg)
+        idx, recs = self.log()
+        self.assertEqual((idx["gen"], idx["seq"], res["published"], res["followed"]), (2, 8, 8, 0))
+        self.assertEqual([(r["seq"], r["kind"]) for r in recs], [(i, "gone") for i in range(1, 9)], "the Worker is told to forget each one")
+        self.assertEqual(self.read("lookup/state.json")["seq"], 8, "state and index agree")
+        self.assertEqual(self.go(FakeWorker(), cfg=cfg)["published"], 0); self.assertEqual(self.log()[0]["gen"], 2)
+
+    def test_a_lost_state_or_another_page_size_starts_a_generation_that_was_never_used(self):
+        codes = [f"{40000000000000 + i}" for i in range(5)]
+        self.go(FakeWorker(codes), cfg={"page_size": 4})
+        self.assertEqual(self.log()[0], {"gen": 1, "seq": 5, "page_size": 4, "updated": NOW.isoformat(timespec="seconds")})
+        # lookup/state.json is lost: the next log must not go on as generation 1 with a lower seq (the Worker would read nothing)
+        (self.tmp / "lookup" / "state.json").unlink()
+        self.now += timedelta(days=1)
+        self.go(FakeWorker([NOWHERE]), cfg={"page_size": 4})
+        idx, recs = self.log()
+        self.assertEqual((idx["gen"], idx["seq"]), (2, 1)); self.assertEqual([(r["seq"], r["gtin"]) for r in recs], [(1, NOWHERE)])
+        self.assertEqual([f.name for f in (self.tmp / "lookup" / "log").iterdir()], ["g0002-000000.json"])
+        # lost again with nothing to publish: the index still names a new, empty generation
+        (self.tmp / "lookup" / "state.json").unlink()
+        self.go(FakeWorker(), cfg={"page_size": 4})
+        self.assertEqual((self.log()[0]["gen"], self.log()[0]["seq"], self.log()[1]), (3, 0, []))
+        # a state put back from before the last runs: neither its generation nor a used one
+        self.store.write_json(self.tmp / "lookup" / "state.json", {"version": 1, "gen": 1, "seq": 5, "barcodes": {}})
+        self.go(FakeWorker(), cfg={"page_size": 4})
+        self.assertEqual(self.log()[0]["gen"], 4)
+        # the page size changes: a new generation cut by the new size, and the index says which size its pages have
+        self.go(FakeWorker(codes), cfg={"page_size": 4})
+        self.assertEqual((self.log()[0]["gen"], self.log()[0]["seq"], self.log()[0]["page_size"]), (4, 5, 4))
+        self.now += timedelta(days=1)
+        res = self.go(FakeWorker(), cfg={"page_size": 2})
+        idx, recs = self.log()
+        self.assertEqual((idx["gen"], idx["seq"], idx["page_size"], res["published"]), (5, 5, 2, 5))
+        self.assertEqual(sorted(f.name for f in (self.tmp / "lookup" / "log").iterdir()), ["g0005-000000.json", "g0005-000001.json", "g0005-000002.json"])
+        self.assertEqual([len(json.loads(f.read_text())["records"]) for f in sorted((self.tmp / "lookup" / "log").iterdir())], [2, 2, 1])
+        self.assertEqual(self.go(FakeWorker(), cfg={"page_size": 2})["published"], 0); self.assertEqual(self.log()[0]["gen"], 5, "the same size again: nothing to do")
 
     def test_an_unreachable_worker_or_no_address_stops_nothing(self):
         for worker in (FakeWorker(status=503), mock.Mock(get=mock.Mock(side_effect=requests.ConnectionError("down")))):

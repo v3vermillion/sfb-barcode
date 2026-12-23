@@ -171,6 +171,12 @@ built.**
      written by the monthly identify job (no key needed; not built, because it could not be tested at full size here),
      and the lookup's answers joining the monthly pack so they leave the Worker's list of 5,000.
    - *Nothing knows it* → it spreads only as a match two volunteers agree on. That remainder is the honest floor.
+     **Known limit (docs/DECISIONS.md 2026-12-22, second entry):** nobody signs in, so "two volunteers" means two phone
+     tags, and anyone who sends two tags (ten minutes apart) can make a wrong match spread for a barcode that is not in
+     the price list. The phone's own list and its own match always win, and a source's answer replaces it. With more
+     food banks more strangers hold the app, so before the app goes to a second food bank this needs a decision:
+     accept it, or spread such matches only inside the food bank whose phones made them (the per-food-bank settings of
+     section 1 would carry the group's name; not built).
 3. **Calls.** The lookup is held to 200 Walmart calls in any 24 hours, inside the pipeline's 4,500
    (`walmart_calls.lookup_per_day`). More food banks mean more unknown barcodes a day, not more crawl; the allowance
    is the one number to raise, and it comes out of the crawl's share.
@@ -320,7 +326,10 @@ Each step is small and can be undone.
    the Worker (the number only). Each day the pipeline looks it up automatically (Walmart by barcode, USDA, Open Food
    Facts) and adds what it finds for everyone. (b) A volunteer's match spreads only when it agrees with the barcode's
    product name from those sources. When no source knows the barcode, it spreads after a second volunteer agrees."**
-   Built 2026-12-22 (docs/DECISIONS.md, that date; docs/RUNBOOK.md "Unknown barcodes").
+   Built 2026-12-22 (docs/DECISIONS.md, that date; docs/RUNBOOK.md "Unknown barcodes"). Known limit: the Worker cannot
+   tell two volunteers from one person who sends two tags, so a wrong match can be made to spread for a barcode that
+   is not in the price list; the phone's own list and own match always win, and a source's answer replaces it
+   (section "The plan after the owner's answers", and docs/DECISIONS.md 2026-12-22).
 9. Is there a food bank near a Kroger store asking for this? If not, Kroger can wait.
    **Answered (owner, 2026-12-22): "No Kroger near Cleveland that I know of, so Kroger waits."**
 
