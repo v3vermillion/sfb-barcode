@@ -784,6 +784,25 @@ class SetAside(StoreCase, unittest.TestCase):
         man2 = self.store.read_json(self.qa.PUB / "manifest.json")
         self.assertEqual(set(man2["held"]), {"Toys"}); self.assertEqual(set(man2["departments"]), {"Food", "Pets"})
 
+    def test_a_check_records_the_build_rules_and_a_set_aside_department_remembers_them(self):
+        # ci.rules_changed: a hold judged by rules that were fixed since is built or crawled again without waiting a week
+        from crawler import process
+        self.write_published(self.rows)
+        stats = {**make_stats(self.rows), "build_hash": "rules-of-the-build",
+                 "unlisted": {"kept": 3, "expired": 1, "keep_days": 365, "reasons": {"no_price": 2, "marketplace": 1},
+                              "departments": {"Food": 3}, "in_list": 5}}
+        st = self.state(); st["set_aside"] = {"Pets": {"gate": "live_match", "detail": "0/60", "at": "2026-10-07T12:30:00+00:00"}}
+        rows = [dict(r, flags=["carried_over"]) if r["dept"] == "Pets" else r for r in self.rows]
+        self.write_candidate(rows, state=st, stats={**stats, **{k: v for k, v in make_stats(rows).items() if k.startswith("kept")}})
+        self.assertEqual(self.qa.check(wm=self.far_pets()), "review")
+        g = self.gates()
+        self.assertEqual((g["rules"], g["rules_checked"]), ("rules-of-the-build", process.build_hash()))
+        report = (self.qa.CAND / "report.md").read_text()
+        self.assertIn("- no longer sold by Walmart itself, kept at their last Walmart price for 365 days: 5 in the list; this build kept 3 "
+                      "(marketplace 1, no_price 2) and let 1 go as too old; by department: Food 3", report)
+        self.verdict(); self.assertEqual(self.qa.finalize(), "ready"); self.assertTrue(self.qa.publish())
+        self.assertEqual(self.store.read_json(self.qa.PUB / "manifest.json")["held"]["Pets"]["rules"], "rules-of-the-build")
+
     def test_a_full_run_with_a_department_set_aside_is_not_a_full_publish(self):
         full = "20261101-060000-full"
         st = make_state(run_id=full); st["set_aside"] = {"Pets": {"gate": "departments_complete", "detail": "status truncated", "at": "x"}}

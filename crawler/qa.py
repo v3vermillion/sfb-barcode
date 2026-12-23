@@ -854,6 +854,10 @@ def check(wm=None):
     review.write_sample(pool, run_id, n=int((sr or {}).get("sample_size") or 300))
     g = {"run_id": run_id, "gates": gates, "passed_deterministic": passed, "status": status,
          "config_hash": config_hash(), "checked": _now(), "transient": transient, "thresholds": cfg, "extras": extras}
+    # the build rules the candidate was built by, and today's at this check (process.build_hash): a hold judged by rules
+    # that have changed since is built again or crawled again without waiting out its window (ci.rules_changed)
+    from .process import build_hash
+    g["rules"], g["rules_checked"] = (stats or {}).get("build_hash"), build_hash()
     if suggestion:
         g["set_aside_suggested"] = suggestion
     if state.get("set_aside"):
@@ -953,7 +957,8 @@ def publish(approve=False):
         # held_over: departments of a held candidate that this run's crawl replaced (ci._crawl); they stay held too
         held.update({k: v for k, v in (st.get("held_over") or {}).items() if isinstance(v, dict) and k not in crawled})
     for name, why in aside.items():
-        held[name] = {"since": why.get("at") or now, "run_id": run_id, "gate": why.get("gate"), "detail": why.get("detail")}
+        held[name] = {"since": why.get("at") or now, "run_id": run_id, "gate": why.get("gate"), "detail": why.get("detail"),
+                      **({"rules": g["rules"]} if g.get("rules") else {})}
     try:
         every = {d["name"] for d in store.config().get("departments") or []}
     except (OSError, ValueError, KeyError, TypeError):
@@ -1013,7 +1018,16 @@ def _report(state, stats, g):
     if stats:
         L += ["", "## Totals",
               f"- items kept: {stats.get('items')}  |  UPCs: {stats.get('upcs')}  |  carried over: {stats.get('carried_over')}",
-              f"- UPCs with conflicting prices (>1.5x): {stats.get('upc_price_conflicts')}", "", "## Kept by department"]
+              f"- UPCs with conflicting prices (>1.5x): {stats.get('upc_price_conflicts')}"]
+        un = stats.get("unlisted") if isinstance(stats.get("unlisted"), dict) else None
+        if un:
+            L.append(f"- no longer sold by Walmart itself, kept at their last Walmart price for {un.get('keep_days')} days: "
+                     f"{un.get('in_list')} in the list; this build kept {un.get('kept')} ("
+                     + (", ".join(f"{k} {v}" for k, v in sorted((un.get("reasons") or {}).items())) or "none")
+                     + f") and let {un.get('expired')} go as too old"
+                     + ("; by department: " + ", ".join(f"{k} {v}" for k, v in sorted((un.get("departments") or {}).items(), key=lambda x: -x[1]))
+                        if un.get("departments") else ""))
+        L += ["", "## Kept by department"]
         for k, v in sorted((stats.get("kept_by_department") or {}).items(), key=lambda x: -x[1]):
             raw = (stats.get("raw_by_department") or {}).get(k)
             L.append(f"- {k}: {v} kept of {raw if raw is not None else 'carried'} raw")

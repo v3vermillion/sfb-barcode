@@ -26,6 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+UNLISTED_DAYS = 40                 # how long before the list two Food rows were last priced by Walmart (see main)
 CARRIED_DEPT = "Office Supplies"   # the department the fixture carries over from an earlier list (see main)
 CARRIED_DAYS = 8                   # how much older its prices are than the fixture's price list
 sys.path.insert(0, str(ROOT))
@@ -645,6 +646,15 @@ def main():
         if r["dept"] == CARRIED_DEPT:
             r["flags"] = [*r["flags"], "carried_over"]
             carried += 1
+    # Two Food rows stand in for items Walmart returned without a price of its own: they keep their last Walmart price
+    # and state its day (crawler/process.py keep_unlisted), in a department that was crawled for this list.
+    sentinel_upcs = {str(s[3]).zfill(14) for s in SENTINEL_ITEMS if s[3]}
+    plain = [r for r in rows if r["dept"] == "Food" and r.get("primary") and r.get("upc") and r["upc"] not in sentinel_upcs
+             and not r["flags"] and r.get("stock") == "Available"]
+    for r in sorted(plain, key=lambda r: int(r["id"]))[-2:]:
+        r["flags"] = ["carried_over", "unlisted"]
+        r["priced"] = (now - timedelta(days=UNLISTED_DAYS)).date().isoformat()
+        r["stock"], r["online"] = "Not available", False
     pub = store / "build" / "published"
     n = write_jsonl_gz(pub / "items.jsonl.gz", rows)
     # The version is a hash of everything that shapes the fixture, so rebuilding unchanged inputs yields the

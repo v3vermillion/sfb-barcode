@@ -272,6 +272,7 @@ def inputs():
     objs["status"] = status
     objs["cfg"] = schedule()
     objs["config_hash"] = config_hash()
+    objs["rules"] = build_rules()
     objs["departments"] = _departments()
     objs["scope"] = _scope()
     return objs
@@ -362,17 +363,35 @@ def hold_since(state, gates):
     return _first_stamp(gates, ("finalized", "checked")) or _first_stamp(state, ("updated",))
 
 
-def held_departments(state, manifest, gates, cfg, now):
+def build_rules():
+    """Today's build rules (process.build_hash: the listing rules and the code that builds a candidate), or None when
+    they cannot be read: decide() then compares nothing and every hold keeps its window."""
+    try:
+        return process.build_hash()
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        print(f"warning: build rules not hashed ({type(e).__name__}: {e}); holds keep their window")
+        return None
+
+
+def rules_changed(recorded, rules):
+    """True when a hold was judged by other build rules than today's (`rules`, build_rules()): the rules were fixed
+    since, so waiting hold_recrawl_days for the same result has no point any more. A hold recorded before holds kept
+    their rules (2026-12-23) counts as changed. rules None (not known, or a caller that does not compare): never."""
+    return bool(rules) and recorded != rules
+
+
+def held_departments(state, manifest, gates, cfg, now, rules=None):
     """{department name: days held} for the departments whose fresh crawl the gates are holding back and that are not due
     for another crawl yet: the departments of a held candidate (state.departments, since the gates' stamp), the ones a
     held candidate left behind when another crawl replaced it (state.held_over, written by _crawl) and the ones a
     publish set aside (manifest.held). An entry older than schedule.hold_recrawl_days, or without a readable date, is
-    left out: that department is crawled again like any other that is due, and the fresh crawl replaces the held one."""
+    left out: that department is crawled again like any other that is due, and the fresh crawl replaces the held one.
+    So is an entry judged by build rules that have changed since (rules: today's, see rules_changed)."""
     cfg = {**SCHEDULE_DEFAULTS, **(cfg or {})}
     limit = cfg.get("hold_recrawl_days", 7)
     out = {}
     hold = standing_hold(state, manifest, gates)
-    if hold:
+    if hold and not rules_changed(hold.get("rules"), rules):
         age = age_days(hold_since(state, hold), now)
         if age is not None and age <= limit:
             for d in state.get("departments") or []:
@@ -382,29 +401,31 @@ def held_departments(state, manifest, gates, cfg, now):
                 manifest.get("held") if isinstance(manifest, dict) else None):
         for name, v in (src.items() if isinstance(src, dict) else ()):
             age = age_days(v.get("since") if isinstance(v, dict) else None, now)
-            if age is not None and age <= limit:
+            if age is not None and age <= limit and not rules_changed(v.get("rules"), rules):
                 out[name] = min(age, out.get(name, age))
     return out
 
 
-def held_over(state, manifest, gates, cfg, now):
+def held_over(state, manifest, gates, cfg, now, rules=None):
     """What a crawl that starts now must remember (state.held_over): the departments still inside their hold window,
-    with the day the hold began, so that replacing a held candidate does not make its departments due again at once."""
+    with the day the hold began and the build rules that judged them, so that replacing a held candidate does not make
+    its departments due again at once. Not the ones judged by rules that have changed since (rules: today's)."""
     limit = {**SCHEDULE_DEFAULTS, **(cfg or {})}.get("hold_recrawl_days", 7)
     out = {}
     hold = standing_hold(state, manifest, gates)
-    if hold:
+    if hold and not rules_changed(hold.get("rules"), rules):
         since = hold_since(state, hold)
         age = age_days(since, now)
         if age is not None and age <= limit:
             failed = sorted(n for n, x in (hold.get("gates") or {}).items() if isinstance(x, dict) and x.get("pass") is False)
             for d in state.get("departments") or []:
                 if isinstance(d, dict) and d.get("name"):
-                    out[d["name"]] = {"since": since, "run_id": state.get("run_id"), "gate": ", ".join(failed) or None}
+                    out[d["name"]] = {"since": since, "run_id": state.get("run_id"), "gate": ", ".join(failed) or None,
+                                      **({"rules": hold["rules"]} if hold.get("rules") else {})}
     prev = state.get("held_over") if isinstance(state, dict) and isinstance(state.get("held_over"), dict) else {}
     for name, v in prev.items():
         age = age_days(v.get("since") if isinstance(v, dict) else None, now)
-        if age is not None and age <= limit:
+        if age is not None and age <= limit and not rules_changed(v.get("rules"), rules):
             out.setdefault(name, v)
     return out
 
@@ -440,7 +461,7 @@ def due_departments(manifest, cadence, cfg, scope, now, held=None):
 
 
 def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_hash=None, identify_latest=None,
-           departments=None, store_latest=None, cadence=None, scope=None, lookup_latest=None):
+           departments=None, store_latest=None, cadence=None, scope=None, lookup_latest=None, rules=None):
     """Pure: pick the one kind of work the next run should do.
 
     Inputs are the parsed JSON files (or None when missing/unreadable): state/run.json, build/published/manifest.json,
@@ -498,6 +519,10 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
             current = current_hash if current_hash is not None else config_hash()
             if not gates.get("config_hash") or gates.get("config_hash") != current:
                 return "recheck"
+            # held by build rules that have changed since: build the same crawl again from its raw pages, once (a
+            # candidate whose pages are gone keeps its old rules; its departments are then due for a fresh crawl)
+            if gates.get("status") == "hold" and rules_changed(gates.get("rules"), rules) and gates.get("rules_checked") != rules:
+                return "recheck"
             if gates.get("status") not in HOLD_STATUSES:
                 return "recheck"
             if gates.get("transient") is True and _stale(gates, ("finalized", "checked"), TRANSIENT_RETRY_HOURS / 24, now):
@@ -505,7 +530,7 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
             # the hold stands; everything below still runs (other departments, the audit, identification, store prices)
 
     # no crawl in progress
-    held = held_departments(state, manifest, gates, cfg, now)
+    held = held_departments(state, manifest, gates, cfg, now, rules)
     hold = standing_hold(state, manifest, gates)
     hold_age = age_days(hold_since(state, hold), now) if hold else None
     fresh_hold = hold_age is not None and hold_age <= cfg.get("hold_recrawl_days", 7)   # a held candidate inside its window
@@ -558,12 +583,12 @@ def decide_from(inp, now=None):
     return decide(inp["state"], inp["manifest"], inp["sizing"], inp["audit"], inp["gates"], inp["cfg"], now or utcnow(),
                   current_hash=inp["config_hash"], identify_latest=inp["identify"], departments=inp["departments"],
                   store_latest=inp.get("store_prices"), cadence=inp.get("cadence"), scope=inp.get("scope"),
-                  lookup_latest=inp.get("lookup"))
+                  lookup_latest=inp.get("lookup"), rules=inp.get("rules"))
 
 
 def due_now(inp, now):
     """(due department names, every department due) as decide() sees them: the held departments left out."""
-    held = held_departments(inp.get("state"), inp.get("manifest"), inp.get("gates"), inp.get("cfg"), now)
+    held = held_departments(inp.get("state"), inp.get("manifest"), inp.get("gates"), inp.get("cfg"), now, inp.get("rules"))
     return due_departments(inp.get("manifest"), inp.get("cadence"), inp.get("cfg"), inp.get("scope"), now, held=held)
 
 
@@ -582,7 +607,7 @@ def _describe(inp, now):
          + (" (transient hold: retried every %d h)" % TRANSIENT_RETRY_HOURS if gates.get("transient") is True else ""),
          f"- identify: {inp['status']['identify']}"]
     hold = standing_hold(inp["state"], inp["manifest"], inp["gates"])
-    held = held_departments(inp["state"], inp["manifest"], inp["gates"], inp["cfg"], now)
+    held = held_departments(inp["state"], inp["manifest"], inp["gates"], inp["cfg"], now, inp.get("rules"))
     if hold or held:
         days = age_days(hold_since(inp["state"], hold), now) if hold else None
         limit = {**SCHEDULE_DEFAULTS, **(inp["cfg"] or {})}["hold_recrawl_days"]
@@ -896,7 +921,7 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
     if start_plan and not (state and state.get("status") == "crawling"):
         now = utcnow()
         # a held candidate this crawl replaces: its departments keep their hold window (decide() reads state.held_over)
-        over = held_over(state, inp.get("manifest"), inp.get("gates"), inp.get("cfg"), now)
+        over = held_over(state, inp.get("manifest"), inp.get("gates"), inp.get("cfg"), now, inp.get("rules"))
         if start_plan == "refresh":
             due, _ = due_now(inp, now)
             summary(f"- refresh crawl of: {', '.join(due) or 'every department'}")
@@ -1332,7 +1357,8 @@ def _hold(state):
                 "it is.\n\n"
                 f"Nothing else waits for this: departments that come due are crawled and published as usual, and the weekly "
                 f"audit and the store prices go on. These departments are crawled afresh every {days:g} days "
-                "(`hold_recrawl_days` in data/schedule.json), which replaces this candidate.\n\n"
+                "(`hold_recrawl_days` in data/schedule.json), which replaces this candidate, and without waiting once a "
+                "fix changes the rules that built it (crawler/process.py build_hash).\n\n"
                 "## Report\n\n" + report)
     alert(key, title, body)
     summary(f"**Held.** {title}. The previous snapshot stays live.")

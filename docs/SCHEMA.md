@@ -32,11 +32,16 @@ Walmart listing, written by `crawler/process.py` from `crawler/normalize.py`. Th
 | `listing_price`, `listing_pack` | rows flagged `pack_listing`: Walmart's listing was a "(N pack)" bundle; these are its own price and N, and `price` is one unit (`listing_price` / `listing_pack`) |
 | `reviews` | Walmart's review count when above 0: a popularity signal for search ranking in the app (absent on older crawls) |
 | `online_price`, `store_checked`, `store_stock` | rows flagged `store_price`: Walmart.com's price (`price` is then the Strongsville store's shelf price), when the store's price was checked, and the store's stock status (crawler/storeprice.py) |
+| `priced` | rows flagged `unlisted`: the day (YYYY-MM-DD) Walmart last had a price of its own for the item; `price` is that price |
 | `flags` | see below |
 
 Flags: `no_size`, `sold_each` (priced per piece; sized by its basis), `size_conflict`, `retired_upc`, `upc_check_digit`,
 `promo_price`, `kept_normal_price`, `carried_over` (department not re-crawled this run; the row is still judged by today's
-listing rules at every build: exclusions, price ceilings, placeholder names, process.rejudge_carried), `pack_resolved` (the
+listing rules at every build: exclusions, price ceilings, placeholder names, process.rejudge_carried), `unlisted` (with
+`carried_over`: the crawl of its department returned the item without a price of Walmart's own, no price at all or only
+another seller's offer, so the row keeps its last Walmart price, `priced` says from which day, `stock` is "Not available";
+kept for `unlisted_rule.keep_days` of data/categories.json after that day, process.keep_unlisted; a row the crawl does not
+return at all is not kept), `pack_resolved` (the
 pack is another count the name states, chosen because the default reading was far from the aisle's per-unit price:
 process.resolve_packs), `unit_by_aisle` (Walmart's size field said fl oz in an aisle whose named sizes are weights: `unit` is oz),
 `unit_price_suspect` (per-unit price more than 10x off comparable items; dropped), `placeholder` (name identifies no

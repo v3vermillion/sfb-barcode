@@ -29,8 +29,11 @@ def manifest(days_ago=1, version="run-1", published=None):
     return {"version": version, "published": published if published is not None else iso(days_ago), "items": 10}
 
 
+RULES = ci.process.build_hash()      # today's build rules: a hold recorded under them keeps its window
+
+
 def gates(status="hold", h=HASH):
-    g = {"status": status, "gates": {}, "checked": iso(0)}
+    g = {"status": status, "gates": {}, "checked": iso(0), "rules": RULES, "rules_checked": RULES}
     if h is not None:
         g["config_hash"] = h
     return g
@@ -187,11 +190,60 @@ class Decide(unittest.TestCase):
         held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}],
                      held_over={"Toys": {"since": iso(5), "run_id": "run-1"}, "Old": {"since": iso(9)}})
         self.assertEqual(ci.held_over(held, manifest(40, version="run-0"), g, CFG, NOW),
-                         {"Office": {"since": iso(2), "run_id": "run-2", "gate": "live_match"}, "Toys": {"since": iso(5), "run_id": "run-1"}})
+                         {"Office": {"since": iso(2), "run_id": "run-2", "gate": "live_match", "rules": RULES}, "Toys": {"since": iso(5), "run_id": "run-1"}})
         g["checked"] = iso(8)                                     # the hold has outlived its window: nothing to carry
         self.assertEqual(ci.held_over({**held, "held_over": {}}, manifest(40, version="run-0"), g, CFG, NOW), {})
         self.assertEqual(ci.held_over(state("published"), manifest(1), None, CFG, NOW), {})
         self.assertEqual(ci.held_over(None, None, None, None, NOW), {})
+
+    def test_a_hold_judged_by_rules_that_changed_since_is_built_or_crawled_again_at_once(self):
+        scope = [{"name": "Food", "consumable": True}, {"name": "Office", "consumable": False}]
+        fresh = dict(identify_latest={"refreshed": iso(1)}, store_latest=STORE_FRESH)
+        d = lambda st, man, g, rules: ci.decide(st, man, None, {"checked": iso(1)}, g, CFG, NOW, current_hash=HASH, scope=scope,
+                                                rules=rules, **fresh)
+        man = {**manifest(40, version="run-0"), "departments": {"Food": {"crawled": iso(1)}, "Office": {"crawled": iso(45)}}}
+        held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}])
+        g = {**gates("hold"), "checked": iso(2), "rules": "aaaa", "rules_checked": "aaaa"}
+        # the rules are the ones that held it: the window stands (and a caller that names no rules compares nothing)
+        self.assertEqual(d(held, man, g, "aaaa"), "none"); self.assertEqual(d(held, man, g, None), "none")
+        self.assertEqual(ci.held_departments(held, man, g, CFG, NOW, "aaaa"), {"Office": 2.0})
+        # the rules were fixed: the same crawl is built again from its raw pages, without a Walmart call
+        self.assertEqual(d(held, man, g, "bbbb"), "recheck")
+        # ... once: a candidate that could not be rebuilt (its pages are gone) keeps its old rules, and then its
+        # departments are crawled afresh instead of waiting out the week
+        stuck = {**g, "rules_checked": "bbbb"}
+        self.assertEqual(d(held, man, stuck, "bbbb"), "start-refresh")
+        self.assertEqual(ci.held_departments(held, man, stuck, CFG, NOW, "bbbb"), {})
+        # rebuilt and held again by today's rules: a new window
+        self.assertEqual(d(held, man, {**g, "rules": "bbbb", "rules_checked": "bbbb"}, "bbbb"), "none")
+        # a candidate that waits for its review is not built again for a rule change
+        self.assertEqual(d(held, man, {**g, "status": "needs_review"}, "bbbb"), "start-refresh")
+        # the departments a crawl left behind (state.held_over) and the ones a publish set aside (manifest.held)
+        pub = state("published", held_over={"Office": {"since": iso(4), "run_id": "run-0", "gate": "category_counts", "rules": "aaaa"}})
+        man0 = {**manifest(0), "departments": {"Food": {"crawled": iso(0)}, "Office": {"crawled": iso(45)}}}
+        self.assertEqual(d(pub, man0, None, "aaaa"), "none"); self.assertEqual(d(pub, man0, None, "bbbb"), "start-refresh")
+        aside = {**man0, "held": {"Office": {"since": iso(3), "run_id": "run-1", "gate": "live_match", "rules": "aaaa"}}}
+        self.assertEqual(d(state("published"), aside, None, "aaaa"), "none"); self.assertEqual(d(state("published"), aside, None, "bbbb"), "start-refresh")
+        # a hold recorded before holds kept their rules (the Food hold of 2026-12-23) is not waited out either
+        old = state("published", held_over={"Office": {"since": iso(1), "run_id": "run-0", "gate": "category_counts"}})
+        self.assertEqual(d(old, man0, None, "bbbb"), "start-refresh"); self.assertEqual(d(old, man0, None, None), "none")
+        self.assertEqual(ci.due_now({"state": old, "manifest": man0, "gates": None, "cfg": CFG, "scope": scope, "cadence": None, "rules": "bbbb"}, NOW),
+                         (["Office"], False))
+
+    def test_held_over_remembers_the_rules_and_forgets_a_hold_they_no_longer_fit(self):
+        g = {**gates("hold"), "checked": iso(2), "gates": {"category_counts": {"pass": False}}, "rules": "aaaa"}
+        held = state("needs_review", run_id="run-2", departments=[{"id": "1", "name": "Office", "status": "done"}],
+                     held_over={"Toys": {"since": iso(5), "run_id": "run-1", "rules": "aaaa"}, "Pets": {"since": iso(3), "run_id": "run-1"}})
+        man = manifest(40, version="run-0")
+        self.assertEqual(ci.held_over(held, man, g, CFG, NOW, "aaaa"),
+                         {"Office": {"since": iso(2), "run_id": "run-2", "gate": "category_counts", "rules": "aaaa"},
+                          "Toys": {"since": iso(5), "run_id": "run-1", "rules": "aaaa"}})
+        self.assertEqual(ci.held_over(held, man, g, CFG, NOW, "bbbb"), {})
+        self.assertEqual(set(ci.held_over(held, man, g, CFG, NOW)), {"Office", "Toys", "Pets"}, "no rules named: every window stands")
+        self.assertTrue(ci.rules_changed(None, "aaaa")); self.assertTrue(ci.rules_changed("aaaa", "bbbb"))
+        self.assertFalse(ci.rules_changed("aaaa", "aaaa")); self.assertFalse(ci.rules_changed("aaaa", None)); self.assertFalse(ci.rules_changed(None, None))
+        self.assertEqual(ci.build_rules(), ci.process.build_hash())
+        self.assertEqual(ci.inputs()["rules"], ci.process.build_hash())
 
     def test_transient_hold_is_rechecked_after_six_hours(self):
         g = gates("hold"); g["transient"] = True
@@ -953,6 +1005,38 @@ class Continue(PlanBase):
         self.write("lookup/latest.json", LOOKUP_FRESH)
         return names
 
+    def test_a_held_candidate_is_built_again_when_the_rules_that_held_it_were_fixed(self):
+        # the automatic repair merges a rule fix: the crawl on disk is built again without a Walmart call
+        self.held_office(Food=3, Office=45)
+        g = self.read("build/candidate/gates.json")
+        self.write("build/candidate/gates.json", {**g, "rules": "the-rules-before-the-fix", "rules_checked": "the-rules-before-the-fix"})
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "recheck")
+        (self.root / "raw" / "run-2" / "x").mkdir(parents=True, exist_ok=True)
+        built = []
+        with mock.patch.object(self.process, "build", lambda: built.append(1)), mock.patch.object(self.qa, "check", lambda wm=None: "hold"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual((o["work"], built), ("recheck", [1]))
+
+    def test_departments_left_behind_by_a_hold_under_other_rules_are_crawled_with_the_next_refresh(self):
+        # the state of 2026-12-23: the crawl of the other departments replaced the held Food candidate (state.held_over, no
+        # rules recorded yet), and the rule that held it was fixed since: Food does not wait out its week
+        names = self.held_office(Food=3, Office=3)
+        st = state("published", run_id="run-3", plan="refresh", departments=[{"id": "y", "name": "Pets", "status": "done"}],
+                   held_over={"Food": {"since": iso(1), "run_id": "run-2", "gate": "category_counts"}})
+        self.write("state/run.json", st)
+        man = {**self.read("build/published/manifest.json"), "version": "run-3"}
+        man["departments"]["Food"] = {"crawled": iso(70)}
+        self.write("build/published/manifest.json", man)
+        with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(o["work"], "start-refresh")
+        new = self.read("state/run.json")
+        self.assertEqual([d["name"] for d in new["departments"]], ["Food"]); self.assertNotIn("held_over", new)
+        # recorded under today's rules, the same entry keeps its window
+        self.write("state/run.json", {**st, "held_over": {"Food": {**st["held_over"]["Food"], "rules": RULES}}})
+        self.assertEqual(self.run_plan("--plan", "peek")[0]["work"], "none")
+        self.assertIn("Food", names)
+
     def test_a_refresh_of_the_other_departments_starts_beside_a_held_candidate(self):
         self.held_office(Food=31, Office=45)
         with mock.patch.object(self.crawl, "run", lambda budget, wm=None: "budget"):
@@ -961,7 +1045,7 @@ class Continue(PlanBase):
         st = self.read("state/run.json")
         self.assertEqual((st["plan"], st["status"]), ("refresh", "crawling"))
         self.assertEqual([d["name"] for d in st["departments"]], ["Food"], "the held department is not crawled again yet")
-        self.assertEqual(st["held_over"], {"Office Supplies": {"since": iso(2), "run_id": "run-2", "gate": "live_match"}})
+        self.assertEqual(st["held_over"], {"Office Supplies": {"since": iso(2), "run_id": "run-2", "gate": "live_match", "rules": RULES}})
         text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("refresh crawl of: Food", text); self.assertIn("held departments not crawled in this run", text)
         # the held candidate is still on disk: plan=approve can publish it while the new crawl runs

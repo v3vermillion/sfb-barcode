@@ -1169,7 +1169,7 @@ function sheetHtml(res) {
   // the date of the price on screen: the price list's, or for a row carried over from an earlier list (its department was
   // not crawled for this one) the day that row was last priced; an estimate is as old as the Walmart item it is based on
   const pd = priceDateOf(it || res.equiv?.basis || null, db.manifest);
-  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: it?.carried && pd.date ? fmtDate(pd.date, true) : "", ...missingCtx() });
+  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: (it?.carried || pd.unlisted) && pd.date ? fmtDate(pd.date, true) : "", ...missingCtx() });
   const title = res.kind === "exact" || res.kind === "closest" ? boldTitle(it) : res.kind === "live" ? boldTitle({ brand: res.brand, name: res.name }) : esc(res.title);
   const updated = `Updated ${fmtDate(pd.date || priceDate(), "mid")}`;   // "Updated" as the pill says it (owner, 2026-10-17); a carried-over row shows its own date (2026-12-22) and says why in its note
   const checked = res.kind === "live" ? `${liveSource(res.live)} price, checked ${res.live?.checkedAt ? `at ${fmtTime(res.live.checkedAt)}` : "today"}`

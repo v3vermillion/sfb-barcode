@@ -282,7 +282,8 @@ export function pruneOwnMatches(learned, max) {
 // The price list has one date (the manifest's priceDate: the day it was built). A row whose department was not crawled
 // for that list is carried over from an earlier one, and its shard states the day those rows were last priced
 // (tools/build-db.mjs: shards[].carried.date, from the published manifest's per-department crawl dates). An item's id is
-// its shard's index in the manifest * 2^24 + its rank in the shard (db-worker.js gidOf).
+// its shard's index in the manifest * 2^24 + its rank in the shard (db-worker.js gidOf). A row Walmart returned without a
+// price of its own keeps its last Walmart price and states that price's own day (item.pricedOn, 2026-12-23).
 const SHARD_SPAN = 16777216;
 const isDay = (s) => typeof s === "string" && /^\d{4}-\d\d-\d\d$/.test(s);
 /** The date of the price a volunteer sees for an item: { date, list, carried }. `list` is the price list's date; `date`
@@ -290,6 +291,7 @@ const isDay = (s) => typeof s === "string" && /^\d{4}-\d\d-\d\d$/.test(s);
  *  carried-over row in a pack that does not say (a pack built before 2026-12-22): the caller keeps the undated wording. */
 export function priceDateOf(item, manifest) {
   const list = manifest?.priceDate || String(manifest?.published || "").slice(0, 10) || "";
+  if (isDay(item?.pricedOn) && (!list || item.pricedOn <= list)) return { date: item.pricedOn, list, carried: true, unlisted: true };
   if (!item?.carried) return { date: list, list, carried: false };
   const d = manifest?.shards?.[Math.floor(Number(item.rank) / SHARD_SPAN)]?.carried?.date;
   return { date: isDay(d) && (!list || d <= list) ? d : null, list, carried: true };
@@ -379,7 +381,8 @@ export function notesFor(res, ctx = {}) {
     if (it.retired) notes.push({ tone: "", text: "This is an older barcode for this item. The price shown is the current price." });
     // a department is re-crawled every 30 days; between runs its rows carry over whole (crawler/process.py), and the pack
     // says which day they were last priced (priceDateOf); a pack that does not keeps the undated sentence
-    if (it.carried) notes.push({ tone: "equiv", text: ctx.carriedDateLong
+    if (it.pricedOn && ctx.carriedDateLong) notes.push({ tone: "equiv", text: `Walmart had no price of its own for this item at the ${ctx.priceDateLong || "latest"} update. Its price was last updated on ${ctx.carriedDateLong}.` });
+    else if (it.carried) notes.push({ tone: "equiv", text: ctx.carriedDateLong
       ? `This item's department was not part of the ${ctx.priceDateLong || "latest"} update. Its price was last updated on ${ctx.carriedDateLong}.`
       : `This item's department was not part of the ${ctx.priceDateLong || "latest"} update, so its price is from the previous price list.` });
     if (it.promo) notes.push({ tone: "", text: "This was a Rollback or sale price at the last update." });

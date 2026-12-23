@@ -278,7 +278,10 @@ A held candidate stands until `data/gates.json`, `data/sentinels.json` or `data/
 `gates.json` carries their hash), it is approved, or a newer crawl of its departments replaces it. A hold stops nothing else
 (2026-12-22): other departments are crawled and published when due, the weekly audit, identification and store prices go on.
 The held run's own departments are left alone for `hold_recrawl_days` (7) so `plan=approve` or a rule fix has a week; after
-that they are crawled afresh as soon as they are due. A hold that only some departments of a run cause (cut short, or the
+that they are crawled afresh as soon as they are due. A rule fix does not wait out the week (2026-12-23): every hold records
+the build rules its candidate was built by (`rules` in `gates.json`, `state.held_over` and `manifest.held`; crawler/process.py
+`build_hash`: the listing rules plus process.py and valuation.py), and once they differ from today's a candidate whose raw
+pages are still on disk is built again (no Walmart call), and departments whose pages are gone are crawled with the next refresh. A hold that only some departments of a run cause (cut short, or the
 live check fails because of them) sets those aside: they keep their published rows (`manifest.held`), the rest publishes,
 and `[gates-hold]` opens naming them once the same department is held in two crawls in a row. `plan=status` prints a `- hold:` line with what is held and for how long.
 An alert issue that needs the owner personally (an `owner` kind, see "Alerts") and is open for a week gets a reminder comment mentioning the owner, then one a week; no other kind is ever reminded (`alerts` in data/schedule.json;

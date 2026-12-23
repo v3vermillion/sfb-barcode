@@ -1354,6 +1354,31 @@ await scenario(["PD1"], "a carried-over item says which day its price was last u
   const fine = await visibleText(page, "#tallySheet .fine");
   check("PD1", "the tally says which date the other departments' prices are from", fine.includes(`price list updated ${listLong}.`) && fine.includes(`Departments not in that update use prices from ${dLong}.`), fine);
 });
+await scenario(["PD3"], "an item Walmart no longer prices itself says so and shows the day of its last Walmart price", async (set) => {
+  const env = set(await open());
+  const { page } = env;
+  // the fixture keeps two Food rows at their last Walmart price (tools/make_fixture.py); Food itself was crawled for the list
+  const at = await page.evaluate(async () => {
+    const db = window.__sfb.db, m = db.manifest, si = m.shards.findIndex((s) => s.id === "food");
+    for (let r = 0; r < m.shards[si].items; r++) { const it = await db.item(si * 16777216 + r); if (it?.pricedOn) return { rank: it.rank, day: it.pricedOn, list: m.priceDate, shardDate: m.shards[si].carried?.date || null, name: it.name }; }
+    return null;
+  });
+  check("PD3", "the fixture has such an item, dated before the price list, in a department that was crawled for it", !!at && at.day < at.list && at.shardDate === null, JSON.stringify(at));
+  if (!at) return;
+  const [dLong, dMid, listLong, listMid] = [await longDate(page, at.day), await midDate(page, at.day), await longDate(page, at.list), await midDate(page, at.list)];
+  await page.evaluate((r) => window.__sfb.openRank(r), at.rank); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const sheet = await sheetDates(page);
+  check("PD3", "the note says Walmart had no price of its own at the update and names the day of the price shown", sheet.notes.includes(`Walmart had no price of its own for this item at the ${listLong} update. Its price was last updated on ${dLong}.`) && !/department was not part|previous price list/.test(sheet.notes), sheet.notes.slice(0, 220));
+  check("PD3", "the line under the price carries that day, not the price list's", sheet.line.includes(`Updated ${dMid}`) && !sheet.line.includes(listMid), sheet.line);
+  const v = await vp(page), add = await rect(page, "#sheet [data-act=add]");
+  check("PD3", "with the note the primary action is still on screen", inside(add, v), `add ${fmt(add)}`);
+  await page.click("#sheet .x-btn"); await settle(page, 500);
+  // Settings speaks of departments only: one item's older price does not make its department "not part of the update"
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const note = await visibleText(page, "#settings [data-note=carried]");
+  check("PD3", "Settings does not list Food among the departments that were not part of the update", !/\bFood\b/.test(note), note);
+});
+
 await scenario(["PD2"], "a pack that states no date for its carried-over rows keeps the undated wording", async (set) => {
   // the manifest as a pack built before 2026-12-22 has it: no `carried` on any shard
   const strip = async (route) => { const res = await route.fetch(); const m = await res.json(); for (const sh of m.shards || []) delete sh.carried; await route.fulfill({ response: res, json: m }); };
