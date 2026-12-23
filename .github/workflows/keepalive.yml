@@ -35,7 +35,7 @@ jobs:
           set -u
           # state: active | disabled_inactivity (GitHub, after 60 quiet days) | disabled_manually (a person: left alone;
           # until 2026-12-22 this step switched those back on too, within a week of someone switching the pipeline off)
-          for wf in pipeline.yml deploy-app.yml keepalive.yml tests.yml retry.yml watch.yml repair.yml; do
+          for wf in pipeline.yml deploy-app.yml keepalive.yml tests.yml retry.yml review.yml watch.yml repair.yml; do
             state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}" --jq '.state' 2>/dev/null)" || state=unknown
             case "$state" in
               active) echo "${wf}: active" ;;

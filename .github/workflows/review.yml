@@ -1,0 +1,84 @@
+name: review
+run-name: ${{ inputs.version && format('review {0} try {1}', inputs.version, inputs.attempt) || 'review' }}
+
+# The sample review on the owner's Claude plan (owner, 2026-12-23: no money is spent on API credits; docs/DECISIONS.md).
+# It runs after a price list is published and never holds one. Nothing here is AI and nothing costs money:
+#   look   every three hours (crawler/planreview.py): for the list that is published now, start a session that judges
+#          its review sample, read the verdict the session left on the branch claude/review-<version>, open
+#          [review-junk] when it fails (that starts the automatic repair) and close it once the repair has answered
+#   fire   started by `look` with the list's version: one HTTPS request starts the Claude Code session, which follows
+#          .github/review/prompt.md. The title of this run ("review <version> try <n>") is the record that it was
+#          started; `look` reads these titles, so a run by hand with a version counts as a try too.
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "leave empty to look; a published list's version starts its review session"
+        required: false
+        default: ""
+      attempt:
+        description: "the try this is (set by the look)"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-${{ inputs.version && 'fire' || 'look' }}
+  cancel-in-progress: false
+
+jobs:
+  look:
+    if: ${{ !inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write        # remove the claude/review-* branch of a list that is no longer the published one
+      issues: write
+      actions: write         # start the fire run; a new alert starts the automatic repair
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Look
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m crawler.planreview look
+      - name: Alert review-junk
+        if: steps.look.outputs.junk == 'alert'
+        uses: ./.github/actions/alert
+        with:
+          key: review-junk
+          title: ${{ steps.look.outputs.title }}
+          body_file: ${{ steps.look.outputs.body_file }}
+      - name: Resolve review-junk
+        if: steps.look.outputs.junk == 'clear'
+        uses: ./.github/actions/alert
+        with:
+          mode: resolve
+          key: review-junk
+
+  fire:
+    if: ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # nothing is installed in the job that holds the token: starting a session needs the standard library only
+      - name: Start the session
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: python -m crawler.planreview fire --version "$VERSION" --attempt "$ATTEMPT"
