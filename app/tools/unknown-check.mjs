@@ -93,6 +93,15 @@ check("with 200 numbers waiting, a new one is saved and the oldest goes", (kept.
   `${(kept.queue || []).length} waiting, last ${(kept.queue || []).at(-1)}`);
 await page.evaluate(() => localStorage.setItem("sfb.unknown.v1", JSON.stringify({ sent: {}, queue: [] })));
 await ctx.setOffline(false);
+// Settings on the build with the live price check: each switch sits beside its text, also on a narrow phone (owner,
+// 2026-12-23: "Live price check" sat under its text while "Vibrate on scan" sat beside it)
+for (const width of [390, 320]) {
+  await page.setViewportSize({ width, height: 844 });
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await page.waitForTimeout(500);
+  const rows = await page.evaluate(() => [...document.querySelectorAll("#settings .setting .switch")].map((sw) => { const lab = sw.parentElement.querySelector(".lab").getBoundingClientRect(), r = sw.getBoundingClientRect(), box = sw.parentElement.getBoundingClientRect(); return { name: sw.getAttribute("aria-label"), beside: r.left >= lab.right - 0.5 && r.top >= lab.top - 0.5 && r.bottom <= lab.bottom + 0.5, inside: r.right <= box.right + 0.5 && lab.left >= box.left - 0.5 }; }));
+  check(`Settings at ${width} px: the Live price check switch is there, and every switch sits beside its text`, rows.some((r) => r.name === "Live price check") && rows.every((r) => r.beside && r.inside), JSON.stringify(rows));
+  await page.keyboard.press("Escape"); await page.waitForTimeout(400);
+}
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 await browser.close();
 console.log(fails ? `unknown-check: ${fails} FAILED` : "unknown-check: all passed");

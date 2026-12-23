@@ -342,6 +342,7 @@ const FAKE_CAMERA = {
     window.__setHidden = (h) => { hidden = h; document.dispatchEvent(new Event("visibilitychange")); };
   },
 };
+const NO_READ_HINT = "Can't read it? Type the numbers under the bars";   // owner, 2026-12-23: this, not the small-barcode advice
 await scenario(["F53", "F54"], "scanner: automatic zoom for a small barcode; no selection on a long press", async (set) => {
   const env = set(await open({ init: FAKE_CAMERA }));
   const { page } = env;
@@ -350,7 +351,7 @@ await scenario(["F53", "F54"], "scanner: automatic zoom for a small barcode; no 
   check("F53", "nothing zooms in while a read may still come, and there is no 2x control to find", early.zoom.every((z) => z <= 1) && !early.ctl, JSON.stringify(early));
   await settle(page, 3200);
   const late = await page.evaluate(() => ({ zoom: window.__zoom.slice(), hint: document.getElementById("scanHint").textContent }));
-  check("F53", "after four seconds without a read the camera zooms in by itself and the hint says so", late.zoom.at(-1) === 2 && /Zoomed in for a small barcode/.test(late.hint), JSON.stringify(late));
+  check("F53", "after four seconds without a read the camera zooms in by itself and the hint says to type the numbers", late.zoom.at(-1) === 2 && late.hint === NO_READ_HINT, JSON.stringify(late));
   const sel = await page.evaluate(() => ({ view: getComputedStyle(document.getElementById("overlay")).userSelect, hint: getComputedStyle(document.getElementById("scanHint")).userSelect, input: getComputedStyle(document.getElementById("scanTypeInput")).userSelect }));
   check("F54", "a long press on the camera view selects nothing; the typed number still can be", sel.view === "none" && sel.hint === "none" && sel.input === "text", JSON.stringify(sel));
 });
@@ -480,10 +481,10 @@ await scenario(["F76"], "scanner: the camera never stays zoomed in", async (set)
   check("F76", "a camera handed over zoomed in starts at the full view", st.zoom === 1, JSON.stringify(st));
   await settle(page, 3400);
   st = await cam();
-  check("F76", "after four seconds without a read it zooms in, and the hint says so", st.zoom === 2 && /Zoomed in/.test(st.hint), JSON.stringify(st));
+  check("F76", "after four seconds without a read it zooms in, and the hint says to type the numbers", st.zoom === 2 && st.hint === NO_READ_HINT, JSON.stringify(st));
   await settle(page, 6200);
   st = await cam();
-  check("F76", "after six more seconds zoomed in without a read it goes back to the full view, and says how to go on", st.zoom === 1 && /Back to the full view/.test(st.hint) && /Enter the barcode manually/.test(st.hint), JSON.stringify(st));
+  check("F76", "after six more seconds zoomed in without a read it goes back to the full view, and still says how to go on", st.zoom === 1 && st.hint === NO_READ_HINT, JSON.stringify(st));
   await settle(page, 4200);
   st = await cam();
   check("F76", "the cycle repeats: zoomed in again four seconds later", st.zoom === 2, JSON.stringify(st));
@@ -518,6 +519,112 @@ await scenario(["F76"], "scanner: the camera never stays zoomed in", async (set)
   const mixed = await page.evaluate(() => window.__cam.mixed || 0);
   check("F76", "no call mixes the zoom, light or focus with size or rate (Chrome refuses those)", mixed === 0, `${mixed} refused calls`);
   check("F76", "no page errors", env.errors.length === 0, env.errors.join(" | "));
+});
+
+// The item just priced is usually still in front of the camera when its sheet closes. The "just scanned" window ran
+// from the scan only, so a sheet open longer than the window (2.5 s) came straight back: after Add, and after closing
+// without adding (owner's walkthrough, 2026-12-23). The window starts again when scanning resumes.
+await scenario(["F77"], "scanner: the item just priced does not come back while it is still in view", async (set) => {
+  const env = set(await open({ ios: true, init: ZOOM_CAMERA }));
+  const { page } = env;
+  const item = await page.evaluate(async () => { const it = await window.__sfb.db.item(0); return { upc: String(it.upc).padStart(14, "0").slice(-12), name: it.name }; });   // the 12 digits printed under a UPC-A
+  const st = () => page.evaluate(() => ({ sheet: document.getElementById("sheet").open, hint: document.getElementById("scanHint").textContent, scanner: !document.getElementById("scanner").hidden, tally: JSON.parse(localStorage.getItem("sfb.tally") || "[]").reduce((n, l) => n + (l.qty || 1), 0) }));
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 800);
+  await page.evaluate((c) => window.__showBarcode(c), item.upc);
+  await page.waitForSelector("#sheet[open]", { timeout: 15000 });
+  const added = await page.evaluate(() => !!document.querySelector("#sheet [data-act=add]"));
+  check("F77", "the scanned sample item opens with Add to tally", added, item.upc);
+  await settle(page, 5000);   // the walkthrough: about five seconds on the sheet, the item still held to the camera
+  await page.click("#sheet [data-act=add]");
+  await page.waitForFunction(() => !document.getElementById("sheet").open, null, { timeout: 5000 });
+  await settle(page, 6000);
+  let s1 = await st();
+  check("F77", "after Add, the same item still in view does not reopen its sheet, and is counted once", s1.scanner && !s1.sheet && s1.tally === 1, JSON.stringify(s1));
+  const zoomHeld = await page.evaluate(() => window.__cam.zoom);
+  check("F77", "while that item is in view the hint says it was just scanned, and nothing zooms in", s1.hint === "Just scanned. Move it away to scan it again" && zoomHeld === 1, JSON.stringify({ hint: s1.hint, zoom: zoomHeld }));
+  await page.evaluate(() => window.__hideBarcode()); await settle(page, 3200);
+  s1 = await st();
+  check("F77", "taken away, the hint asks for a barcode again", s1.hint === "Center the barcode in the frame", s1.hint);
+  await page.evaluate((c) => window.__showBarcode(c), item.upc);
+  const again = await page.waitForSelector("#sheet[open]", { timeout: 15000 }).then(() => true, () => false);
+  check("F77", "taken away and shown again, the same item reads again", again);
+  await settle(page, 4000);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.getElementById("sheet").open, null, { timeout: 5000 });
+  await settle(page, 4000);
+  s1 = await st();
+  check("F77", "after closing without adding, the same item still in view does not reopen either", s1.scanner && !s1.sheet && s1.tally === 1, JSON.stringify(s1));
+  await page.evaluate(() => window.__showBarcode("036000291452"));
+  const other = await page.waitForFunction(() => document.getElementById("scanner").classList.contains("is-hit") || document.getElementById("sheet").open, null, { timeout: 15000 }).then(() => true, () => false);
+  check("F77", "a different item reads at once", other);
+});
+
+// The camera taken away while the scanner is open (another app or a call takes it, the phone ends the capture): the
+// viewfinder went black with no message (owner, 2026-12-23). It is started again once, and says so when that is no use.
+await scenario(["F78"], "scanner: a camera that is taken away is started again, or says what to do", async (set) => {
+  const env = set(await open({ ios: true, init: ZOOM_CAMERA }));
+  const { page } = env;
+  const st = () => page.evaluate(() => ({ asked: window.__cam.tracks.length, hint: document.getElementById("scanHint").textContent, said: document.querySelector(".scan-denied")?.textContent || "", typed: !document.getElementById("scanTypeForm").hidden, src: !!document.getElementById("video").srcObject }));
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1000);
+  await page.evaluate(() => { const t = window.__cam.tracks.at(-1); t.stop(); t.dispatchEvent(new Event("ended")); });
+  await settle(page, 1200);
+  let s1 = await st();
+  check("F78", "the first time the camera is started again by itself, with a picture and no error", s1.asked === 2 && s1.src && !s1.said && s1.hint === "Center the barcode in the frame", JSON.stringify(s1));
+  await page.evaluate(() => window.__showBarcode("036000291452"));
+  const reads = await page.waitForFunction(() => document.getElementById("scanner").classList.contains("is-hit") || document.getElementById("sheet").open, null, { timeout: 15000 }).then(() => true, () => false);
+  check("F78", "the new camera reads a barcode", reads);
+  await page.waitForSelector("#sheet[open]", { timeout: 10000 }).catch(() => {});
+  await page.evaluate(() => window.__hideBarcode());
+  await page.keyboard.press("Escape"); await settle(page, 700);
+  await page.evaluate(() => { const t = window.__cam.tracks.at(-1); t.stop(); t.dispatchEvent(new Event("ended")); });
+  await settle(page, 800);
+  s1 = await st();
+  check("F78", "taken away again within moments: the scanner says the camera stopped and the typed number takes over", s1.asked === 2 && /The camera stopped/.test(s1.said) && /type the numbers under the bars/.test(s1.said) && s1.typed, JSON.stringify(s1));
+  await page.click("#scanClose"); await settle(page, 600);
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1000);
+  s1 = await st();
+  check("F78", "closing and opening the scanner starts a camera again, without the message", s1.src && !s1.said && !s1.typed, JSON.stringify(s1));
+  // muted by the phone and left muted (a call, another app in front of the camera): the same, after two seconds
+  await page.evaluate(() => { const t = window.__cam.tracks.at(-1); Object.defineProperty(t, "muted", { get: () => true, configurable: true }); t.dispatchEvent(new Event("mute")); });
+  await settle(page, 800);
+  const early = await st();
+  await settle(page, 2000);
+  s1 = await st();
+  check("F78", "a camera the phone mutes and leaves muted is treated the same, not at once but after two seconds", !early.said && early.typed === false && /The camera stopped/.test(s1.said) && s1.typed, JSON.stringify({ early, late: s1 }));
+});
+
+// Typing a barcode into search ran a name search for every digit: unrelated items, "No results" and half-typed codes
+// "not in the price list" showed for a moment with each one (owner, 2026-12-23). A number runs no name search.
+await scenario(["F79"], "search: typing a barcode shows nothing unrelated on the way", async (set) => {
+  const env = set(await open());
+  const { page } = env;
+  const item = await page.evaluate(async () => { const it = await window.__sfb.db.item(0); return { upc: String(it.upc).padStart(14, "0").slice(-12), name: it.name }; });
+  const seen = () => page.evaluate(() => ({ q: document.getElementById("q").value, names: document.querySelectorAll("#list [data-rank]").length, codes: [...document.querySelectorAll("#list [data-code]")].map((b) => b.textContent.slice(0, 40)), text: document.getElementById("list").textContent.slice(0, 90), meta: document.getElementById("resultsMeta").textContent }));
+  await page.click("#q");
+  const steps = [];
+  for (const ch of item.upc.slice(0, 10)) { await page.keyboard.type(ch); await settle(page, 250); steps.push(await seen()); }
+  check("F79", "no name result shows for any of the first ten digits", steps.every((x) => x.names === 0 && !x.meta), JSON.stringify(steps.filter((x) => x.names || x.meta).slice(0, 2)));
+  check("F79", "no \"No results\" and no half-typed code \"not in the price list\" shows between digits typed a quarter second apart", steps.every((x) => !/No results/.test(x.text) && x.codes.length === 0), JSON.stringify(steps.filter((x) => /No results/.test(x.text) || x.codes.length).slice(0, 2)));
+  check("F79", "one steady line counts the digits", steps.every((x, i) => new RegExp(`Typing a barcode\\? ${i + 1} digits? so far`).test(x.text)), steps.map((x) => x.text.slice(0, 40)).join(" | "));
+  for (const ch of item.upc.slice(10)) await page.keyboard.type(ch);
+  await settle(page, 300);
+  let last = await seen();
+  check("F79", "the whole number shows its item at once, without waiting for a pause", last.codes.length === 1 && last.text.includes(item.name.slice(0, 16)), JSON.stringify(last));
+  await page.fill("#q", ""); await settle(page, 300);
+  await page.click("#q"); await page.keyboard.type("012345678905", { delay: 60 });
+  await settle(page, 250);
+  const before = await seen();
+  await settle(page, 900);
+  const after = await seen();
+  check("F79", "a whole barcode the list does not have shows as not in the price list once the typing has paused, not before", before.codes.length === 0 && after.codes.length === 1 && /Not in price list/i.test(after.text), JSON.stringify({ before, after }));
+  await page.keyboard.press("Enter");
+  const opened = await page.waitForSelector("#sheet[open]", { timeout: 5000 }).then(() => true, () => false);
+  check("F79", "Enter opens a typed number whether or not its row has appeared", opened);
+  await page.keyboard.press("Escape"); await settle(page, 400);
+  await page.fill("#q", ""); await settle(page, 200);
+  await page.click("#q"); await page.keyboard.type("3 ct", { delay: 60 }); await settle(page, 500);
+  last = await seen();
+  check("F79", "a number with a word is a name search as before", last.names > 0 && /match/.test(last.meta), JSON.stringify(last).slice(0, 200));
 });
 
 // Sheets close by a drag on their whole header, not only the 21px handle; a short drag springs back without moving the

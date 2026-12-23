@@ -654,6 +654,10 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .panel .sheet-inner > h2.h2 { margin-top: 20px; }
 .setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; min-height: 56px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .setting .seg { margin-left: auto; }
+/* a switch always sits beside its text: a long explanation wraps inside its own column instead of pushing the switch
+   onto a line of its own (owner, 2026-12-23: "Live price check" sat under its text, "Vibrate on scan" beside it) */
+.setting--switch { flex-wrap: nowrap; }
+.setting--switch .lab { flex: 1 1 auto; min-width: 0; }
 .setting .lab { font-size: 16px; }
 .setting .lab small { display: block; color: var(--ink-3); font-size: 13.5px; margin-top: 2px; line-height: 1.35; }
 .seg { display: inline-flex; padding: 3px; border-radius: 12px; background: var(--surface-2); }

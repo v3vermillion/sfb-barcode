@@ -209,6 +209,9 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
   token does not expire; Regenerate replaces it. In the same Edit dialog the task's Repository row must name
   `v3vermillion/sfb-barcode` (if the row is missing: Advanced settings, General, Repository): without it a session starts
   but GitHub refuses its push and its comments, so it ends with nothing to show (found by the first real run, 2026-12-23).
+  The task's own instructions (kept on the Claude account, not in this repository) tell a session to wait for the alert
+  details when they arrive a moment after it starts, to check its access to the repository first and to end at once
+  without it; everything else it does is `.github/repair/prompt.md`.
 - The record: comments by github-actions[bot] on the alert issue that start with `<!-- sfb-repair`. States: started,
   merged, pr (waiting for the owner), failed, no_change, owner, reverted, revert_failed, unstarted, mention.
 - What may merge without the owner: only files in `auto_paths`, never `owner_paths` or `owner_json_keys`, no existing
