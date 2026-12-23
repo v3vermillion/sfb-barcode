@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { reportable, cleanState, noteUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared, dayOf, UNKNOWN_BATCH, UNKNOWN_QUEUE_MAX } from "../public/js/unknown.js";
+import { reportable, cleanState, noteUnknown, recordUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared, dayOf, UNKNOWN_BATCH, UNKNOWN_QUEUE_MAX } from "../public/js/unknown.js";
 
 const G1 = "00096619261574", G2 = "04099100012347";
 const T = Date.parse("2026-12-22T15:00:00Z"), DAY = 86400000;
@@ -98,4 +98,30 @@ test("the privacy page says what is sent", () => {
   assert.match(page, /Open Food Facts/);
   assert.match(page, /a second phone made the same match/);
   assert.match(page, /never leaves the phone/);
+});
+
+test("a new number is saved when 200 already wait: it takes the oldest one's place", () => {
+  const code = (i) => String(40000000000000 + i);
+  let kept = { sent: {}, queue: Array.from({ length: UNKNOWN_QUEUE_MAX }, (_, i) => code(i)) }, writes = 0;
+  const read = () => JSON.parse(JSON.stringify(kept)), write = (s) => { kept = JSON.parse(JSON.stringify(s)); writes += 1; };
+  const after = recordUnknown(read, write, G1, T);
+  assert.equal(writes, 1, "the queue is as long as before, and it is still written");
+  assert.equal(kept.queue.length, UNKNOWN_QUEUE_MAX);
+  assert.equal(kept.queue.at(-1), G1, "the new number waits"); assert.ok(!kept.queue.includes(code(0)), "the oldest went"); assert.equal(kept.queue[0], code(1));
+  assert.deepEqual(after, kept);
+  recordUnknown(read, write, G1, T + 1000);
+  assert.equal(writes, 1, "already waiting: nothing to write");
+  // nothing stored yet, a number that is no barcode, one sent today, and yesterday's record of what was sent
+  kept = {}; writes = 0;
+  recordUnknown(read, write, "123", T); assert.equal(writes, 1); assert.deepEqual(kept, { sent: {}, queue: [] });
+  recordUnknown(read, write, G1, T); assert.deepEqual(kept.queue, [G1]);
+  kept = markSent(kept, [G1], T); writes = 0;
+  recordUnknown(read, write, G1, T + 1000); assert.equal(writes, 0, "sent today: not queued again");
+  recordUnknown(read, write, G1, T + DAY); assert.equal(writes, 1); assert.deepEqual(kept, { sent: {}, queue: [G1] });
+});
+
+test("app.js keeps the queue through recordUnknown, not by comparing lengths", () => {
+  const app = fs.readFileSync(new URL("../public/js/app.js", import.meta.url), "utf8");
+  assert.match(app, /recordUnknown\(\(\) => readJson\(UNKNOWN_KEY, \{\}\), \(state\) => writeJson\(UNKNOWN_KEY, state\), res\.gtin\)/);
+  assert.doesNotMatch(app, /queue\.length !== before\.queue\.length/);
 });

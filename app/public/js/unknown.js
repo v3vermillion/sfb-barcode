@@ -6,7 +6,8 @@
 // day from one phone. Once a day the pipeline looks the waiting numbers up (Walmart by barcode, USDA, Open Food Facts)
 // and what it finds comes back to every phone in the shared list (GET /v1/learned). docs/DECISIONS.md 2026-12-22.
 //
-// Pure functions only (the state is a plain object the caller keeps in localStorage), so they run in Node for the tests.
+// No DOM and no storage here (the state is a plain object; the caller hands in how it is read and written), so
+// everything runs in Node for the tests.
 import { liveCheckable } from "./resolve.js";
 
 export const UNKNOWN_BATCH = 20;        // numbers in one request (the Worker takes 20)
@@ -39,6 +40,17 @@ export function noteUnknown(state, gtin, now = Date.now()) {
   if (!isGtin(gtin) || s.sent[gtin] === today || s.queue.includes(gtin)) return s;
   s.queue = [...s.queue, gtin].slice(-UNKNOWN_QUEUE_MAX);
   return s;
+}
+
+/** Note a barcode found nowhere in the kept state: `read()` gives what is stored, `write(state)` stores it. It is
+ *  written whenever anything changed, the full queue included: at UNKNOWN_QUEUE_MAX waiting numbers the new one takes
+ *  the oldest one's place, so the queue is as long as before and only its content says that it changed. Returns the
+ *  state. */
+export function recordUnknown(read, write, gtin, now = Date.now()) {
+  const stored = read();
+  const after = noteUnknown(stored, gtin, now);
+  if (JSON.stringify(after) !== JSON.stringify(stored)) write(after);
+  return after;
 }
 
 /** The numbers of the next request. */
