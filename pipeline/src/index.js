@@ -486,10 +486,11 @@ export class Learned {
     this.cache.calls = null;
     return { ok: true, used: used + 1, limit };
   }
-  // {"days": {"YYYY-MM-DD": calls, ...}, "last24h": calls} for the kept days (UTC), as JSON text (kept a minute). The
+  // {"days": {"YYYY-MM-DD": calls, ...}, "last24h": calls} for the kept days (UTC), as JSON text (kept ten minutes, or until the next call is
+  // counted: read every minute it was the largest reader of the free plan's daily row allowance). The
   // weekly look in GitHub Actions (watch.yml, crawler/repair.py _watch_calls) reads `days` in exactly this shape.
   callsJson(now = Date.now()) {
-    if (!this.cache.calls || now - this.cache.calls.at > 60000) {
+    if (!this.cache.calls || now - this.cache.calls.at > 600000) {
       const days = {};
       for (const r of this.rows("SELECT hour, n FROM calls WHERE hour >= ? ORDER BY hour", hourKey(now - CALLS_KEEP_DAYS * 86400000))) days[r.hour.slice(0, 10)] = (days[r.hour.slice(0, 10)] || 0) + r.n;
       this.cache.calls = { at: now, json: JSON.stringify({ days, last24h: this.callsUsed(now) }) };

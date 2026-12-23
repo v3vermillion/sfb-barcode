@@ -206,7 +206,9 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
 - Switch: `enabled` in data/repair.json. Off: no session starts and nobody is told; alerts stay open issues.
 - One-time setup by the owner: the secret `CLAUDE_ROUTINE_TOKEN` (claude.ai/code/routines, task `SFB repair`, menu, Edit,
   Trigger +, API, Generate token; then GitHub, Settings, Secrets and variables, Actions, New repository secret). The
-  token does not expire; Regenerate replaces it.
+  token does not expire; Regenerate replaces it. In the same Edit dialog the task's Repository row must name
+  `v3vermillion/sfb-barcode` (if the row is missing: Advanced settings, General, Repository): without it a session starts
+  but GitHub refuses its push and its comments, so it ends with nothing to show (found by the first real run, 2026-12-23).
 - The record: comments by github-actions[bot] on the alert issue that start with `<!-- sfb-repair`. States: started,
   merged, pr (waiting for the owner), failed, no_change, owner, reverted, revert_failed, unstarted, mention.
 - What may merge without the owner: only files in `auto_paths`, never `owner_paths` or `owner_json_keys`, no existing
