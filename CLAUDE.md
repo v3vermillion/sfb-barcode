@@ -37,7 +37,7 @@ published list it starts one Claude Code session on the owner's Claude plan (the
 `.github/review/prompt.md`, judges the list's own sample (`build/published/review-sample.jsonl`, the rows new since the previous list) against
 `data/review-criteria.md` and pushes one file, `review/verdict.json`, to `claude/review-<version>`. The look checks that file against the sample and decides
 with `crawler/review.py` `decide`. A fail opens `[review-junk]` (auto), which starts the repair on the rule that let the rows in; the issue closes when the
-repair has answered, and the next list's review shows whether the rows are gone. No verdict: another session after `retry_hours`, at most `tries` per list
+repair has answered (later reviews judge only rows new to each list: the fix's test is the check). No verdict: another session after `retry_hours`, at most `tries` per list
 and `per_month` in 30 days (`review` in data/repair.json; `enabled` switches it), then the list goes without. The record is the workflow's own `fire` runs
 ("review <version> try <n>"), the branch and the issue.
 

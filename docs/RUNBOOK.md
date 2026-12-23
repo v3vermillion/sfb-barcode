@@ -240,7 +240,8 @@ pair of eyes runs afterwards, free of charge:
   with the same plain code as before (`crawler/review.py` `decide`: systematic junk, the 95% lower bound above
   `max_junk_rate`, or the raw rate at `hard_max_junk_rate`). A pass is only logged. A fail opens `[review-junk]` with
   the rows, which starts the automatic repair; the issue closes once the repair has answered (a merged fix, or "nothing
-  to change"), and the review of the next list shows whether the rows are gone.
+  to change"). No later review looks at those rows again (each list's sample is the rows new to it): the test in the
+  fix is the check that they are gone.
 - Nothing waits for it. A session the plan's usage limit cut off leaves no verdict: another is started after
   `retry_hours` (12), at most `tries` (3) for one list and `per_month` (8) in 30 days, and then that list goes without
   a review. A verdict that does not fit the sample is thrown away the same way. The branch is removed when another

@@ -127,7 +127,8 @@ KINDS = {
     "review-junk": {
         "who": "auto",
         "meanwhile": "The list is published and stays live. The automatic repair looks for the rule that let the rows in; "
-                     "the issue closes when it has answered, and the review of the next list shows whether they are gone."},
+                     "the issue closes when it has answered. Later reviews judge only the rows new to each list, so the test in the fix is the "
+                     "check that these are gone."},
 }
 OWNER_KINDS = tuple(k for k, v in KINDS.items() if v["who"] == "owner")
 # kinds that asked for a person until 2026-12-22 and are handled by the pipeline itself now: never opened, and closed

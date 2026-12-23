@@ -32,7 +32,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alerts, repair, review
+from . import alerts, repair
 
 KEY = "review-junk"
 WORKFLOW = "review.yml"
@@ -128,6 +128,13 @@ def sample_rows(text):
     return rows
 
 
+def _review():
+    """crawler/review.py, loaded when a verdict is counted: it needs `requests`, and the job that starts a session
+    (and holds the token) installs nothing."""
+    from . import review
+    return review
+
+
 def validate(text, version, sample_text):
     """The session's review/verdict.json checked against the sample it was to judge. Returns the batches in the shape
     review._pool pools; raises ValueError (with the reason) when the file is not a verdict on this sample.
@@ -137,6 +144,7 @@ def validate(text, version, sample_text):
     (the batches' `rows` add up to the sample), and a row counts as junk only when its id is in the sample: an id from
     anywhere else is dropped, and a verdict that lists mostly such ids was not made from this sample.
     """
+    review = _review()
     try:
         v = json.loads(text)
     except (TypeError, ValueError) as err:
@@ -159,7 +167,12 @@ def validate(text, version, sample_text):
         if not isinstance(n, int) or isinstance(n, bool) or n < 1:
             raise ValueError("a batch does not say how many rows it judged")
         total += n
-        parsed = review.parse_verdict(json.dumps(b))             # the same reading as an API answer; ValueError when unusable
+        try:
+            parsed = review.parse_verdict(json.dumps(b))         # the same reading as an API answer
+        except ValueError:
+            raise
+        except Exception as err:                                 # a field of another type than the reading expects
+            raise ValueError(f"a batch cannot be read ({type(err).__name__})")
         keep = []
         for e in parsed["junk_examples"]:
             listed += 1
@@ -183,15 +196,15 @@ def validate(text, version, sample_text):
 
 def pooled(batches, sr):
     """The pooled verdict and the decision on it: review._pool, the code that decided the API review's verdict."""
-    return review._pool(batches, sr)
+    return _review()._pool(batches, sr)
 
 
 def _cell(v, n=90):
     """A value from Walmart's catalogue as plain text in a table cell: it is data, so no markup, mention or comment
     marker survives."""
     s = re.sub(r"\s+", " ", str("" if v is None else v))
-    s = re.sub(r"[|`<>\[\]]", " ", s).replace("@", "(at)")
-    return s.strip()[:n]
+    s = re.sub(r"[|`<>\[\]]", " ", s).replace("@", "(at)").replace("&", " and ").replace("#", "No. ").replace("://", " ")
+    return re.sub(r" +", " ", s).strip()[:n]
 
 
 def report(verdict, sample, version, published=None):
@@ -207,7 +220,7 @@ def report(verdict, sample, version, published=None):
          "The list is published and stays live: this review runs after a publish and never holds one "
          "(docs/DECISIONS.md 2026-12-23). The rows were judged against data/review-criteria.md by a Claude Code session on "
          "the owner's Claude plan; the count and the decision are plain code (crawler/planreview.py, crawler/review.py `decide`).", "",
-         "## What the reviewer wrote", "", _cell(verdict.get("notes"), 2000) or "(nothing)", "",
+         "## What the reviewer wrote", "", "> " + (_cell(verdict.get("notes"), 2000) or "(nothing)"), "",
          "## Junk rows it listed", "", "| id | name | department | category | price | why |", "|---|---|---|---|---:|---|"]
     ex = verdict.get("junk_examples") or []
     for e in ex[:MAX_EXAMPLES]:
@@ -222,8 +235,8 @@ def report(verdict, sample, version, published=None):
           "crawler/normalize.py, crawler/valuation.py; data/review-criteria.md says what a row must be). Fix the rule, with a "
           "test over rows like these: the next build judges the carried-over rows again by today's rules. If the rows are real "
           "products a donor could give and the rules are right to keep them, say that nothing needs changing. Never edit "
-          "published data. This issue closes when the repair has answered it; the review of the next list shows whether the "
-          "rows are gone."]
+          "published data. This issue closes when the repair has answered it. No later review looks at these rows again "
+          "(each list's sample is the rows new to it), so the test in the fix is the check that they are gone."]
     return "\n".join(L)
 
 
@@ -294,7 +307,9 @@ def _delete(hub, branch):
 
 def look(hub=None, cfg=None, now=None, env=None, out=None, sr=None):
     """One look at the published list. Returns {"junk": "alert" | "clear" | "", "title", "body_file", "step"} and
-    writes the same as step outputs; `step` says in a word what happened (for the log and the tests)."""
+    writes the same as step outputs; `step` says in a word what happened (for the log and the tests). Whatever goes
+    wrong on the way (GitHub not answering in time, a file of an unexpected shape) ends this look as "error" with what
+    it had already decided, and the next look starts afresh."""
     hub, cfg, now, env = hub or repair.Hub(), cfg or settings(), now or _now(), os.environ if env is None else env
     res = {"junk": "", "title": "", "body_file": "", "step": ""}
 
@@ -303,6 +318,17 @@ def look(hub=None, cfg=None, now=None, env=None, out=None, sr=None):
         print(f"review: {step}")
         repair._out(junk=res["junk"], title=res["title"], body_file=res["body_file"], step=step.split(":")[0])
         return res
+
+    try:
+        return _look(hub, cfg, now, env, out, sr, res, done)
+    except Exception as err:
+        if res["junk"] == "alert":
+            res.update(junk="", title="", body_file="")
+        print(f"::warning::the look ended early: {type(err).__name__}: {str(err)[:300]}")
+        return done(f"error: {type(err).__name__}")
+
+
+def _look(hub, cfg, now, env, out, sr, res, done):
 
     # a finding the repair has answered is closed, whatever else is the case (also while the review is switched off)
     try:
@@ -351,20 +377,27 @@ def look(hub=None, cfg=None, now=None, env=None, out=None, sr=None):
         return done(f"nothing: list {version} has too few new rows to judge ({pool.get('skip') or f'{len(sample)} sampled'})")
 
     if version in branches:
-        text = None
         try:
             text = hub.get(f"contents/{VERDICT_PATH}", raw=True, ref=branches[version])
-        except RuntimeError:
-            pass                                        # the branch is there, the file is not (yet): no verdict
+        except UnicodeError:
+            text = ""                                   # not text: not a verdict
+        except RuntimeError as err:
+            if "HTTP 404" not in str(err):              # GitHub did not say: a verdict may be there, so nothing is started
+                return done(f"unreadable: the verdict of list {version} could not be read ({str(err)[:160]})")
+            text = None                                 # the branch is there, the file is not (yet): no verdict
         if text is not None:
-            try:
-                if sr is None:
+            if sr is None:
+                try:
                     from . import qa
                     sr = qa.gates_config().get("sample_review") or {}
+                except Exception as err:                # data/gates.json cannot be read: the verdict stays where it is
+                    return done(f"unreadable: data/gates.json ({type(err).__name__}: {str(err)[:120]})")
+            try:
                 verdict = pooled(validate(text, version, sample_text), sr)
-            except ValueError as err:
-                # not a verdict on this sample: the branch goes, so the next try starts clean (its try is spent)
-                print(f"::warning::the verdict on {branches[version]} is not usable: {str(err)[:300]}")
+            except Exception as err:
+                # not a verdict on this sample, whatever is wrong with it: the branch goes, so the next try starts clean
+                # (its try is spent)
+                print(f"::warning::the verdict on {branches[version]} is not usable: {type(err).__name__}: {str(err)[:300]}")
                 _delete(hub, branches[version])
                 verdict = None
             if verdict:
