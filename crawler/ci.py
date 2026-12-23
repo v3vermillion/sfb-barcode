@@ -374,10 +374,35 @@ def build_rules():
 
 
 def rules_changed(recorded, rules):
-    """True when a hold was judged by other build rules than today's (`rules`, build_rules()): the rules were fixed
-    since, so waiting hold_recrawl_days for the same result has no point any more. A hold recorded before holds kept
-    their rules (2026-12-23) counts as changed. rules None (not known, or a caller that does not compare): never."""
+    """True when a hold was judged by other build rules than today's (`rules`, build_rules()). A hold recorded before
+    holds kept their rules (2026-12-23) counts as changed. rules None (not known, or a caller that does not compare):
+    never."""
     return bool(rules) and recorded != rules
+
+
+# The gates only the build decides: a rule that was fixed can change their result for the same Walmart answers. Not
+# among them: departments_complete (Walmart cut the crawl short), live_match (prices moved since the crawl) and
+# sample_review; a hold for one of those is not ended by a change of rules.
+BUILD_GATES = frozenset(("price_drift", "item_count", "category_counts", "sentinels", "size_parse",
+                         "line_outliers", "aisle_units", "carried_rejudged"))
+
+
+def failed_gates(hold):
+    """The names of the gates a hold failed: from a gates.json ({"gates": {name: {"pass": False}}}) or from an entry of
+    state.held_over / manifest.held ({"gate": "a, b"})."""
+    if not isinstance(hold, dict):
+        return []
+    if isinstance(hold.get("gates"), dict):
+        return sorted(n for n, x in hold["gates"].items() if isinstance(x, dict) and x.get("pass") is False)
+    return [g.strip() for g in str(hold.get("gate") or "").split(",") if g.strip()]
+
+
+def released(hold, rules):
+    """True when a hold's departments need not wait out hold_recrawl_days: every gate it failed is one the build decides
+    (BUILD_GATES) and the build rules have changed since (rules_changed), so the next crawl is judged differently. A
+    crawl costs Walmart calls, so nothing else ends the wait: not a hold Walmart caused, not an unknown gate."""
+    failed = failed_gates(hold)
+    return bool(failed) and all(g in BUILD_GATES for g in failed) and rules_changed(hold.get("rules"), rules)
 
 
 def held_departments(state, manifest, gates, cfg, now, rules=None):
@@ -386,12 +411,12 @@ def held_departments(state, manifest, gates, cfg, now, rules=None):
     held candidate left behind when another crawl replaced it (state.held_over, written by _crawl) and the ones a
     publish set aside (manifest.held). An entry older than schedule.hold_recrawl_days, or without a readable date, is
     left out: that department is crawled again like any other that is due, and the fresh crawl replaces the held one.
-    So is an entry judged by build rules that have changed since (rules: today's, see rules_changed)."""
+    So is an entry the build rules have released (rules: today's, see released)."""
     cfg = {**SCHEDULE_DEFAULTS, **(cfg or {})}
     limit = cfg.get("hold_recrawl_days", 7)
     out = {}
     hold = standing_hold(state, manifest, gates)
-    if hold and not rules_changed(hold.get("rules"), rules):
+    if hold and not released(hold, rules):
         age = age_days(hold_since(state, hold), now)
         if age is not None and age <= limit:
             for d in state.get("departments") or []:
@@ -401,7 +426,7 @@ def held_departments(state, manifest, gates, cfg, now, rules=None):
                 manifest.get("held") if isinstance(manifest, dict) else None):
         for name, v in (src.items() if isinstance(src, dict) else ()):
             age = age_days(v.get("since") if isinstance(v, dict) else None, now)
-            if age is not None and age <= limit and not rules_changed(v.get("rules"), rules):
+            if age is not None and age <= limit and not released(v, rules):
                 out[name] = min(age, out.get(name, age))
     return out
 
@@ -409,15 +434,15 @@ def held_departments(state, manifest, gates, cfg, now, rules=None):
 def held_over(state, manifest, gates, cfg, now, rules=None):
     """What a crawl that starts now must remember (state.held_over): the departments still inside their hold window,
     with the day the hold began and the build rules that judged them, so that replacing a held candidate does not make
-    its departments due again at once. Not the ones judged by rules that have changed since (rules: today's)."""
+    its departments due again at once. Not the ones the build rules have released (rules: today's, see released)."""
     limit = {**SCHEDULE_DEFAULTS, **(cfg or {})}.get("hold_recrawl_days", 7)
     out = {}
     hold = standing_hold(state, manifest, gates)
-    if hold and not rules_changed(hold.get("rules"), rules):
+    if hold and not released(hold, rules):
         since = hold_since(state, hold)
         age = age_days(since, now)
         if age is not None and age <= limit:
-            failed = sorted(n for n, x in (hold.get("gates") or {}).items() if isinstance(x, dict) and x.get("pass") is False)
+            failed = failed_gates(hold)
             for d in state.get("departments") or []:
                 if isinstance(d, dict) and d.get("name"):
                     out[d["name"]] = {"since": since, "run_id": state.get("run_id"), "gate": ", ".join(failed) or None,
@@ -425,7 +450,7 @@ def held_over(state, manifest, gates, cfg, now, rules=None):
     prev = state.get("held_over") if isinstance(state, dict) and isinstance(state.get("held_over"), dict) else {}
     for name, v in prev.items():
         age = age_days(v.get("since") if isinstance(v, dict) else None, now)
-        if age is not None and age <= limit and not rules_changed(v.get("rules"), rules):
+        if age is not None and age <= limit and not released(v, rules):
             out.setdefault(name, v)
     return out
 
@@ -520,8 +545,10 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
             if not gates.get("config_hash") or gates.get("config_hash") != current:
                 return "recheck"
             # held by build rules that have changed since: build the same crawl again from its raw pages, once (a
-            # candidate whose pages are gone keeps its old rules; its departments are then due for a fresh crawl)
-            if gates.get("status") == "hold" and rules_changed(gates.get("rules"), rules) and gates.get("rules_checked") != rules:
+            # candidate whose pages are gone keeps its old rules; its departments are then due for a fresh crawl).
+            # Not a hold only Walmart's cutting the crawl short caused: no build changes that
+            if gates.get("status") == "hold" and rules_changed(gates.get("rules"), rules) and gates.get("rules_checked") != rules \
+                    and failed_gates(gates) != ["departments_complete"]:
                 return "recheck"
             if gates.get("status") not in HOLD_STATUSES:
                 return "recheck"
@@ -1067,11 +1094,30 @@ def _ensure_identify_data():
         print(f"identification data not fetched ({type(e).__name__}: {e}); placeholder names from Walmart listings only")
 
 
+def _rules_only_recheck():
+    """True when the standing candidate is held and nothing but the build rules changed since its check: the files its
+    gates depend on (config_hash) are the ones it was checked with."""
+    g = store.read_json(_gates_path())
+    return (isinstance(g, dict) and g.get("status") == "hold" and bool(g.get("config_hash")) and g.get("config_hash") == config_hash()
+            and not (g.get("transient") is True) and g.get("rules_checked") != build_rules())
+
+
 def _build(recheck=False):
     state = _read_state()
     if not state:
         raise SystemExit("no run to build")
     raw_dir = store.ROOT / "raw" / str(state.get("run_id") or "")
+    if recheck and _candidate_complete() and not raw_dir.is_dir() and _rules_only_recheck():
+        # the build rules changed but this crawl's pages are gone: the candidate cannot be built again, and checking it
+        # as it stands would spend the live check and a sample review on the same rows. Note that today's rules have
+        # seen it (decide() then asks no more) and leave its departments to their next crawl
+        g = store.read_json(_gates_path())
+        g["rules_checked"] = build_rules()
+        store.write_json(_gates_path(), g)
+        store.checkpoint(f"{state['run_id']} not rebuilt: its raw pages are gone")
+        summary(f"**Held candidate `{state.get('run_id')}` not built again:** the build rules changed, but its raw pages are "
+                "gone. Its departments are crawled with the next refresh, where the gates it failed allow that.")
+        return g.get("status")
     if not recheck or not _candidate_complete() or raw_dir.is_dir():
         # a recheck follows an edit of data/gates.json, sentinels.json or categories.json; scope and
         # rule edits only take effect through process.build(), so rebuild from the raw pages whenever

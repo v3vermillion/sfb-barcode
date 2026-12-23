@@ -192,7 +192,12 @@ function dayNumber(s) {
   const n = Math.round((Date.parse(`${d}T00:00:00Z`) - DAY0) / 86400000);
   return n > 0 && n < 65536 ? n : 0;
 }
-for (const it of items) it.pricedDay = it.priced ? dayNumber(it.priced) : 0;
+for (const it of items) {
+  it.pricedDay = it.priced ? dayNumber(it.priced) : 0;
+  // priced on the list's own day (its line's in-stock members gave it today's price in this build, crawler/process.py):
+  // an ordinary row of this list, with the list's date and no note
+  if (it.unlisted && LIST_DATE && dayOf(it.priced) === LIST_DATE) { it.pricedDay = 0; it.flags &= ~F.CARRIED; it.unlisted = false; }
+}
 function carriedDate(dept) {
   const e = srcManifest.departments?.[dept];
   const d = dayOf(e && typeof e === "object" ? e.crawled : null) || dayOf(srcManifest.full_published);

@@ -134,6 +134,8 @@ def sentinel_check(rows):
         for r in rows:
             if not isinstance(r.get("price"), (int, float)) or r["price"] <= 0 or r.get("price_withheld"):
                 continue                                   # a sentinel must be found with a price the app shows
+            if "unlisted" in (r.get("flags") or ()):
+                continue                                   # and one Walmart gave for this list, not one kept from an earlier crawl
             t = _text(r)
             if all(tok in t for tok in toks):
                 if want and want[0]:
@@ -153,6 +155,8 @@ def department_problems(state, stats, cfg_depts, sizing, tol):
     one no longer in data/categories.json are left out."""
     problems, checked = {}, 0
     kept_by = stats.get("kept_by_department") or {}
+    un = stats.get("unlisted") if isinstance(stats.get("unlisted"), dict) else {}
+    kept_unlisted = un.get("in_list_by_department") or {}      # rows kept at their last Walmart price: not this crawl's
     aside = state.get("set_aside") or {}
     for d in state.get("departments") or []:
         dept = cfg_depts.get(d["id"])
@@ -164,6 +168,12 @@ def department_problems(state, stats, cfg_depts, sizing, tol):
             problems.setdefault(name, []).append(f"status {d.get('status')}")
         elif (kept_by.get(name) or 0) <= 0:
             problems.setdefault(name, []).append("0 items kept")
+        elif (kept_by.get(name) or 0) - (kept_unlisted.get(name) or 0) <= 0:
+            problems.setdefault(name, []).append(f"0 items priced by Walmart ({kept_unlisted.get(name)} kept at their last Walmart price)")
+        if name in (un.get("refused") or {}):
+            ref = un["refused"][name]
+            problems.setdefault(name, []).append(f"{ref.get('unlisted')} of {ref.get('published')} published rows came back without Walmart's "
+                                                 f"own price ({ref.get('share', 0):.0%}, more than unlisted_rule.max_share): none kept")
         tp = ((sizing or {}).get(d["id"]) or {}).get("total_pages")
         pages = d.get("pages")
         if tol is not None and isinstance(tp, (int, float)) and tp > 0 and isinstance(pages, (int, float)):
@@ -579,10 +589,16 @@ def gates_vs_previous(rows, stats, prev, prev_stats, cfg, rules=None):
     # rows a rule removed on purpose are no regression: bundle listings ("(N pack) ...", compared plain with plain: the
     # rows the pack_listing rule removes from the published counts against the units it keeps in the candidate), and
     # published rows above the price ceiling of their department (data/categories.json max_price)
-    prev_bundles, prev_over = Counter(), Counter()
+    prev_bundles, prev_over, prev_unlisted = Counter(), Counter(), Counter()
     c = rules or {}
     excl = [str(k).lower() for k in (c.get("exclude_paths") or [])]
-    for p in prev.values():
+    have = {r["id"] for r in rows}
+    for pid, p in prev.items():
+        # a row kept at its last Walmart price (flag unlisted) leaves when keep_days are over or the crawl no longer
+        # returns it at all: the end the rule gives it, not a row the crawl lost (2026-12-23)
+        if "unlisted" in (p.get("flags") or ()) and pid not in have:
+            prev_unlisted[str(p.get("cat"))] += 1
+            continue
         # a bundle listing published before the rule (its name still wrapped) or a unit published under it (flagged)
         if PACK_LISTING_RX.match(p.get("name") or "") or "pack_listing" in (p.get("flags") or ()):
             prev_bundles[str(p.get("cat"))] += 1
@@ -592,18 +608,20 @@ def gates_vs_previous(rows, stats, prev, prev_stats, cfg, rules=None):
         if (isinstance(cap, (int, float)) and isinstance(p.get("price"), (int, float)) and p["price"] > cap) or any(k in path for k in excl):
             prev_over[str(p.get("cat"))] += 1
     new_units = Counter(str(r.get("cat")) for r in rows if "pack_listing" in (r.get("flags") or ()))
-    removed = sum(prev_bundles.values()) + sum(prev_over.values())
+    removed = sum(prev_bundles.values()) + sum(prev_over.values()) + sum(prev_unlisted.values())
     n_prev_all, n_all = max(1, len(prev) - removed), len(rows) - sum(new_units.values())
     ratio = round(n_all / n_prev_all, 4)
     mn = cfg.get("item_count_min_ratio")
     out["item_count"] = _measured(ratio >= (mn or 0), ratio, mn, f"{len(rows)} items vs {len(prev)} published ({ratio:.1%}"
                                   + (f", {removed} published rows left by rule: {sum(prev_bundles.values())} bundle listings, "
-                                     f"{sum(prev_over.values())} above the price ceiling or under an excluded path, against {sum(new_units.values())} bundle units kept)" if removed else ")"))
+                                     f"{sum(prev_over.values())} above the price ceiling or under an excluded path, "
+                                     f"{sum(prev_unlisted.values())} no longer sold by Walmart itself and past their keep days or no longer returned, "
+                                     f"against {sum(new_units.values())} bundle units kept)" if removed else ")"))
     tol, min_rows = cfg.get("category_count_tolerance"), int(cfg.get("category_count_min_rows") or 0)
     worst = 0.0
     for cat, n_prev in (prev_stats.get("kept_by_category") or {}).items():
         n = (stats.get("kept_by_category") or {}).get(cat, 0)
-        n_prev, n = n_prev - prev_bundles.get(str(cat), 0) - prev_over.get(str(cat), 0), n - new_units.get(str(cat), 0)
+        n_prev, n = n_prev - prev_bundles.get(str(cat), 0) - prev_over.get(str(cat), 0) - prev_unlisted.get(str(cat), 0), n - new_units.get(str(cat), 0)
         if n_prev >= min_rows and n_prev > 0:
             dev = abs(n - n_prev) / n_prev
             worst = max(worst, dev)
@@ -1025,8 +1043,12 @@ def _report(state, stats, g):
                      f"{un.get('in_list')} in the list; this build kept {un.get('kept')} ("
                      + (", ".join(f"{k} {v}" for k, v in sorted((un.get("reasons") or {}).items())) or "none")
                      + f") and let {un.get('expired')} go as too old"
-                     + ("; by department: " + ", ".join(f"{k} {v}" for k, v in sorted((un.get("departments") or {}).items(), key=lambda x: -x[1]))
-                        if un.get("departments") else ""))
+                     + ("; by department: " + ", ".join(f"{k} {v}" + (f" ({(un.get('shares') or {}).get(k):.1%} of its published rows)" if isinstance((un.get('shares') or {}).get(k), (int, float)) else "")
+                                                         for k, v in sorted((un.get("departments") or {}).items(), key=lambda x: -x[1]))
+                        if un.get("departments") else "")
+                     + ("; **none kept** (more than " + f"{un.get('max_share'):.0%}" + " of the department came back without Walmart's own price): "
+                        + ", ".join(f"{k} {v.get('unlisted')} of {v.get('published')}" for k, v in sorted(un["refused"].items()))
+                        if un.get("refused") and isinstance(un.get("max_share"), (int, float)) else ""))
         L += ["", "## Kept by department"]
         for k, v in sorted((stats.get("kept_by_department") or {}).items(), key=lambda x: -x[1]):
             raw = (stats.get("raw_by_department") or {}).get(k)
