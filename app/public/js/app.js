@@ -2266,13 +2266,16 @@ async function openScanner({ reuseEntry = false } = {}) {
 /** The flashlight button exists only while a camera that has one is running. */
 function hideTorch() { el.torchBtn.hidden = true; el.torchBtn.setAttribute("aria-pressed", "false"); }
 // A barcode that has not read after a few seconds is usually a small one (a water bottle's): the camera zooms in by
-// itself where it can (nothing for the volunteer to find or tap; owner's call, 2026-10-20), and the hint says what helps.
+// itself where it can (nothing for the volunteer to find or tap; owner's call, 2026-10-20), and the hint says the way
+// that always works: type the numbers (owner, 2026-12-23: this replaces the small-barcode advice).
 // The zoom never stays (owner, 2026-10-26: after a read, or a barcode that would not read, it stayed zoomed with no way
 // out): the scanner puts the camera back to the normal view whenever it is not reading (a read, a pause, a resume, a
 // close: scanner.js), and here a zoom that has not read either goes back to the full view after a few seconds, then
 // the cycle repeats, so neither view is ever the only one.
 const SMALL_HELP_MS = 4000;   // no read at the full view for this long: zoom in
 const ZOOM_HOLD_MS = 6000;    // no read zoomed in for this long: back to the full view
+const NO_READ_HINT = "Can't read it? Type the numbers under the bars";
+const SCAN_HINT = "Center the barcode in the frame", SAME_ITEM_HINT = "Just scanned. Move it away to scan it again";
 let smallHelpTimer = 0;
 function stopSmallHelp() { clearTimeout(smallHelpTimer); smallHelpTimer = 0; }
 function armSmallHelp(zoomedIn = false) {
@@ -2281,17 +2284,14 @@ function armSmallHelp(zoomedIn = false) {
     const scan = state.scan;
     const reading = () => state.scanOpen && scan === state.scan && scan.running && el.scanTypeForm.hidden;
     if (!reading()) return;
-    if (!scan.hasZoom) { el.scanHint.textContent = "Small barcode: hold it 4 to 6 inches away and keep it flat"; return; }
+    el.scanHint.textContent = NO_READ_HINT;
+    if (!scan.hasZoom) return;
     if (!zoomedIn) {
       const inNow = await scan.setZoom(true);
-      if (!reading()) return;
-      if (inNow) { el.scanHint.textContent = "Zoomed in for a small barcode. Hold it 4 to 6 inches away"; armSmallHelp(true); }
-      else el.scanHint.textContent = "Small barcode: hold it 4 to 6 inches away and keep it flat";
+      if (reading() && inNow) armSmallHelp(true);
     } else {
       await scan.setZoom(false);
-      if (!reading()) return;
-      el.scanHint.textContent = "Back to the full view. Still not reading? Enter the barcode manually";
-      armSmallHelp(false);
+      if (reading()) armSmallHelp(false);
     }
   }, zoomedIn ? ZOOM_HOLD_MS : SMALL_HELP_MS);
 }
@@ -2305,6 +2305,12 @@ async function startCamera(gen) {
       if (info.engine) state.engine = info.engine;
       if (info.reused != null) db.note(`camera ${info.reused ? "taken back (kept ready)" : "opened"}`);
       if (info.torch != null) el.torchBtn.hidden = !info.torch;
+      // the item just priced is still in view: say so instead of "can't read it" (it is being read; it only does not open
+      // again), and leave the zoom alone until it is taken away
+      if (info.repeat != null) {
+        if (state.scanOpen && state.scan?.running && el.scanTypeForm.hidden) { el.scanHint.textContent = info.repeat ? SAME_ITEM_HINT : SCAN_HINT; if (info.repeat) stopSmallHelp(); else armSmallHelp(); }
+        return;
+      }
       if (info.fatal) { console.warn("scanner:", info.error); state.scan?.stop(); state.scan = null; scanDenied("The barcode reader could not start on this phone. Enter the barcode manually."); }
       else if (info.error) console.warn("scanner:", info.error);
     });
@@ -2353,7 +2359,7 @@ function closeScanner({ fromPop = false } = {}) {
 }
 function resumeScan() {
   if (!state.scanOpen || !state.scan) return;
-  el.scanner.classList.remove("is-hit"); el.scanHint.textContent = "Center the barcode in the frame";
+  el.scanner.classList.remove("is-hit"); el.scanHint.textContent = SCAN_HINT;
   state.scan.resume(); armSmallHelp();   // resume() puts the camera back to the full view first
 }
 /** Resolves when the other departments have joined the search (the "more" event), or after `ms`. */
