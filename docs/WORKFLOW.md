@@ -43,7 +43,7 @@ this order of priority:
    only) and looked up once a day (`crawler/lookup.py`: the price list, Walmart by barcode, USDA, Open Food Facts); what
    is found reaches every phone through the Worker (`/v1/learned`) within about a day. A volunteer's match spreads to
    the other phones only when it agrees with the product name a source gives for the barcode, or, when no source knows
-   the barcode, once a second phone makes the same match (docs/DECISIONS.md 2026-12-22).
+   the barcode, once a second phone makes the same match at least ten minutes later (docs/DECISIONS.md 2026-12-22).
 8. **Store prices** (`crawler/storeprice.py`): the Strongsville Supercenter's own shelf price and stock for consumable
    rows, on the tiers in `data/store.json`.
 
