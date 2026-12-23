@@ -111,7 +111,7 @@ budget_min 300).
 departments_complete (every department done, kept > 0, pages within 30% of `sizing.json`), sentinels (every one of data/sentinels.json found and priced; 114 since Electronics and the Rain-X auto-care sentinel left on 2026-10-12),
 live_match (500 random in-stock items — primary listing, UPC, no promo price — re-checked live in 25 calls: ≥ 90% of the rows Walmart still lists within 5% of the snapshot price, consumable and durable rates reported; rows no longer listed, and rows whose lookup answers with another seller's offer, are counted separately and never a wrong price, `live_missing_max` null), size_parse (≥ 92% of Food rows sized: a parsed size, sold by the pound, or sold each; 92.7% measured 2026-10-08),
 unit_outliers (rows outside 10× of their category median: measured and reported, `unit_outliers_max` null, never holds),
-line_outliers, aisle_units and carried_rejudged (2026-12-22, read from the build's `stats.json`: rows priced far above the other listings of their own line and what the build did with each; size-field sizes in fl oz relabelled oz in aisles sold by weight; carried-over rows today's listing rules dropped or flagged. Measure-only: `line_outliers_max`, `aisle_units_max`, `carried_rejudged_max` are null), the existing drift and count gates, and
+line_outliers, aisle_units and carried_rejudged (2026-12-22, read from the build's `stats.json`: rows priced far above the other listings of their own line, over the rows the rule judged, with how many were withheld (not sold today, one unit, far above three single units of the same product) and how many were left as they are (sold today, several units, not confirmed); the rows left are found again at every build, so this share does not fall to zero; size-field sizes in fl oz relabelled oz in aisles sold by weight; carried-over rows today's listing rules dropped or flagged. Measure-only: `line_outliers_max`, `aisle_units_max`, `carried_rejudged_max` are null), the existing drift and count gates, and
 sample_review (up to 600 rows the last reviewed snapshot did not have, in two calls of 300, judged against `data/review-criteria.md`; fewer than 50 new rows: no review; holds on systematic junk, when the 95% lower bound of the junk rate is above 5%, or at 10% raw). All pass → publish;
 otherwise hold; the `[gates-hold]` issue with the report opens when the same department is held in two crawls in a row (2026-12-22). `plan=approve` publishes a held candidate.
 Editing `data/gates.json`, `data/sentinels.json` or `data/categories.json` makes the next run re-evaluate a held candidate.
@@ -200,7 +200,7 @@ No alert waits for a person unless it is theirs (docs/DECISIONS.md 2026-12-22). 
 `repair.yml`; `python -m crawler.repair plan --issue N` decides (run an attempt, wait, revert, mention the owner) and an
 attempt is one Claude Code session on the owner's Claude plan, started through the scheduled task `SFB repair`
 (claude.ai/code/routines). It costs no money. The session opens a pull request from `claude/repair-<issue>-<attempt>`;
-when the test suites finish on it, the `land` job merges it or mentions the owner. `watch.yml` follows up daily and
+when the test suites finish on it, the `land` job merges it or mentions the owner. `watch.yml` follows up every six hours and
 looks weekly at Walmart calls per day and at a stopped pipeline.
 
 - Switch: `enabled` in data/repair.json. Off: no session starts and nobody is told; alerts stay open issues.
@@ -211,8 +211,10 @@ looks weekly at Walmart calls per day and at a stopped pipeline.
   merged, pr (waiting for the owner), failed, no_change, owner, reverted, revert_failed, unstarted, mention.
 - What may merge without the owner: only files in `auto_paths`, never `owner_paths` or `owner_json_keys`, no existing
   test file (`test_paths`), code (`code_paths`) only with a new test file, within `max_files` and `max_lines` in data/repair.json. `python -m crawler.repair gate` prints the decision for the working tree.
-- Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that says nothing for `stale_hours`
-  counts as failed.
+- Limits: two attempts per alert, `runs_per_month` sessions a month, an attempt that opened a pull request and then says
+  nothing for `stale_hours` counts as failed. A session that ends with nothing to show (no pull request, no answer) was
+  cut off, most likely by the Claude plan's usage limit: it is recorded as `lost`, counts as no attempt and is started
+  again, at once the first time and then once every `lost_wait_hours`; after `lost_max` of them it counts.
 - By hand: Actions, repair, Run workflow, issue number. Actions, watch, Run workflow for the weekly look.
 - New alert kinds from the weekly look: `[calls-over-limit]`, `[pipeline-stopped]`.
 

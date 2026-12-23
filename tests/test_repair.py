@@ -72,6 +72,44 @@ class Decide(unittest.TestCase):
         d = self.d()
         self.assertEqual((d["action"], d["attempt"]), ("run", 1))
 
+    # Owner, 2026-12-22: "a session that fails because my Claude plan's usage limit was reached shouldn't count as an
+    # attempt. It should wait for the reset and try again."
+    def test_a_session_cut_off_without_a_word_is_not_an_attempt(self):
+        dead = [bot({"state": "started", "attempt": 1}, 7)]
+        d = self.d(dead, tried=set())
+        self.assertEqual((d["action"], d["attempt"]), ("lost", 1))
+        again = self.d(dead + [bot({"state": "lost", "attempt": 1}, 0)], tried=set())
+        self.assertEqual((again["action"], again["attempt"]), ("run", 1), "the same attempt number: nothing was used up")
+        s = repair.state(repair.ledger(dead + [bot({"state": "lost", "attempt": 1}, 0)]), NOW, ON, tried=set())
+        self.assertEqual((s["attempts"], s["failed"], s["lost"]), (0, 0, 1))
+
+    def test_cut_off_sessions_never_add_up_to_two_failed_attempts(self):
+        log = []
+        for i in range(5):
+            log += [bot({"state": "started", "attempt": 1}, 200 - 30 * i), bot({"state": "lost", "attempt": 1}, 194 - 30 * i)]
+        d = self.d(log, tried=set())
+        self.assertEqual((d["action"], d.get("attempt")), ("run", 1))
+
+    def test_a_session_that_opened_a_pull_request_and_went_quiet_is_a_failed_attempt(self):
+        d = self.d([bot({"state": "started", "attempt": 1}, 7)], tried={1})
+        self.assertEqual((d["action"], d["attempt"]), ("run", 2))
+
+    def test_cut_off_twice_means_a_longer_limit_so_it_tries_once_a_day(self):
+        twice = [bot({"state": "started", "attempt": 1}, 40), bot({"state": "lost", "attempt": 1}, 34),
+                 bot({"state": "started", "attempt": 1}, 34), bot({"state": "lost", "attempt": 1}, 2)]
+        self.assertEqual(self.d(twice, tried=set())["action"], "wait")
+        later = [bot({"state": "started", "attempt": 1}, 70), bot({"state": "lost", "attempt": 1}, 64),
+                 bot({"state": "started", "attempt": 1}, 64), bot({"state": "lost", "attempt": 1}, 25)]
+        self.assertEqual(self.d(later, tried=set())["action"], "run")
+
+    def test_a_session_that_keeps_dying_for_more_than_a_week_counts_in_the_end(self):
+        log = []
+        for i in range(ON["lost_max"]):
+            log += [bot({"state": "started", "attempt": 1}, 400 - 30 * i), bot({"state": "lost", "attempt": 1}, 394 - 30 * i)]
+        log += [bot({"state": "started", "attempt": 1}, 7)]
+        d = self.d(log, tried=set())
+        self.assertEqual((d["action"], d["attempt"]), ("run", 2), "no limit lasts this long: the ninth silent end is a failed attempt")
+
     def test_never_two_at_once_for_the_same_problem(self):
         self.assertEqual(self.d([bot({"state": "started", "attempt": 1}, 1)])["action"], "wait")
 
@@ -464,6 +502,19 @@ class Plan(unittest.TestCase):
                         git=lambda *a, **k: "")
         return d, hub, fired
 
+    def test_a_cut_off_session_is_recorded_as_not_counted_and_started_again_at_once(self):
+        d, hub, fired = self.plan([bot({"state": "started", "attempt": 1}, 7)])
+        self.assertEqual((d["action"], d["attempt"]), ("run", 1)); self.assertEqual(len(fired), 1)
+        self.assertEqual([(r["state"], r["attempt"]) for r in hub.records()], [("lost", 1), ("started", 1)])
+        self.assertIn("branch to use: claude/repair-7-1", fired[0][2]["text"])
+        said = [b["body"] for m, p, b in hub.sent if m == "POST" and "/comments" in p][0]
+        self.assertIn("not counted as an attempt", said); self.assertNotIn("@", said, "nobody is mentioned for it")
+
+    def test_a_cut_off_session_does_not_count_toward_the_month(self):
+        hub = FakeHub({"issues": [issue()], "issues/7/comments": [bot({"state": "started", "attempt": 1}, 30), bot({"state": "lost", "attempt": 1}, 24),
+                                                                  bot({"state": "started", "attempt": 1}, 24)]})
+        self.assertEqual(repair.month_runs(hub, NOW), 1)
+
     def test_an_attempt_starts_one_session_and_records_it(self):
         d, hub, fired = self.plan()
         self.assertEqual(d["action"], "run"); self.assertEqual(len(fired), 1)
@@ -597,10 +648,17 @@ class Weekly(unittest.TestCase):
 
     def test_the_daily_follow_up_starts_what_is_due_and_nothing_else(self):
         waiting = issue("gates-hold", n=8)
-        hub = FakeHub({"issues": [issue(), waiting], "issues/7/comments": [], "issues/8/comments": [bot({"state": "started", "attempt": 1}, 1)]})
+        hub = FakeHub({"issues": [issue(), waiting], "issues/7/comments": [], "issues/8/comments": [bot({"state": "started", "attempt": 1}, 1)], "pulls": []})
         res = repair.watch(False, hub, ON, NOW, ENV)
         self.assertEqual(res["started"], [7])
         self.assertEqual([(p, b["inputs"]) for m, p, b in hub.sent], [("actions/workflows/repair.yml/dispatches", {"issue": "7"})])
+
+    def test_the_follow_up_starts_a_cut_off_session_again(self):
+        hub = FakeHub({"issues": [issue()], "issues/7/comments": [bot({"state": "started", "attempt": 1}, 7)], "pulls": []})
+        self.assertEqual(repair.watch(False, hub, ON, NOW, ENV)["started"], [7])
+        tried = FakeHub({"issues": [issue()], "issues/7/comments": [bot({"state": "started", "attempt": 1}, 7)],
+                         "pulls": [pr(branch="claude/repair-7-1", state="closed")]})
+        self.assertEqual(repair.watch(False, tried, ON, NOW, ENV)["started"], [7], "its pull request never passed: attempt 2 is due")
 
 
 if __name__ == "__main__":

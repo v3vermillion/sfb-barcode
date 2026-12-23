@@ -45,7 +45,7 @@ DEFAULTS = {
                                         # size parsing improves (first real Food crawl measured 0.075); the rows are flagged
     "unit_outlier_group_min": 50,
     # measured by the build, reported on every candidate, never holding one until the owner sets a value (2026-12-22):
-    "line_outliers_max": None,          # share of consumable rows far above the other listings of their own line
+    "line_outliers_max": None,          # share of the judged rows far above the other listings of their own line
     "aisle_units_max": None,            # share of size-field sizes in fl oz found in aisles sold by weight
     "carried_rejudged_max": None,       # share of carried-over rows today's listing rules no longer keep as they were
     "price_drift_max": 0.02,            # share of rows whose price moved > 50% since the published snapshot
@@ -504,30 +504,44 @@ def gate_unit_outliers(rows, cfg, stats=None):
 def gates_oddities(cfg, stats):
     """Three kinds of listing error the build corrects by rule and counts in stats.json (docs/DECISIONS.md 2026-12-22),
     each measured here so a candidate in which one suddenly grows is seen before it publishes:
-      line_outliers     rows this build found priced far above the other listings of their own line (a case price under
-                        one can's name), over the rows that have a line; the detail says what the build did with them
-                        (a carried-over row an earlier build withheld or re-read as a pack is not found again)
+      line_outliers     rows this build found priced far above the other listings of their own line, over the rows the
+                        rule judged (those with enough references); the detail says how many it withheld (a case price
+                        under one can's name, against single units of the same product) and how many it left as they are.
+                        A row withheld by an earlier build is not found again; the rows left alone are, every build
       aisle_units       sizes Walmart's size field gave in fl oz in aisles sold by weight (relabelled oz, this build or
                         an earlier one), over the consumable rows sized from that field
       carried_rejudged  carried-over rows today's listing rules no longer keep (dropped) or now read as placeholders:
                         zero unless a rule changed since their last build
-    All three are measure-only while their threshold is null. A candidate built before the rules has no record."""
+    All three are measure-only while their threshold is null. A candidate built before the rules has no record, and a
+    record without one of the numbers a line names says "?" there rather than failing the check."""
     stats, out = stats or {}, {}
-    lo, au, cr = stats.get("line_outliers"), stats.get("aisle_units"), stats.get("carried_rejudged")
-    for name, rec, total, count, detail in (
-            ("line_outliers", lo, "judged", "rows", lambda r: (
-                f"{r['rows']} of {r['judged']} rows far above the other listings of their line: {r['pack_resolved']} read as the "
-                f"pack their name states, {r['suspect']} flagged unit_price_suspect, {r['withheld']} withheld, "
-                f"{r['current_left']} sold today and left as they are")),
-            ("aisle_units", au, "size_field_rows", "flagged", lambda r: (
-                f"{r['flagged']} of {r['size_field_rows']} size-field sizes in fl oz in aisles sold by weight, relabelled oz "
-                f"({r['rows']} by this build)")),
-            ("carried_rejudged", cr, "carried", "changed", lambda r: (
-                f"{r['changed']} of {r['carried']} carried-over rows changed by today's listing rules: "
-                + (", ".join(f"{k} {v}" for k, v in r["reasons"].items()) or "none")
-                + ("" if r.get("judged", True) else " (not judged again: the rules are those of the published snapshot)")))):
-        mx = cfg.get(name + "_max")
-        if not rec or not rec.get(total) or count not in rec:
+
+    def n(rec, *keys):
+        for k in keys:
+            rec = rec.get(k) if isinstance(rec, dict) else None
+        return "?" if rec is None else rec
+
+    def line(r):
+        return (f"{n(r, 'rows')} of {n(r, 'judged')} judged rows far above the other listings of their line: {n(r, 'withheld')} "
+                f"withheld (not sold today, one unit, far above single units of the same product); left as they are: "
+                f"{n(r, 'left', 'current')} sold today, {n(r, 'left', 'several_units')} multipacks or named as several units, "
+                f"{n(r, 'left', 'unconfirmed')} not far above three single units of the same product")
+
+    def aisle(r):
+        return (f"{n(r, 'flagged')} of {n(r, 'size_field_rows')} size-field sizes in fl oz in aisles sold by weight, relabelled oz "
+                f"({n(r, 'rows')} by this build)")
+
+    def carried(r):
+        reasons = r.get("reasons") if isinstance(r.get("reasons"), dict) else {}
+        return (f"{n(r, 'changed')} of {n(r, 'carried')} carried-over rows changed by today's listing rules: "
+                + (", ".join(f"{k} {v}" for k, v in reasons.items()) or "none")
+                + ("" if r.get("judged", True) else " (not judged again: the rules are those of the published snapshot)"))
+
+    for name, total, count, detail in (("line_outliers", "judged", "rows", line), ("aisle_units", "size_field_rows", "flagged", aisle),
+                                       ("carried_rejudged", "carried", "changed", carried)):
+        rec, mx = stats.get(name), cfg.get(name + "_max")
+        if not isinstance(rec, dict) or not isinstance(rec.get(total), (int, float)) or not rec[total] \
+                or not isinstance(rec.get(count), (int, float)):
             out[name] = _gate(True, None, mx, "not measured: no rows to judge, or a candidate built before 2026-12-22")
             continue
         share = round(rec[count] / rec[total], 5)
@@ -807,7 +821,9 @@ def check(wm=None):
     gates["size_parse"] = gate_size_parse(rows, cfg.get("size_parse_min"))
     gates["unit_outliers"], extras["unit_outliers"] = gate_unit_outliers(rows, cfg, stats)
     gates.update(gates_oddities(cfg, stats))
-    extras["line_outliers"] = list(((stats or {}).get("line_outliers") or {}).get("examples") or [])[:25]
+    lo = (stats or {}).get("line_outliers")
+    ex = lo.get("examples") if isinstance(lo, dict) else None
+    extras["line_outliers"] = ex[:25] if isinstance(ex, list) else []
     rules = {"consumable": (config.get("consumable_rules") or {}).get("max_price"), "durable": (config.get("durable_rules") or {}).get("max_price"),
              "consumable_depts": {d["name"] for d in config["departments"] if d.get("consumable")}, "exclude_paths": config.get("exclude_path_keywords") or []}
     vs, extras["drift"], extras["unstable"] = gates_vs_previous(rows, stats, prev, prev_stats, cfg, rules)
@@ -1049,7 +1065,8 @@ def _report(state, stats, g):
         L += [f"- {o['id']} {o['name']}: {o['unit_price']}/{o['unit']} vs median {o['median']} (x{o['ratio']}), cat {o['cat']}" for o in ex["unit_outliers"]]
     if ex.get("line_outliers"):
         L += ["", f"## Far above the other listings of their own line (first {len(ex['line_outliers'])})"]
-        L += [f"- {o['id']} {o['name']}: ${o['price']} as pack {o['pack']} vs ${o['line']} on its line -> {o['action']}" for o in ex["line_outliers"]]
+        L += [f"- {o.get('id')} {o.get('name')}: ${o.get('price')} as pack {o.get('pack')} vs ${o.get('line')} on its line -> {o.get('action')}"
+              for o in ex["line_outliers"] if isinstance(o, dict)]
     if ex.get("unstable"):
         L += ["", "## Category count changes over tolerance"]
         for u in ex["unstable"]:

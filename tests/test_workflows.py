@@ -81,7 +81,7 @@ class Workflows(unittest.TestCase):
     def test_the_watch_runs_daily_and_weekly_with_no_ai_and_keepalive_backs_it_up(self):
         d, on = _load("watch.yml")
         text = (REPO / ".github/workflows/watch.yml").read_text()
-        self.assertEqual([c["cron"] for c in on["schedule"]], ["38 9 * * *", "52 10 * * 1"])
+        self.assertEqual([c["cron"] for c in on["schedule"]], ["38 3,9,15,21 * * *", "52 10 * * 1"])
         self.assertIn("github.event.schedule == '52 10 * * 1'", text)
         for word in ("ANTHROPIC", "CLAUDE_", "secrets."):
             self.assertNotIn(word, text, "a plain check: no key, no AI, it costs nothing")

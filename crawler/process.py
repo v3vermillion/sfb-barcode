@@ -192,15 +192,15 @@ def build():
     # a listing priced far above the item's own in-stock siblings (the other flavours of one product line) is a stale
     # listing, withheld and valued from a sibling below; after pack resolution, so a case the name supports stays a case
     valuation.withhold_sibling_outliers(rows.values())
-    # then a listing Walmart no longer sells, far above the other listings of its own line per unit: read as the pack its
-    # name states, flagged as a likely multipack, or withheld when the name reads as one unit (2026-12-22)
-    line_stats = valuation.apply_line_outliers(rows.values(), consumable_depts)
     valuation.withhold_kind_outliers(rows.values())        # then far above the same kind of item (the broader family)
     raw_share, unit_priced, outliers = unit_outlier_stats(rows.values(), group_min)
     for o in outliers:
         r = rows[o["id"]]
         r["unit_price"] = None
         r["flags"].append("unit_price_suspect")
+    # last, once every size and per-unit price is final: a listing Walmart no longer sells, far above the other listings
+    # of the same product per unit, whose name reads as one unit, is withheld; the rest it finds is counted (2026-12-22)
+    line_stats = valuation.apply_line_outliers(rows.values(), consumable_depts)
     unit_outliers_raw = {"share": raw_share, "unit_priced_rows": unit_priced, "count": len(outliers),
                          "examples": outliers[:25], "before_pack_resolution": {"share": before_share, "count": len(before)},
                          "pack_resolved": resolved, "scope": "consumable departments (no per-unit price elsewhere)"}
@@ -290,7 +290,11 @@ def rejudge_carried(r, dept, cfg):
     unit = r["online_price"] if "store_price" in fl and isinstance(r.get("online_price"), (int, float)) and r["online_price"] > 0 else r["price"]
     # the listing's size field is not carried, so "food_without_upc_or_size" is never re-judged ("size": True)
     name = r.get("listed_name") or r.get("name")       # what Walmart called it, not the name a placeholder was given
-    item = {"name": name, "brandName": r.get("brand"), "categoryPath": r.get("path"), "upc": r.get("upc"),
+    # normalize() judged the listing under the name Walmart gave it, the "(N pack)" wrapper of a bundle listing included,
+    # and only the placeholder rules on the name inside: "(2 pack) The Dodo: ... Dog Harness" is no title of a film
+    n = r.get("listing_pack") if "pack_listing" in fl else None
+    listed = f"({n} pack) {name}" if isinstance(n, int) and n > 1 else name
+    item = {"name": listed, "brandName": r.get("brand"), "categoryPath": r.get("path"), "upc": r.get("upc"),
             "salePrice": unit, "size": True}
     why = junk_reason(item, dept["name"], cfg, dept.get("consumable", True), price=unit)
     if why:
@@ -316,7 +320,13 @@ AISLE_VOLUME_MAX = 0.05    # ... by weight, when no more than this share of them
 # crusts, lemon juice among Indian foods); "Drink Mix" and "Tea Bags" are powders and leaves
 LIQUID_RX = re.compile(r"\b(?:fl|fluid|liquid|juices?|shampoos?|conditioners?|lotions?|body\s+wash|dressings?|vinaigrettes?|"
                        r"vinegars?|syrups?|sauces?|salsas?|marinades?|broths?|sprays?|mists?|serums?|waters?|sodas?|"
-                       r"cold\s+brew|(?:energy|sports)\s+drinks?)\b", re.I)
+                       r"cold[\s-]*brew(?:ed)?|drinks?(?!\s+mix)|shakes?|creamers?|concentrates?|soup\s+base|enhancers?|mio|"
+                       r"mouthwash|rinses?|cleaners?|(?:vegetable|cooking|essential|lip)\s+oils?|polish|drops)\b", re.I)
+SOAP_RX, BAR_RX = re.compile(r"\bsoaps?\b", re.I), re.compile(r"\bbars?\b", re.I)      # a soap that is not a bar is a liquid
+
+
+def _liquid(name):
+    return bool(LIQUID_RX.search(name) or (SOAP_RX.search(name) and not BAR_RX.search(name)))
 
 
 def _aisle_levels(r):
@@ -326,13 +336,13 @@ def _aisle_levels(r):
 
 def relabel_aisle_units(rows, consumable_depts=None):
     """Walmart's size field labels weight goods in fluid ounces ("Libby's Whole Green Beans" with size "14.5 fl oz",
-    Pop-Tarts at "28.2 fl oz", oatmeal, crackers): 934 rows in aisles sold by weight on the 2026-10-21 list, 770 of them Food. A size
+    Pop-Tarts at "28.2 fl oz", oatmeal, crackers): about 900 rows in aisles sold by weight on the 2026-10-21 list, most of them Food. A size
     in fl oz that came from the size field, never from the name, on a row whose aisle sells by weight is that many
     ounces: the aisle is the most specific Walmart path level with at least AISLE_MIN rows sized by their NAME in oz or
     fl oz, and it sells by weight when at most AISLE_VOLUME_MAX of those state a volume. The number stays (a can
     labelled 14.5 is 14.5 oz net weight), the unit becomes oz, the row is flagged `unit_by_aisle`. A name that says
-    "fl oz" is never changed, nor a name that calls the item a liquid (LIQUID_RX), nor millilitres, litres or gallons:
-    nobody writes those for a weight. Rows of `consumable_depts` only (elsewhere no per-unit price depends on it).
+    "fl oz" is never changed, nor a name that calls the item a liquid (_liquid: juice, sauce, a cold brew, a cleaner, a
+    rinse, a soap that is no bar), nor millilitres, litres or gallons: nobody writes those for a weight. Rows of `consumable_depts` only (elsewhere no per-unit price depends on it).
     Returns {"rows" (relabelled now), "flagged" (rows carrying the flag, carried-over ones included), "size_field_rows",
     "examples"}."""
     rows = [r for r in rows if consumable_depts is None or r.get("dept") in consumable_depts]
@@ -346,7 +356,7 @@ def relabel_aisle_units(rows, consumable_depts=None):
     for r in rows:
         from_field += r.get("size_src") == "size_field" and r.get("size") is not None
         flagged += "unit_by_aisle" in (r.get("flags") or ())               # relabelled by an earlier build, carried over
-        if r.get("unit") != "fl oz" or r.get("size_src") != "size_field" or LIQUID_RX.search(r.get("name") or ""):
+        if r.get("unit") != "fl oz" or r.get("size_src") != "size_field" or _liquid(r.get("name") or ""):
             continue
         for lvl in _aisle_levels(r):
             n, vol = named.get((r.get("dept"), lvl), (0, 0))
@@ -416,8 +426,7 @@ def drop_redundant_pack_listings(rows):
 
 
 NAME_NOT_PROVIDED = "(name not provided)"
-PSEUDO_BRANDS = {"", "unbranded", "online", "merchandise", "generic", "n/a", "na", "none", "no brand", "unknown", "various",
-                 "assorted", "non branded", "nonbranded", "not applicable"}
+PSEUDO_BRANDS = valuation.PSEUDO_BRANDS
 
 
 def fill_placeholder_names(rows):

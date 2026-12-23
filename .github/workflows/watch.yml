@@ -10,7 +10,7 @@ name: watch
 
 on:
   schedule:
-    - cron: "38 9 * * *"     # daily 09:38 UTC: follow-up only
+    - cron: "38 3,9,15,21 * * *"   # every six hours: follow-up only (a session the plan's usage limit cut off is started again)
     - cron: "52 10 * * 1"    # Mondays 10:52 UTC: the weekly look
   workflow_dispatch:
     inputs:

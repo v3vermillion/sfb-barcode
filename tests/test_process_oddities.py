@@ -1,7 +1,7 @@
 """Decision of 2026-12-22, the owner's five data oddities traced to their source: a carried-over row is judged by today's
 listing rules ("RAGU'" by RAGÚ at $19.49), a size Walmart's size field gives in fl oz is ounces in an aisle sold by weight
-(canned green beans), and a listing Walmart no longer sells, priced far above the other listings of its own line, is not
-shown as that item's price ("Great Value Fruit Cocktail, 30 oz" at $21.55)."""
+(canned green beans), and a listing Walmart no longer sells, priced far above the other listings of the same product, is
+not shown as that item's price ("Great Value Fruit Cocktail, 30 oz" at $21.55)."""
 import importlib, os, shutil, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -73,6 +73,23 @@ class CarriedRows(Base):
         shelf = dict(dept="Pets", path="Home Page/Pets/Dogs/Dog Food", cat="19", brand="Purina", flags=["store_price"])
         self.assertIsNone(self.judge(prev(11, "Purina Dog Chow, 44 lb", 155.0, online_price=140.0, **shelf)))
         self.assertEqual(self.judge(prev(12, "Purina Dog Chow, 44 lb", 140.0, online_price=180.0, **shelf)), "consumable_over_cap")
+
+    def test_a_bundle_listing_is_judged_under_the_name_walmart_gave_it(self):
+        # normalize() judged "(2 pack) The Dodo: ..." with its wrapper; the row carries the item inside. Judged again
+        # without the wrapper, "The Dodo: ..." read as the title of a film: 19 bundle rows left the list as "media"
+        for i, name, brand, n, price, kw in (
+                (13511966048, "The Dodo: Adjustable Blue Mesh Dog Harness - Large", "The Dodo", 2, 13.99, dict(dept="Pets", path="Home Page/Pets/Dogs/Dog Collars, Leashes & Harnesses", cat="19")),
+                (5008812250, "Star Wars: The Mandalorian The Black Series Koska Reeves Kids Toy Action Figure for Boys and Girls", "Star Wars", 2, 26.04,
+                 dict(dept="Toys", path="Home Page/Toys/Action Figures", cat="24")),
+                (15322674609, "Copper Compression PRO+ Performance Full Arm Sleeve: Compression for Tendonitis, Arthritis", "Copper Compression", 2, 14.88,
+                 dict(dept="Health and Medicine", path="Home Page/Health and Medicine/Home Health Care/Braces & Supports", cat="13"))):
+            r = prev(i, name, price, brand=brand, flags=["no_size", "pack_listing", "carried_over"], listing_pack=n, listing_price=round(price * n, 2), **kw)
+            before = dict(r, flags=list(r["flags"]))
+            self.assertIsNone(self.judge(r), name); self.assertEqual(r, before)
+            from crawler.normalize import junk_reason
+            item = {"name": name, "brandName": brand, "categoryPath": r["path"], "upc": r["upc"], "salePrice": price, "size": True}
+            self.assertEqual(junk_reason(item, r["dept"], self.cfg, self.depts[r["dept"]].get("consumable", True), price=price), "media",
+                             "the name inside the wrapper alone is what the media rule reads as a title")
 
     def test_rows_already_judged_or_outside_the_scope_are_left(self):
         named = prev(13, "(name not provided)", 4.0, brand="RAGÚ", flags=["placeholder"], listed_name="RAGU'")
@@ -152,6 +169,15 @@ class AisleUnits(Base):
         before = [dict(r) for r in (named, sauce, metric, home)]
         self.assertEqual(self.process.relabel_aisle_units(rows, {"Food"})["rows"], 0)
         self.assertEqual([named, sauce, metric, home], before)
+        # liquids the review found relabelled as weights (2026-12-22): each stays in fluid ounces
+        liquids = [self.field(20 + i, name, size=size) for i, (name, size) in enumerate((
+            ("HIGH BREW COLD-BREW COFFEE, MEXICAN VANILLA, 4 EACH", 8.0), ("Dr. Woods Baby Mild Castile Soap with Fair Trade Shea Butter-Unscented", 32.0),
+            ("Out! Litter Box Cleaner", 32.0), ("SmartMouth Clinical DDS Oral Rinse and Premium Toothpaste", 16.0), ("Memmi Noodle Soup Base", 20.0),
+            ("Mio Green Thunder (Pack of 6)", 1.62), ("nutpods Non Dairy Coffee Creamer", 25.4), ("Sour Skittles Drink 6pk", 14.0)))]
+        solids = [self.field(40 + i, name) for i, name in enumerate(("Great Value Lemonade Drink Mix", "Dial Gold Bar Soap", "Folgers Classic Roast Ground Coffee"))]
+        res = self.process.relabel_aisle_units(self.aisle() + liquids + solids, {"Food"})
+        self.assertEqual([r["unit"] for r in liquids], ["fl oz"] * len(liquids)); self.assertEqual([r["flags"] for r in liquids], [[]] * len(liquids))
+        self.assertEqual([r["unit"] for r in solids], ["oz"] * 3, "a drink mix, a bar of soap and ground coffee are weights"); self.assertEqual(res["rows"], 3)
         # an aisle where more than 5% of the names state a volume does not say "weight" (soup, sauces, canned milk)
         beans = self.field(5, "Libby's Whole Green Beans")
         self.assertEqual(self.process.relabel_aisle_units(self.aisle(60, volume=6) + [beans], {"Food"})["rows"], 0)
@@ -196,8 +222,9 @@ class Build(Base):
         self.assertTrue(r["price_withheld"]); self.assertEqual(r["price"], 21.55); self.assertIn("price_withheld", r["flags"])
         self.assertTrue(2.0 <= r["equiv"]["price"] <= 4.0, "valued from the cans of its line: the 30 oz can is $2.78")
         self.assertTrue(all(not rows[c["id"]].get("price_withheld") for c in cocktail))
-        self.assertEqual({k: stats["line_outliers"][k] for k in ("rows", "withheld", "pack_resolved", "suspect", "current_left")},
-                         {"rows": 1, "withheld": 1, "pack_resolved": 0, "suspect": 0, "current_left": 0})
+        self.assertEqual({k: stats["line_outliers"][k] for k in ("judged", "rows", "withheld", "left")},
+                         {"judged": 59, "rows": 1, "withheld": 1, "left": {"current": 0, "several_units": 0, "unconfirmed": 0}})
+        # judged: the 55 cans of beans and four of the five fruit cocktails (the 14.5 oz can has two references in reach)
         self.assertEqual(stats["line_outliers"]["examples"][0]["id"], 663086260)
 
         r = rows[26923478]                                    # the brand alone: barcode only, out of typed search
