@@ -35,7 +35,13 @@ PACK = [
     re.compile(r"\((\d+)\s*(?:-\s*)?(?:pack|pk|count|ct)\)", re.I),
     re.compile(r"(?<![\w.])(\d+)\s*-?\s*(?:pack|pk|packs)\b", re.I),
     re.compile(r"\b(?:pack|case|box|set)\s+of\s+(\d+)\b", re.I),
+    # a count in parentheses before the size of the containers it counts: "(12) 3.5 oz. Trays", "- (24) 5.5 oz. Cans",
+    # "(5) 10-Oz Bags" (2026-12-23, issue #77: read as one tray at the price of twelve). Only before a plural container:
+    # "Foundation Shade (6) 1 OZ" is a shade, "Spray (2014) 3.4 oz" a year
+    re.compile(r"\((\d{1,3})\)\s*\d+(?:\.\d+)?\s*-?\s*" + _UNIT_RX + r"\.?\s+(?:[a-z-]+\s+){0,2}(?:cans|trays|pouches|bags|"
+               r"bottles|canisters|packs|tubs|boxes|jars|cartons|tubes|bars|packets|sticks)\b", re.I),
 ]
+COUNT_BEFORE_SIZE = PACK[-1]
 COUNT = re.compile(r"(?<![\w.])(\d+)\s*-?\s*(?:count|ct|cnt)\b\.?", re.I)
 # extended counts, used only when neither the name nor the size field states a weight or volume:
 # "20 Tea Bags", "12 Bars", "40 K-Cup Pods", "100 Each", "42 pc", "18 Packets", "24 Stems"
@@ -348,6 +354,8 @@ def pack_options(text: str):
     one box; "KIND 1.4oz, 12 Count" is twelve bars); process.build() picks the reading that agrees with the category's
     unambiguous rows when the default reading is more than 10x off them."""
     t = (text or "").replace("\u00d7", "x")
+    # a fraction of a unit is a size, as parse_quantity reads it: "3/4 fl oz" is no pack of three 4 fl oz (2026-12-23)
+    t = FRACTION.sub(lambda m: _fraction(m), VULGAR.sub(_vulgar, t))
     found, wrapper = set(), None
     w = WRAPPER.match(t)
     if w and 0 < int(w.group(1)) <= PACK_MAX:

@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from . import classify, store, valuation
+from . import normalize as normalize_rules
 from .normalize import junk_reason, normalize, pack_listing, parse_quantity, to_base
 
 BUILD = store.ROOT / "build"
@@ -225,6 +226,7 @@ def build():
                 rejudged[why] += 1
                 continue
             rejudged["placeholder"] += not was_placeholder and "placeholder" in (r.get("flags") or ())
+            rejudged["pack_reread"] += bool(rejudge and reread_stated_pack(r))
             if "carried_over" not in r.setdefault("flags", []):
                 r["flags"].append("carried_over")          # once, however many builds carry the row
             rows[iid] = r; carried += 1
@@ -292,6 +294,9 @@ def build():
     # per-unit price and flag the row so the app shows nothing misleading and identify.py never uses it as a basis
     before_share, _, before = unit_outlier_stats(rows.values(), group_min)
     resolved = resolve_packs(rows.values(), group_min)
+    # a bundle's unit whose name states the bundle's own count ("(12 pack) ... (Pack of 12)") is one piece when its price
+    # says so (2026-12-23); after pack resolution, so its medians are the corrected ones
+    restated = settle_pack_listings(rows.values(), group_min)
     # a listing priced far above the item's own in-stock siblings (the other flavours of one product line) is a stale
     # listing, withheld and valued from a sibling below; after pack resolution, so a case the name supports stays a case
     valuation.withhold_sibling_outliers(rows.values())
@@ -306,7 +311,7 @@ def build():
     line_stats = valuation.apply_line_outliers(rows.values(), consumable_depts)
     unit_outliers_raw = {"share": raw_share, "unit_priced_rows": unit_priced, "count": len(outliers),
                          "examples": outliers[:25], "before_pack_resolution": {"share": before_share, "count": len(before)},
-                         "pack_resolved": resolved, "scope": "consumable departments (no per-unit price elsewhere)"}
+                         "pack_resolved": resolved, "pack_restated": restated, "scope": "consumable departments (no per-unit price elsewhere)"}
 
     # one primary row per UPC (barcode lookups): prefer current, a believable price, in stock, normal price, then the
     # lowest price (a single unit, not a case listed under the same barcode: Similac Advance 12.4 oz at $21.97, not
@@ -359,7 +364,7 @@ def build():
                      "shares": unlisted["shares"], "refused": unlisted["refused"], "line_priced": family_unlisted,
                      "in_list": sum(1 for r in rows.values() if "unlisted" in r["flags"]),
                      "in_list_by_department": dict(Counter(r.get("dept") for r in rows.values() if "unlisted" in r["flags"]))},
-        "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k != "placeholder"), "judged": rejudge,
+        "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k not in IN_PLACE), "judged": rejudge,
                              "changed": sum(rejudged.values()), "reasons": {k: v for k, v in sorted(rejudged.items()) if v}},
         "placeholders": {"count": sum(1 for r in rows.values() if "placeholder" in r["flags"]), "names_filled": names_filled,
                          "examples": [{"id": r["id"], "upc": r.get("upc"), "name": r["name"], "listed_name": r.get("listed_name"),
@@ -436,6 +441,76 @@ def rejudge_carried(r, dept, cfg):
         r["flags"] = list(fl) + ["placeholder"]
         r["unit_price"] = None                 # a placeholder has no per-unit price (normalize)
     return None
+
+
+IN_PLACE = ("placeholder", "pack_reread")      # what re-judging changes on a carried row that stays in the list
+
+
+def reread_stated_pack(r):
+    """A carried-over row whose name states a count before the size of its containers ("(12) 3.5 oz. Trays",
+    normalize.COUNT_BEFORE_SIZE), read as one container before that rule: the pack today's rule reads, in place. Only
+    a row sized by its name that the build never re-read (no `pack_resolved`) and whose price is shown; its per-unit
+    price follows and is judged again by the outlier pass. True when the row changed."""
+    fl = r.get("flags") or []
+    name = r.get("name") or ""
+    if ((r.get("pack") or 1) != 1 or r.get("size") is None or r.get("size_src") != "name" or "pack_resolved" in fl
+            or "price_withheld" in fl or r.get("price_withheld") or not normalize_rules.COUNT_BEFORE_SIZE.search(name)):
+        return False
+    size, unit, pack = parse_quantity(name, extended=False)
+    if not pack or pack <= 1 or size != r["size"] or unit != r.get("unit"):
+        return False
+    r["pack"] = pack
+    _reprice_unit(r)
+    return True
+
+
+def _reprice_unit(r):
+    """The per-unit price of a row whose pack was just re-read, for a row that has one or lost it as an outlier under
+    the old reading (`unit_price_suspect`: the build's outlier pass judges the new one)."""
+    fl = r.get("flags") or []
+    base, price = r.get("base_qty"), r.get("price")
+    if not base or not isinstance(price, (int, float)) or not (isinstance(r.get("unit_price"), (int, float)) or "unit_price_suspect" in fl):
+        return
+    r["unit_price"] = round(price / (base * (r.get("pack") or 1)), 4)
+    r["flags"] = [f for f in fl if f != "unit_price_suspect"]
+
+
+RESTATED_BAND = 3          # the pack reading this far below comparable rows, the one-piece reading within it
+
+
+def settle_pack_listings(rows, group_min=50):
+    """Walmart's "(N pack)" wrapper sometimes only repeats the count the name states itself: "(12 pack) Halo ... 5.5-Ounce
+    Can (Pack of 12)" at $31.68 is twelve cans, not twelve packs of twelve. normalize() prices the row at 1/N and reads
+    the name's own pack, so such a row said "pack of 12" at the price of one can ($2.64, 4 cents an ounce); no name
+    tells the two apart ("(4 pack) GoGo squeeZ ... 3.2 oz, 4 Pack" at $8.71 is four 4-packs), the price does. A unit
+    of a bundle (flag pack_listing) whose own pack P divides N is one piece (pack 1, flag `pack_resolved`) when its
+    per-unit price as a pack of P is more than RESTATED_BAND times below the median of comparable rows
+    (qa.unit_price_medians, the groups resolve_packs uses) and as one piece within RESTATED_BAND times of it. The price
+    is not changed: it is the bundle's divided by N either way. Rows without a size, without a per-unit price or with
+    a withheld price are left. Returns how many rows changed."""
+    from .qa import unit_price_medians
+    rows = list(rows)
+    lookup = unit_price_medians(rows, group_min)
+    changed = 0
+    for r in rows:
+        fl = r.get("flags") or []
+        n, p, base, price = r.get("listing_pack"), r.get("pack"), r.get("base_qty"), r.get("price")
+        if ("pack_listing" not in fl or isinstance(n, bool) or not isinstance(n, int) or not isinstance(p, int) or p <= 1
+                or n % p or not base or not isinstance(price, (int, float)) or price <= 0
+                or "price_withheld" in fl or r.get("price_withheld")
+                or not (isinstance(r.get("unit_price"), (int, float)) or "unit_price_suspect" in fl)):
+            continue
+        m = lookup(r)[0]
+        if not m:
+            continue
+        as_pack, as_one = price / (base * p), price / base
+        if as_pack < m / RESTATED_BAND and m / RESTATED_BAND <= as_one <= m * RESTATED_BAND:
+            r["pack"] = 1
+            _reprice_unit(r)
+            if "pack_resolved" not in r["flags"]:
+                r["flags"].append("pack_resolved")
+            changed += 1
+    return changed
 
 
 AISLE_MIN = 50             # name-sized rows before an aisle says how its goods are measured
