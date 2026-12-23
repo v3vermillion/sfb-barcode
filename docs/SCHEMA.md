@@ -45,7 +45,7 @@ return at all is not kept, and none is kept in a department where more than `max
 back that way in one crawl; `stats.json` `unlisted`: `kept`, `expired`, `reasons`, `departments`, `shares` (per department
 crawled: the share of the rows Walmart had priced that came back so), `refused` (departments past `max_share`), `line_priced`,
 `in_list`, `in_list_by_department`), `pack_resolved` (the
-pack is another count the name states, chosen because the default reading was far from the aisle's per-unit price:
+pack is another count the name states, chosen because the default reading was far from the aisle's per-unit price, or one piece of a bundle listing whose wrapper only repeated the name's own count, `settle_pack_listings`, 2026-12-23:
 process.resolve_packs), `unit_by_aisle` (Walmart's size field said fl oz in an aisle whose named sizes are weights: `unit` is oz),
 `unit_price_suspect` (per-unit price more than 10x off comparable items; dropped), `placeholder` (name identifies no
 product: barcode lookup only, never in typed search, not in the size-parse rate), `discontinued` (Walmart marks it so),

@@ -197,7 +197,9 @@ PLACEHOLDER_RX = re.compile(
     r"^\W*(?:merchandise|item|items|product|products|sample|n/?a|unknown|"
     r"misc(?:ellaneous)?|general\s+merchandise|new\s+item|not\s+for\s+sale|assorted|"
     r"various|default|cosmetic|cosmetics|pet\s+food|food|grocery|show|-|\.|discontinued(?:\s+item)?"
-    r"(?:\s+by\s+(?:supplier|manufacturer|vendor))?|discontinued\s+by\s+\w+)\W*$|"
+    r"(?:\s+by\s+(?:supplier|manufacturer|vendor))?|discontinued\s+by\s+\w+|"
+    # "Discontinued Per Vendor's Request", "discontinued per vendor, 1/21/16": the whole name (2026-12-23, issue #77)
+    r"discontinued\s+per\s+(?:supplier|manufacturer|vendor)(?:'?s)?(?:\s+request)?(?:\W+\d{1,2}/\d{1,2}(?:/\d{2,4})?)?)\W*$|"
     r"\bnot\s+for\s+(?:sale|resale)\b(?!\s+in\b)|^\W*\*+[^*]*\*+\s*\w+\s*$|"
     r"^\W*shop\s+[\w-]+(?:\s+[\w-]+){0,3}\s+(?:nutrition|products|brand)\s*$|"
     r"\bmerchandise\s*$|^\d+\s*pc\s*\d+\s*pk\b|\b\d+\s*pc\b.*\b(?:tray|assortment)\b|"
@@ -906,7 +908,11 @@ AUTO_PART_RX = re.compile(
     r"brake\s+(?:pads?|rotors?|calipers?|shoes)|alternators?|radiators?|catalytic\s+converters?|spark\s+plugs?|ignition\s+coils?|"
     r"control\s+arms?|tie\s+rod\s+ends?|wheel\s+bearings?|shock\s+absorbers?|strut\s+assembl(?:y|ies)|fuel\s+pumps?|"
     r"water\s+pumps?\s+(?:for|fits?)|serpentine\s+belts?|timing\s+belts?|wiper\s+blades?|oil\s+filters?\s+(?:for|fits?)|"
-    r"exhaust\s+manifolds?|fender\s+liners?|side\s+mirrors?\s+(?:for|fits?)|hubcaps?|lug\s+nuts?)\b", re.I)
+    r"exhaust\s+manifolds?|fender\s+liners?|side\s+mirrors?\s+(?:for|fits?)|hubcaps?|lug\s+(?:nuts?|bolts?)|"
+    r"engine\s+water\s+pumps?)\b|"
+    # Walmart's own fitment clause on parts catalogue listings: "Rein Cooling Hose Fits select: 2011-2013 BMW X5" filed
+    # under Pets/Horses (2026-12-23, issue #77; 420 rows of the published list, 313 of them in Toys)
+    r"\bfits\s+select\s*:", re.I)
 AUTO_PART_EXEMPT_RX = re.compile(r"\b(?:die-?cast|diecast|1:\d+|toy|rc|remote\s+control|lego|hot\s+wheels|matchbox|t-shirt|tee|"
                                  r"poster|decal|sticker|keychain|key\s+chain|air\s+freshener|plush|puzzle|book|hoodie|blanket|"
                                  r"ride-?on|power\s+wheels|bike|bicycle|stroller|wagon|scooter)\b", re.I)
