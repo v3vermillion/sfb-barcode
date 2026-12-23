@@ -503,7 +503,7 @@ test("a deploy brings an object that already holds rows to the new shape in plac
   run("INSERT INTO votes VALUES (?, ?, ?, 'Great Value Corn', ?)", KIRKLAND, tag(1), CORN, T0 - 3000);      // no answer yet
   run("INSERT INTO answers VALUES (?, 'equiv', ?, 1, ?)", CLANCYS, JSON.stringify(equiv), T0 - 2000);
   run("INSERT INTO spread VALUES (?, 'equiv', ?, ?)", CLANCYS, JSON.stringify({ gtin: CLANCYS, kind: "equiv", src: "usda", name: "Baked Potato Crisps", est: 189 }), T0 - 2000);
-  for (const [k, v] of [["version", "4"], ["gen", "1"], ["seq", "1"], ["pruned", "2026-12-22"]]) run("INSERT INTO meta VALUES (?, ?)", k, v);
+  for (const [k, v] of [["version", "4"], ["gen", "1"], ["seq", "1"], ["swept", "1"], ["graced", String(T0 - 60000)], ["pruned", "2026-12-22"]]) run("INSERT INTO meta VALUES (?, ?)", k, v);
   run("INSERT INTO calls VALUES ('2026-12-22T14', 7)");
   const before = Object.fromEntries(["unknown", "answers", "spread", "calls"].map((t) => [t, storage.db.prepare(`SELECT * FROM ${t}`).all().map((r) => ({ ...r }))]));
   const tables = () => storage.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
