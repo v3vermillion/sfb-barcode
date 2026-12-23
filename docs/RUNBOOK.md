@@ -84,7 +84,7 @@ Generate new pair → upload public key on walmart.io (key version increments) �
 Required repository secrets (Settings → Secrets and variables → Actions):
 - WM_PRIVATE_KEY — full PEM from the password manager
 - WM_CONSUMER_ID — Prod Consumer ID
-- ANTHROPIC_API_KEY — used only by the sample review before a publish (console.anthropic.com → API keys): up to 600 rows in
+- ANTHROPIC_API_KEY — not used since 2026-12-23: `sample_review.required` is false in `data/gates.json` (no money is spent on API credits; docs/DECISIONS.md that date), so the lines below describe the review only as it runs when that is set to true again. It was used only by the sample review before a publish (console.anthropic.com → API keys): up to 600 rows in
   calls of 300, drawn (`sample_review.new_rows_only`) from the rows the last reviewed snapshot did not have, since a refresh
   changes prices, not rows a reviewer already judged; fewer than `min_new_rows` (50) new rows means no review and no spend
   (the gate says so). A snapshot approved by hand or published under the grace was not reviewed, so the next candidate is
