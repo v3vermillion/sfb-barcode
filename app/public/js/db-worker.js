@@ -101,7 +101,9 @@ async function openShard(sh, cache) {
     if (pad8(r.o) + N * 9 <= cols.byteLength) { S.flags2 = r.arr(Uint8Array, N); S.valueBasis = r.arr(Uint32Array, N); S.rawPrice = r.arr(Uint32Array, N); }
     else { S.flags2 = new Uint8Array(N); S.valueBasis = new Uint32Array(N).fill(NO_RANK); S.rawPrice = new Uint32Array(N); }
     // 2026-10-19 appended the count of a "(N pack)" bundle listing; a pack without it derives N from the two prices
-    S.listingPack = pad8(r.o) + N * 2 <= cols.byteLength ? r.arr(Uint16Array, N) : null; }
+    S.listingPack = pad8(r.o) + N * 2 <= cols.byteLength ? r.arr(Uint16Array, N) : null;
+    // 2026-12-23 appended the day of a row's own price (a row Walmart no longer prices itself); 0 or no column: none
+    S.pricedDay = S.listingPack && pad8(r.o) + N * 2 <= cols.byteLength ? r.arr(Uint16Array, N) : null; }
   S.strings = strings.map((buf) => { const r = new Reader(buf); r.magic("SFBS"); const count = r.u32(), first = r.u32(); const offs = r.arr(Uint32Array, count + 1); const bytes = r.bytes(offs[count]); return { first, count, offs, bytes }; });
   { const r = new Reader(upc); r.magic("SFBU"); const M = r.u32(); S.upcKeys = r.arr(Float64Array, M); S.upcRanks = r.arr(Uint32Array, M); }
   { const r = new Reader(tokens); r.magic("SFBT"); const T = r.u32(), pbytes = r.u32(); const dictOff = r.arr(Uint32Array, T + 1); const dictBytes = r.bytes(dictOff[T]);
@@ -222,6 +224,7 @@ function itemOf(S, rank, withBasis = true) {
     packListing, listingCents, listingPack, pieces: piecesOf(S, rank, txt.slice(sep + 1)),
     valueBasis: withheld && withBasis && basisRank !== NO_RANK && basisRank !== rank ? itemOf(S, basisRank, false) : null,
     retired: !!(flags & F.RETIRED), noSize: !!(flags & F.NO_SIZE), promo: !!(flags & F.PROMO), carried: !!(flags & F.CARRIED),
+    pricedOn: S.pricedDay && S.pricedDay[rank] ? new Date(Date.UTC(2020, 0, 1) + S.pricedDay[rank] * 86400000).toISOString().slice(0, 10) : null,
     storeBrand: !!(flags & F.STORE_BRAND), primary: !!(flags & F.PRIMARY), sizeConflict: !!(flags & F.SIZE_CONFLICT), unavailable: !!(flags & F.UNAVAILABLE),
   };
 }

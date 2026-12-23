@@ -17,6 +17,8 @@
 //   cols.bin     "SFBC" u32 N | price u32[N] cents | size f32[N] | pack u16[N] | unit u8[N] | basis u8[N] | flags u8[N] | cat u8[N] | id f64[N] | upc f64[N]
 //                | flags2 u8[N] | valueBasis u32[N] (local rank, 0xFFFFFFFF = none) | rawPrice u32[N] cents (0 = not withheld)
 //                | listingPack u16[N] (the N of a "(N pack)" bundle listing, 0 otherwise; trailing, a pack without it derives N)
+//                | pricedDay u16[N] (the day of the row's own price as days since 2020-01-01, 0 = the list's or its shard's
+//                  carried date; trailing, 2026-12-23: a row Walmart returned without a price of its own, flag unlisted)
 //                price is what the app shows: Walmart's price, or for a withheld price (flags2 PRICE_WITHHELD) its
 //                equivalent value, with Walmart's own price in rawPrice; flags2 bits: 1 placeholder (barcode lookup only,
 //                never in the token index), 2 price withheld, 4 discontinued, bits 3-4 value confidence (0 rough .. 3 high),
@@ -35,6 +37,7 @@
 // The manifest also dates the prices: `priceDate` is the list's own date, and a shard whose rows were carried over from an
 // earlier list (flags CARRIED: their department was not crawled in this run) states `carried: { date, items, depts }`, the
 // day those rows were last priced (section 2); a shard without it, or an older pack, leaves the app to its undated wording.
+// A row Walmart no longer prices itself (crawler/process.py `unlisted`) carries its own day in the pricedDay column instead.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -159,7 +162,9 @@ for await (const r of jsonlGz(path.join(pubDir, srcManifest.file || "items.jsonl
     flags2: bits2, rawPrice: withheld ? Math.round(Number(r.price) * 100) : packListing ? Math.round(Number(r.listing_price) * 100) : 0,
     listingPack: packListing ? Math.min(0xFFFF, Math.round(Number(r.listing_pack))) : 0, valueBasisId: withheld && r.equiv.basis_id != null ? Number(r.equiv.basis_id) : null,
     unit: UNIT[r.unit] || 0, unitName: r.unit || null, pack: Math.min(65535, Number(r.pack) || 1), basis: r.basis === "lb" ? 1 : 0,
-    cat: Number(r.cat) || 0, flags: bits, score, dept: r.dept || "Other",
+    cat: Number(r.cat) || 0, flags: bits, score, dept: r.dept || "Other", unlisted: flags.includes("unlisted"),
+    // the day of an unlisted row's price: Walmart's last own price, or the store's shelf price when that is what shows and is newer
+    priced: !flags.includes("unlisted") ? null : flags.includes("store_price") && String(r.store_checked || "").slice(0, 10) > String(r.priced || "") ? r.store_checked : r.priced,
   });
 }
 log(`${items.length.toLocaleString()} items parsed`);
@@ -178,11 +183,27 @@ const slug = (s) => String(s).toLowerCase().replace(/&/g, "and").replace(/[^a-z0
 // a day after the list's own: the pack then states no date and the app keeps its undated wording.
 const LIST_DATE = (srcStats.built || srcManifest.published || "").slice(0, 10);
 const dayOf = (s) => { const d = String(s || "").slice(0, 10); return /^\d{4}-\d\d-\d\d$/.test(d) ? d : null; };
+// The day of an unlisted row's own price (`priced`), as days since 2020-01-01 for the pricedDay column; 0 when the row
+// states none, or a day after the list's own (never a date from the future).
+const DAY0 = Date.UTC(2020, 0, 1);
+function dayNumber(s) {
+  const d = dayOf(s);
+  if (!d || (LIST_DATE && d > LIST_DATE)) return 0;
+  const n = Math.round((Date.parse(`${d}T00:00:00Z`) - DAY0) / 86400000);
+  return n > 0 && n < 65536 ? n : 0;
+}
+for (const it of items) {
+  it.pricedDay = it.priced ? dayNumber(it.priced) : 0;
+  // priced on the list's own day (its line's in-stock members gave it today's price in this build, crawler/process.py):
+  // an ordinary row of this list, with the list's date and no note
+  if (it.unlisted && LIST_DATE && dayOf(it.priced) === LIST_DATE) { it.pricedDay = 0; it.flags &= ~F.CARRIED; it.unlisted = false; }
+}
 function carriedDate(dept) {
   const e = srcManifest.departments?.[dept];
   const d = dayOf(e && typeof e === "object" ? e.crawled : null) || dayOf(srcManifest.full_published);
   return d && (!LIST_DATE || d <= LIST_DATE) ? d : null;
 }
+const ownDate = (it) => it.unlisted;      // an unlisted row states its own day (or none): its department's date is not its date
 const groups = new Map();
 const groupOf = (name, dept) => {
   let g = groups.get(name);
@@ -193,7 +214,7 @@ for (const it of items) groupOf(SHARD_OF[it.dept] || it.dept, it.dept).items.pus
 // A shard states ONE date for its carried-over rows. A small department that rides along in another's shard (SHARD_OF)
 // therefore gets a shard of its own in the one case where both were carried over from different lists.
 for (const [name, g] of [...groups]) {
-  const dates = new Set(g.items.filter((it) => it.flags & F.CARRIED).map((it) => carriedDate(it.dept)));
+  const dates = new Set(g.items.filter((it) => it.flags & F.CARRIED && !ownDate(it)).map((it) => carriedDate(it.dept)));
   if (dates.size < 2) continue;
   groups.delete(name);
   for (const it of g.items) groupOf(it.dept, it.dept).items.push(it);
@@ -271,14 +292,15 @@ function writeShard(sh, si) {
     const price = new Uint32Array(n), size = new Float32Array(n), pack = new Uint16Array(n), unit = new Uint8Array(n),
       basis = new Uint8Array(n), flags = new Uint8Array(n), cat = new Uint8Array(n), id = new Float64Array(n), upc = new Float64Array(n);
     const flags2 = new Uint8Array(n), valueBasis = new Uint32Array(n).fill(NO_RANK), rawPrice = new Uint32Array(n), listingPack = new Uint16Array(n);
+    const pricedDay = new Uint16Array(n);
     for (let i = 0; i < n; i++) {
       const it = its[i];
       price[i] = it.price; size[i] = it.size; pack[i] = it.pack; unit[i] = it.unit; basis[i] = it.basis; flags[i] = it.flags; cat[i] = it.cat; id[i] = it.id; upc[i] = it.upc;
-      flags2[i] = it.flags2; rawPrice[i] = Math.min(0xFFFFFFFF, it.rawPrice); listingPack[i] = it.listingPack || 0;
+      flags2[i] = it.flags2; rawPrice[i] = Math.min(0xFFFFFFFF, it.rawPrice); listingPack[i] = it.listingPack || 0; pricedDay[i] = it.pricedDay || 0;
       const w = it.valueBasisId != null ? where.get(it.valueBasisId) : null;
       if (w && w[0] === si) valueBasis[i] = w[1];               // a basis in another shard is shown without its card
     }
-    files.cols = writeFile("cols.bin", concatAligned([header("SFBC", n), ...[price, size, pack, unit, basis, flags, cat, id, upc, flags2, valueBasis, rawPrice, listingPack].map((a) => Buffer.from(a.buffer))]));
+    files.cols = writeFile("cols.bin", concatAligned([header("SFBC", n), ...[price, size, pack, unit, basis, flags, cat, id, upc, flags2, valueBasis, rawPrice, listingPack, pricedDay].map((a) => Buffer.from(a.buffer))]));
   }
   { // names, in parts of at most ~40 MB raw
     const SHARD_BYTES = 40 * 1048576;
@@ -331,10 +353,11 @@ function writeShard(sh, si) {
   }
   const gz = [files.cols, ...files.strings, files.upc, files.tokens].reduce((a, f) => a + f.gzBytes, 0);
   // the rows carried over from an earlier list, and the day they were last priced (one date per shard, see section 2)
-  const old = its.filter((it) => it.flags & F.CARRIED);
+  const old = its.filter((it) => it.flags & F.CARRIED && !ownDate(it));
+  const unlisted = its.filter((it) => it.pricedDay > 0).length;
   const oldDate = old.length ? carriedDate(old[0].dept) : null;
   const carried = oldDate ? { carried: { date: oldDate, items: old.length, depts: [...new Set(old.map((it) => it.dept))] } } : {};
-  log(`shard ${sh.id} (${sh.tier}): ${n.toLocaleString()} items, ${T.toLocaleString()} words, ${(gz / 1048576).toFixed(1)} MB${oldDate ? `, ${old.length.toLocaleString()} carried over from ${oldDate}` : ""}`);
+  log(`shard ${sh.id} (${sh.tier}): ${n.toLocaleString()} items, ${T.toLocaleString()} words, ${(gz / 1048576).toFixed(1)} MB${oldDate ? `, ${old.length.toLocaleString()} carried over from ${oldDate}` : ""}${unlisted ? `, ${unlisted.toLocaleString()} at their last Walmart price` : ""}`);
   return { id: sh.id, name: sh.name, tier: sh.tier, depts: sh.depts, items: n, upcs, tokens: T, postings, gzBytes: gz, ...carried, files };
 }
 const shardMeta = shards.map(writeShard);

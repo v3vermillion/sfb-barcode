@@ -6,6 +6,7 @@
 - Merges with the published snapshot for departments not in this run (weekly core refresh
   keeps last month's non-core items) so the snapshot is always complete.
 - Promo prices (clearance/flash/limited deals) keep the last normal price when one is known.
+- A published row Walmart returns again without a price of its own keeps its last Walmart price, dated (`unlisted`).
 - Picks one primary row per UPC for barcode lookups.
 Output: store/build/candidate/{items.jsonl.gz, stats.json}
 """
@@ -26,7 +27,56 @@ def latest_run():
     return state
 
 
-_SHARED = ("path", "dept", "unit", "base_unit", "stock", "offer", "size_src", "basis", "cat", "store_stock")
+_SHARED = ("path", "dept", "unit", "base_unit", "stock", "offer", "size_src", "basis", "cat", "store_stock", "priced")
+
+# A listing the crawl returned without a price of Walmart's own: no price at all, or only another seller's. A published
+# row that comes back like this is not a row Walmart dropped from its catalog, and donors hand in exactly this stock,
+# so it keeps its last Walmart price with the day of that price (flag `unlisted`, field `priced`) for
+# `unlisted_rule.keep_days` of data/categories.json (2026-12-23). A row the crawl did not return at all, and a row
+# today's rules reject for any other reason, leave the list as before. So do the rows of a department where more than
+# `max_share` of the published rows Walmart had priced come back like this in one crawl (departments of `min_rows` such
+# rows or more): that is Walmart answering without prices, not stock running out, and the gates must see it as they did
+# before the rule. Rows kept by earlier builds are not counted in that share and stay.
+UNLISTED_WHY = ("no_price", "marketplace", "third_party_seller")
+UNLISTED_KEEP_DAYS = 365
+UNLISTED_MAX_SHARE = 0.35
+UNLISTED_MIN_ROWS = 200
+
+
+def _day(s):
+    """The date of an ISO day or timestamp, else None."""
+    try:
+        return datetime.fromisoformat(str(s)[:10]).date()
+    except ValueError:
+        return None
+
+
+def last_priced(r, manifest):
+    """The day Walmart last priced a published row: its own `priced` (a row kept unlisted before), else the last crawl
+    of its department as the published manifest records it (departments[name].crawled, else the last full publish, else
+    the publish itself). None when the manifest says none of these."""
+    man = manifest if isinstance(manifest, dict) else {}
+    dept = (man.get("departments") or {}).get(r.get("dept"))
+    for v in (r.get("priced"), dept.get("crawled") if isinstance(dept, dict) else None, man.get("full_published"), man.get("published")):
+        d = _day(v) if v else None
+        if d:
+            return d
+    return None
+
+
+def keep_unlisted(r, why, manifest, today, keep_days):
+    """A published row the crawl returned without a price of Walmart's own (`why` in UNLISTED_WHY), as the row the
+    candidate keeps: its last Walmart price, `priced` the day of that price, not in stock, flagged `unlisted`. None when
+    that price is older than keep_days, or its day is unknown: the row leaves the list."""
+    day = last_priced(r, manifest)
+    if why not in UNLISTED_WHY or day is None or (today - day).days > keep_days:
+        return None
+    r = derive_pack_listing(r)
+    r["priced"], r["stock"], r["online"] = day.isoformat(), "Not available", False
+    r["flags"] = list(r.get("flags") or [])
+    if "unlisted" not in r["flags"]:
+        r["flags"].append("unlisted")
+    return _compact(r)
 
 
 def _compact(row):
@@ -58,17 +108,19 @@ def build():
     # doubled the build's memory.
     crawled_names = {depts[d]["name"] for d in crawled_depts if d in depts}
     prev_rows, carry = {}, {}
+    published_by_dept = Counter()     # published rows Walmart priced itself, by department crawled in this run
     prev_path = BUILD / "published" / "items.jsonl.gz"
     if store.jsonl_exists(prev_path):
         for r in store.iter_jsonl_gz(prev_path):
             if r.get("dept") in crawled_names:
                 fl = r.get("flags") or ()
+                published_by_dept[r.get("dept")] += "unlisted" not in fl
                 prev_rows[r["id"]] = (r.get("price"), r.get("online_price", r.get("price")), r.get("unit_price"),
                                       "promo_price" in fl, "kept_normal_price" in fl, "pack_listing" in fl)
             else:
                 carry[r["id"]] = _compact(derive_pack_listing(r))
 
-    rows, rejected = {}, set()        # item ids kept (rows) or rejected: a second listing of either is a duplicate
+    rows, rejected = {}, {}           # item ids kept (rows) or rejected (and why): a second listing of either is a duplicate
     rejects = defaultdict(Counter)
     rejudged = Counter()              # carried-over rows today's rules no longer keep, by reason
     raw_counts = Counter()
@@ -90,7 +142,7 @@ def build():
                     continue
                 row, why = normalize(item, dept, cfg)
                 if why:
-                    rejected.add(iid)
+                    rejected[iid] = why
                     rejects[dept["name"]][why] += 1
                     continue
                 prev = prev_rows.get(iid) or carry.pop(iid, None)
@@ -117,7 +169,46 @@ def build():
                         row["prev_price"] = round(p_price / lp, 2) if not same_basis and lp and "pack_listing" in row["flags"] else p_price
                 rows[iid] = _compact(row)
 
-    del prev_rows
+    # the published rows of this run's departments that Walmart returned without a price of its own: a second pass over
+    # the published list for those ids only (the first held one tuple a row, not the rows)
+    lost = {iid: why for iid, why in rejected.items() if why in UNLISTED_WHY and iid in prev_rows}
+    del prev_rows, rejected
+    rule = cfg.get("unlisted_rule") or {}
+    keep_days = rule.get("keep_days", UNLISTED_KEEP_DAYS)
+    max_share, min_rows = rule.get("max_share", UNLISTED_MAX_SHARE), rule.get("min_rows", UNLISTED_MIN_ROWS)
+    unlisted = {"kept": 0, "expired": 0, "reasons": Counter(), "departments": Counter(), "shares": {}, "refused": {}}
+    if lost and isinstance(keep_days, (int, float)) and keep_days > 0:
+        manifest, today = store.read_json(BUILD / "published" / "manifest.json"), datetime.now(timezone.utc).date()
+        found, fresh = defaultdict(list), Counter()        # by department: the rows to keep, and how many came back so for the first time
+        for r in store.iter_jsonl_gz(prev_path):
+            why = lost.get(r["id"])
+            if why is None or r["id"] in rows or r["id"] in carry:
+                continue
+            first = "unlisted" not in (r.get("flags") or ())       # Walmart priced it for the published list
+            fresh[r.get("dept")] += first
+            kept = keep_unlisted(r, why, manifest, today, keep_days)
+            if kept is None:
+                unlisted["expired"] += 1
+            else:
+                found[r.get("dept")].append((kept, why, first))
+        for dept_name in sorted(found.keys() | fresh.keys(), key=str):
+            n, pub = fresh.get(dept_name, 0), published_by_dept.get(dept_name) or 0
+            share = round(n / pub, 4) if pub else 0.0
+            unlisted["shares"][dept_name] = share
+            # too large a part of the department at once to be stock running out: none of these is kept, they leave the
+            # candidate as they did before the rule, and item_count / category_counts judge the crawl. The rows kept
+            # by earlier builds are not part of the share and stay
+            refuse = isinstance(max_share, (int, float)) and pub >= (min_rows or 0) and share > max_share
+            if refuse:
+                unlisted["refused"][dept_name] = {"published": pub, "unlisted": n, "share": share}
+            for kept, why, first in found.get(dept_name, ()):
+                if refuse and first:
+                    continue
+                carry[kept["id"]] = kept
+                unlisted["kept"] += 1; unlisted["reasons"][why] += 1; unlisted["departments"][dept_name] += 1
+        del found
+    del lost
+    unlisted_before = {iid: r.get("price") for iid, r in carry.items() if "unlisted" in (r.get("flags") or ())}
     carried = 0
     dept_by_name = {d["name"]: d for d in cfg["departments"]}
     # a row carried over is judged by today's listing rules like a row crawled today (2026-12-22): a rule adopted after
@@ -146,8 +237,11 @@ def build():
 
     # a bundle listing that only repeats a plain listing of the same item (same barcode, or same brand and name) adds
     # nothing: the plain listing is Walmart's own price for the unit a volunteer holds, the bundle only an estimate of it
-    for iid, dept_name in drop_redundant_pack_listings(rows):
+    superseded = []
+    for iid, dept_name in drop_redundant_pack_listings(rows, superseded):
         rejects[dept_name]["multipack_listing"] += 1
+    for iid, dept_name in superseded:      # an unlisted plain row whose bundle Walmart sells today: the bundle's unit is the row
+        rejects[dept_name]["unlisted_bundle_sold"] += 1
 
     names_filled = fill_placeholder_names(rows)
 
@@ -180,6 +274,15 @@ def build():
     group_min = int(gates_config().get("unit_outlier_group_min") or 50)
     # a stale out-of-stock variant takes the price its in-stock siblings agree on, before any price is judged
     family_rows, family_lines = valuation.apply_family_prices(rows.values(), consumable_depts)
+    # an unlisted row the line's in-stock members have just priced shows today's price: `priced` is the day of the price
+    # shown, so it is today (and the row's keep_days count from the last day Walmart or its line priced it)
+    family_unlisted = 0
+    for iid, before in unlisted_before.items():
+        r = rows.get(iid)
+        if r is not None and "family_price" in (r.get("flags") or ()) and r.get("price") != before:
+            r["priced"] = datetime.now(timezone.utc).date().isoformat()
+            family_unlisted += 1
+    del unlisted_before
     bounds, dropped_placeholders = valuation.withhold(rows, gates_config(), group_min)
     for _, dept_name, why in dropped_placeholders:
         rejects[dept_name][why] += 1
@@ -246,7 +349,16 @@ def build():
         "family_prices": {"rows": family_rows, "lines": family_lines,
                           "rule": "an out-of-stock variant takes the price at least 3 in-stock variants of its line agree on"},
         "line_outliers": line_stats, "aisle_units": aisle_units,
-        "rules_hash": rules,
+        "rules_hash": rules, "build_hash": build_hash(),
+        # published rows Walmart returned without a price of its own, kept at their last Walmart price (UNLISTED_WHY)
+        "unlisted": {"kept": unlisted["kept"], "expired": unlisted["expired"], "keep_days": keep_days,
+                     "max_share": max_share, "min_rows": min_rows,
+                     "reasons": dict(unlisted["reasons"]), "departments": dict(unlisted["departments"]),
+                     # per department crawled: the share of the published rows Walmart had priced that came back
+                     # without its own price, and the departments where that was more than max_share (none of those kept)
+                     "shares": unlisted["shares"], "refused": unlisted["refused"], "line_priced": family_unlisted,
+                     "in_list": sum(1 for r in rows.values() if "unlisted" in r["flags"]),
+                     "in_list_by_department": dict(Counter(r.get("dept") for r in rows.values() if "unlisted" in r["flags"]))},
         "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k != "placeholder"), "judged": rejudge,
                              "changed": sum(rejudged.values()), "reasons": {k: v for k, v in sorted(rejudged.items()) if v}},
         "placeholders": {"count": sum(1 for r in rows.values() if "placeholder" in r["flags"]), "names_filled": names_filled,
@@ -270,6 +382,18 @@ def rules_hash():
     carried over from that snapshot need no second judgement (about ten minutes of a build over 2.2 million rows)."""
     h = hashlib.sha256(str(REJUDGE_VERSION).encode())
     for path in (classify.__file__, normalize.__code__.co_filename, store.CONFIG):
+        with open(path, "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()[:16]
+
+
+def build_hash():
+    """What a candidate is built by: the listing rules (rules_hash) and the code that turns a crawl into a candidate
+    (this file, valuation.py). A hold records it (gates.json `rules`, state.held_over, manifest.held); when it differs
+    from today's, the held crawl was judged by rules that have changed since, so ci.decide() builds a standing candidate
+    again and no longer keeps the held departments from their next crawl."""
+    h = hashlib.sha256(rules_hash().encode())
+    for path in (__file__, valuation.__file__):
         with open(path, "rb") as f:
             h.update(f.read())
     return h.hexdigest()[:16]
@@ -403,25 +527,40 @@ def _same_item_key(r):
     return " ".join(f"{r.get('brand') or ''} {r.get('name') or ''}".lower().split())
 
 
-def drop_redundant_pack_listings(rows):
+def drop_redundant_pack_listings(rows, superseded=None):
     """Remove the one-unit rows derived from bundle listings (flag pack_listing) whose item also has a plain listing:
     the same barcode, or the same brand and name. rows is a dict id -> row, changed in place. Returns the (id,
-    department) pairs removed, for the reject counts."""
-    plain_upcs, plain_names = set(), set()
-    for r in rows.values():
+    department) pairs removed, for the reject counts. A plain listing Walmart no longer prices itself (`unlisted`) is
+    not Walmart's price for the unit today (2026-12-23): where the unit of a bundle crawled for this list carries the
+    same barcode, the unit stays and that plain row goes (its pair is appended to `superseded` when a list is given).
+    A unit that matches such a row by name only goes as before: it has no barcode of the item (measured on the crawl of
+    2026-12-22: the 12-pack of a canned fruit mix, no barcode, against the kept single with one), and a scan must still
+    find the item."""
+    plain_upcs, plain_names, stale = set(), set(), {}
+    for iid, r in rows.items():
         fl = r.get("flags") or ()
         if "pack_listing" in fl or "placeholder" in fl:
             continue
-        if r.get("upc"):
+        if "unlisted" in fl and r.get("upc"):
+            stale[r["upc"]] = iid                 # decided below, by the bundle units that carry its barcode
+        elif r.get("upc"):
             plain_upcs.add(r["upc"])
         plain_names.add(_same_item_key(r))
-    dropped = []
+    dropped, replaced = [], set()
     for iid, r in list(rows.items()):
-        if "pack_listing" not in (r.get("flags") or ()):
+        fl = r.get("flags") or ()
+        if "pack_listing" not in fl:
             continue
-        if (r.get("upc") and r["upc"] in plain_upcs) or _same_item_key(r) in plain_names:
+        upc = r.get("upc")
+        if upc and upc in stale and upc not in plain_upcs and "carried_over" not in fl:
+            replaced.add(upc)                     # today's unit price under the item's own barcode
+        elif (upc and (upc in plain_upcs or upc in stale)) or _same_item_key(r) in plain_names:
             dropped.append((iid, r.get("dept")))
             del rows[iid]
+    for upc in replaced:
+        r = rows.pop(stale[upc])
+        if superseded is not None:
+            superseded.append((r["id"], r.get("dept")))
     return dropped
 
 

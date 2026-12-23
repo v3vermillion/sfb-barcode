@@ -122,6 +122,49 @@ test("build-db: two departments of one shard carried over from different lists g
   assert.equal(priceDateOf(await itemOf(db, strips), db.manifest).date, "2026-10-13");
 });
 
+test("build-db: an item Walmart returned without a price of its own states the day of its own price, whatever its department's date", async () => {
+  // crawler/process.py keep_unlisted (2026-12-23): Food was crawled for this list, yet two of its rows keep an older price
+  const unlisted = (priced) => ({ flags: ["carried_over", "unlisted"], priced, stock: "Not available" });
+  const beans = row("Great Value Pinto Beans, 32 oz", "Food"), salsa = row("GOYA Salsa Verde, 17.6 oz", "Food", unlisted("2026-10-13")),
+    chips = row("Santitas Tortilla Chips, 11 oz Bag", "Food", unlisted("2026-08-02")), toy = row("Adventure Force Toy Car", "Toys", old),
+    blocks = row("Spark Create Imagine Wooden Blocks", "Toys", unlisted("2026-09-01")), future = row("Great Value Black Beans, 15 oz", "Food", unlisted("2027-01-05")),
+    undated = row("Great Value Kidney Beans, 15 oz", "Food", { flags: ["carried_over", "unlisted"] }),
+    shelf = row("Great Value Corn Tortillas, 30 Count", "Food", { flags: ["carried_over", "unlisted", "store_price"], priced: "2026-10-13", online_price: 2.1, store_checked: "2026-12-01", store_stock: "Available" }),
+    line = row("Great Value Sparkling Water Lime, 12 fl oz", "Food", { flags: ["unlisted", "carried_over", "family_price"], priced: "2026-12-23" });
+  const db = await build([beans, salsa, chips, toy, blocks, future, undated, shelf, line], { published: "2026-12-23T16:00:00+00:00", full_published: "2026-10-13T15:31:00+00:00",
+    departments: { Food: { crawled: "2026-12-22T12:00:00+00:00", run_id: "this-run" }, Toys: { crawled: "2026-10-21T09:00:42+00:00", run_id: "earlier" } } });
+  assert.deepEqual(priceDateOf(await itemOf(db, beans), db.manifest), { date: "2026-12-23", list: "2026-12-23", carried: false });
+  assert.deepEqual(priceDateOf(await itemOf(db, salsa), db.manifest), { date: "2026-10-13", list: "2026-12-23", carried: true, unlisted: true });
+  assert.equal(priceDateOf(await itemOf(db, chips), db.manifest).date, "2026-08-02", "each row its own day");
+  assert.equal((await itemOf(db, salsa)).pricedOn, "2026-10-13"); assert.equal((await itemOf(db, beans)).pricedOn, null);
+  // the shard's own date is for the rows of a department that was not crawled, and counts only those
+  assert.deepEqual(shard(db, "toys").carried, { date: "2026-10-21", items: 1, depts: ["Toys"] });
+  assert.equal(priceDateOf(await itemOf(db, toy), db.manifest).date, "2026-10-21");
+  assert.equal(priceDateOf(await itemOf(db, blocks), db.manifest).date, "2026-09-01");
+  assert.equal(shard(db, "food").carried, undefined, "Food was crawled for this list: no department date, and the kept rows do not make one");
+  // never a day after the list's own, never a guess: such a row falls back to what the pack says of its department
+  assert.deepEqual(priceDateOf(await itemOf(db, future), db.manifest), { date: null, list: "2026-12-23", carried: true });
+  assert.equal((await itemOf(db, undated)).pricedOn, null);
+  assert.equal(priceDateOf(await itemOf(db, shelf), db.manifest).date, "2026-12-01", "the store's shelf price is what shows: its day, when newer");
+  // a kept row its product line priced in this build (priced = the list's day) is an ordinary row of this list
+  const lined = await itemOf(db, line);
+  assert.deepEqual(priceDateOf(lined, db.manifest), { date: "2026-12-23", list: "2026-12-23", carried: false });
+  assert.equal(lined.pricedOn, null); assert.equal(lined.carried, false);
+  assert.doesNotMatch(notesFor(fromItem(lined), { priceDateLong: "December 23, 2026", carriedDateLong: "" }).map((n) => n.text).join(" "), /no price of its own|previous price list|not part of/);
+  // the note says why this one item is older than its department
+  const notes = (it, d) => notesFor(fromItem(it), { priceDateLong: "December 23, 2026", carriedDateLong: d }).map((n) => n.text).join(" ");
+  assert.match(notes(await itemOf(db, salsa), "October 13, 2026"), /Walmart had no price of its own for this item at the December 23, 2026 update\. Its price was last updated on October 13, 2026\./);
+  assert.doesNotMatch(notes(await itemOf(db, salsa), "October 13, 2026"), /department was not part/);
+  assert.match(notes(await itemOf(db, toy), "October 21, 2026"), /This item's department was not part of the December 23, 2026 update\. Its price was last updated on October 21, 2026\./);
+  assert.doesNotMatch(notes(await itemOf(db, beans), ""), /update/);
+});
+
+test("a pack built before items stated their own day opens as before", () => {
+  assert.deepEqual(priceDateOf({ ...item(0, 7, true), pricedOn: null }, MANIFEST), { date: "2026-10-13", list: "2026-10-21", carried: true });
+  assert.deepEqual(priceDateOf({ ...item(2, 5, false), pricedOn: "2026-11-30" }, MANIFEST), { date: "2026-10-21", list: "2026-10-21", carried: false }, "a day after the list's own is not believed");
+  assert.deepEqual(priceDateOf({ ...item(2, 5, true), pricedOn: "2026-09-01" }, MANIFEST), { date: "2026-09-01", list: "2026-10-21", carried: true, unlisted: true });
+});
+
 test("build-db: a published manifest without department dates yields a pack without them, and the app says nothing it does not know", async () => {
   const beans = row("Great Value Black Beans, 15 oz", "Food", old);
   const db = await build([beans], { published: "2026-10-09T00:00:00Z" });
