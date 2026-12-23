@@ -7,7 +7,8 @@ match of a barcode to a Walmart item as that phone's vote (POST /v1/learned). On
   1. the published price list (a barcode that is in it now, or the Walmart item a match points at): no call;
   2. Walmart by barcode, one call a barcode, through the pipeline's own client (pacing and the daily call meter, kind
      `lookup`, at most `walmart_calls.lookup_per_day` in any 24 hours). With no room the barcodes wait for the next run;
-     the job never fails for it. Walmart's answer is an exact item only when that item is in the published list (the
+     the job never fails for it. A barcode Walmart answered is not asked there again until its own retry day, however
+     many runs the other sources need. Walmart's answer is an exact item only when that item is in the published list (the
      list holds Walmart's own offers only); otherwise Walmart's name for the barcode is a product name like any other;
   3. the product files of the monthly identify job (identify/products_us.jsonl.gz: Open Food, Beauty and Products Facts
      rows sold in the US, and USDA Branded Foods for the chains of data/brands.json), then the Open Facts product API
@@ -22,16 +23,20 @@ What it found, by barcode (the record's `kind`):
          hint, and volunteers' matches are judged against it;
   none   no source knows the barcode: it is tried again after retry_days (1, 3, 7, 14, 30 days), then dropped, and
          forgotten forget_days later, so that a later scan starts over.
+At most `max_waiting` barcodes wait for an answer at a time (to be asked, or `none` with tries left): an answered one, a
+price-list hit and a dropped one hold no place among them. When they are full, a new barcode takes the place of the one
+tried most often without an answer; `max_answers` are kept in all.
 
 A volunteer's match is judged by agrees() below against the product's name from those sources: it spreads to the other
 phones only when it agrees; when a source knows the barcode and the match disagrees, the source's answer spreads; when
-no source knows the barcode, the Worker spreads it once a second phone made the same match.
+no source knows the barcode, the Worker spreads it once a second phone made the same match at least ten minutes later.
 
 How the answers reach the phones: this job writes them as a small public log on the data-store branch
 (lookup/answers.json and lookup/log/g<gen>-<page>.json); the Worker's cron reads the log from
 raw.githubusercontent.com every 20 minutes (60 records at most a tick) and phones fetch the Worker's list (GET
 /v1/learned) every 15 minutes while open. The pipeline holds no Worker credential and the Worker has no write route.
-The log only grows; when most of it is superseded it is written afresh under the next generation number.
+The log only grows; it is written afresh under a generation number never used before when most of it is superseded,
+when `page_size` changes, or when the published index does not continue this job's state (write_log()).
 
 Settings: data/schedule.json `lookup` (DEFAULTS below) and `walmart_calls.lookup_per_day`. The Worker's address is the
 repository variable LIVE_CHECK_URL (the one the app is built with) or `lookup.worker_url`; without either the job only
@@ -55,7 +60,8 @@ DEFAULTS = {
     "max_per_run": 300,         # barcodes looked up in one run (the rest follow in the next)
     "retry_days": [1, 3, 7, 14, 30],   # a barcode no source knows is tried again after these days, then dropped
     "forget_days": 90,          # a dropped barcode is forgotten after this long: a later scan starts over
-    "max_answers": 4000,        # barcodes followed at most (the Worker keeps 5,000 answers)
+    "max_waiting": 1000,        # barcodes still waiting for an answer (to be asked, or to be tried again) at most
+    "max_answers": 4000,        # barcodes kept in all, answered ones included (the Worker keeps 5,000 answers)
     "page_size": 200,           # records in one page of the public log
     "open_facts_calls": 60,     # Open Facts product API calls in one run
     "open_facts_per_min": 8,    # its limit is 15 product reads a minute for one address
@@ -88,6 +94,7 @@ def config(raw=None):
             c[k] = v
     c["page_size"] = int(min(500, max(1, c["page_size"])))
     c["max_answers"] = int(min(4500, max(1, c["max_answers"])))
+    c["max_waiting"] = int(min(c["max_answers"], max(1, c["max_waiting"])))
     c["every_hours"] = max(1, c["every_hours"])
     return c
 
@@ -125,19 +132,27 @@ def due(latest, cfg, now):
 #      name; or the product's brand is another chain's store brand and the row's is one of Walmart's own (the equivalent
 #      the app itself offers for a store brand). Otherwise the match disagrees.
 #   2. Size, when both state one in the same measure (weight, volume or count): the totals (size x pack) must be within
-#      20% of each other. Otherwise the match disagrees.
-#   3. Product words (the name's words without the brand's, sizes and filler; plurals folded): at least 60% of the
+#      20% of each other. Otherwise the match disagrees. A size that passes this "confirms" the match.
+#   3. A multi-pack never agrees with a single. Without a confirming size, the match disagrees when the product states
+#      the size of one piece and the row is a pack of several (its `pack`, or a number of pieces against one weight or
+#      volume: "12 Count" of cans against "13.2 oz"), or the product is a pack of several and the row is not. A product
+#      that states no size says nothing about it, so this rule does not apply to it.
+#   4. Another chain's store brand against Walmart's own brand: when both state a size, it must confirm the match.
+#   5. Product words (the name's words without the brand's, sizes and filler; plurals folded): at least 60% of the
 #      product's words must be in the row's name. With no brand to confirm (either side states none), at least 75% and
 #      two words.
+#   6. A name of one or two product words ("Chicken", "AA Batteries") says too little by itself: it agrees only when a
+#      size confirms it, or when the row's own name (before its size) says nothing more than those words ("Peach Tea"
+#      against "Snapple Peach Tea, 16 fl oz ..."), and never across brands (rule 1's store-brand case).
 # A source name with no product word beyond its brand names no product: it is not used (has_name()).
-# Measured on the published list of 2026-12-22 against 6,000 source rows whose barcode Walmart lists (so the right
-# answer is known): the true item agrees for 62%; a random other item for 0 of 3,000; another item of the same brand
-# for 6% (nearly all the same product in another flavour or size where the source states no size). A wrong "disagree" costs
-# little (the source's own answer spreads instead, and the volunteer's phone keeps its match); a wrong "agree" would put
-# a wrong item on every phone, so the rule leans to "disagree".
+# Measured on the published list of 2026-12-22 against the source rows whose barcode Walmart lists (so the right answer
+# is known); the numbers are in docs/DECISIONS.md. A wrong "disagree" costs little (the source's own answer spreads
+# instead, and the volunteer's phone keeps its match); a wrong "agree" would put a wrong item on every phone, so the
+# rule leans to "disagree".
 MIN_WORDS_SHARE = 0.6
 MIN_WORDS_SHARE_NO_BRAND = 0.75
 SIZE_TOLERANCE = 0.8
+SHORT_NAME_WORDS = 2
 
 
 def _norm(s):
@@ -162,6 +177,13 @@ def has_name(p):
     return bool(p and product_words(p))
 
 
+def _store_brand_pair(p, r):
+    """The product's brand is another chain's store brand and the row's is one of Walmart's own."""
+    own = {b.lower() for b in identify.WALMART_STORE_BRANDS}
+    return (str(p.get("brand") or "").strip().lower() in identify.other_store_brands()
+            and str(r.get("brand") or "").strip().lower() in own)
+
+
 def brand_agrees(p, r):
     """True / False, or None when either side states no brand."""
     pb, rb = _norm(p.get("brand")), _norm(r.get("brand"))
@@ -173,20 +195,46 @@ def brand_agrees(p, r):
     pj, rj = pb.replace(" ", ""), rb.replace(" ", "")          # "Body Armor" / "BODYARMOR", "Land O Lakes" / "Land O'Lakes"
     if len(pj) >= 5 and len(rj) >= 5 and (pj in rtext.replace(" ", "") or rj in ptext.replace(" ", "")):
         return True
-    own = {b.lower() for b in identify.WALMART_STORE_BRANDS}
-    if str(p.get("brand") or "").strip().lower() in identify.other_store_brands() and str(r.get("brand") or "").strip().lower() in own:
-        return True
-    return False
+    return _store_brand_pair(p, r)
+
+
+def _stated(p):
+    """(amount, measure, pack) as the product states its size; (None, None, pack) when it states none."""
+    size, unit, pack = parse_quantity(p.get("quantity") or p.get("name") or "")
+    base, dim = to_base(size, unit)
+    return (base or None), (dim if base else None), int(pack or 1)
 
 
 def size_agrees(p, r):
     """True / False, or None when the two sizes cannot be compared."""
-    size, unit, pack = parse_quantity(p.get("quantity") or p.get("name") or "")
-    base, dim = to_base(size, unit)
+    base, dim, pack = _stated(p)
     if not base or not r.get("base_qty") or not r.get("base_unit") or not identify.same_measure(r["base_unit"], dim):
         return None
-    a, b = base * (pack or 1), r["base_qty"] * (r.get("pack") or 1)
+    a, b = base * pack, r["base_qty"] * (r.get("pack") or 1)
     return min(a, b) / max(a, b) >= SIZE_TOLERANCE
+
+
+def pack_differs(p, r):
+    """True when one side is a pack of several and the other is one piece (rule 3), as far as the two say. A product
+    that states no size says nothing about it."""
+    base, dim, pack = _stated(p)
+    r_pack = int(r.get("pack") or 1)
+    if pack > 1:
+        return r_pack <= 1                        # the product is a pack of several, the row is not
+    if not base:
+        return False
+    if r_pack > 1:
+        return True                               # one piece against a pack of several
+    pieces = bool(r.get("base_unit")) and identify.same_measure(r["base_unit"], "ct")
+    return pieces and not identify.same_measure(dim, "ct") and (r.get("base_qty") or 0) > 1     # "13.2 oz" against "12 Count"
+
+
+def name_words(p):
+    """How many words the product's name has beyond its brand and a size ("Original Sausage Patties": 3; "AA Batteries,
+    8 ct": 2)."""
+    brand = set(re.findall(r"[a-z][a-z'+]*", str(p.get("brand") or "").lower()))
+    name = re.sub(r"\d+(\.\d+)?\s*[a-z]*", " ", str(p.get("name") or "").lower())
+    return len({w for w in re.findall(r"[a-z][a-z'+]*", name) if w not in brand and len(w) > 1})
 
 
 def agrees(p, r):
@@ -194,8 +242,14 @@ def agrees(p, r):
     b = brand_agrees(p, r)
     if b is False:
         return False, "brand"
-    if size_agrees(p, r) is False:
+    size = size_agrees(p, r)
+    if size is False:
         return False, "size"
+    if size is not True and pack_differs(p, r):
+        return False, "pack"
+    across = b is True and _store_brand_pair(p, r) and not (_norm(p.get("brand")) and f" {_norm(p.get('brand'))} " in f" {_norm(r.get('brand'))} {_norm(r.get('name'))} ")
+    if across and size is not True and _stated(p)[0] and r.get("base_qty") and r.get("base_unit"):
+        return False, "size"                      # both state a size and it does not confirm the match
     brands = _words(p.get("brand")) | _words(r.get("brand"))
     pt = _words(p.get("name")) - brands
     rt = _words(f"{r.get('brand') or ''} {r.get('name') or ''}") - brands
@@ -206,7 +260,13 @@ def agrees(p, r):
         ok = shared >= 2 and shared / len(pt) >= MIN_WORDS_SHARE_NO_BRAND
     else:
         ok = shared / len(pt) >= MIN_WORDS_SHARE
-    return (True, "ok") if ok else (False, "words")
+    if not ok:
+        return False, "words"
+    if (len(pt) < SHORT_NAME_WORDS or name_words(p) <= SHORT_NAME_WORDS) and size is not True:
+        head = _words(str(r.get("name") or "").split(",")[0]) - brands
+        if across or head != pt:
+            return False, "short"
+    return True, "ok"
 
 
 # ----------------------------------------------------------------------------- the sources
@@ -368,6 +428,12 @@ class Usda:
 
 # ----------------------------------------------------------------------------- state and the public log
 
+def _index():
+    """The published index lookup/answers.json, or {}."""
+    idx = store.read_json(OUT / "answers.json")
+    return idx if isinstance(idx, dict) else {}
+
+
 def _state():
     s = store.read_json(OUT / "state.json")
     if not isinstance(s, dict) or s.get("version") != VERSION or not isinstance(s.get("barcodes"), dict):
@@ -380,16 +446,35 @@ def _page_path(gen, page):
     return OUT / "log" / f"g{gen:04d}-{page:06d}.json"
 
 
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
 def write_log(state, records, cfg, now):
-    """Append records to the public log (each gets the next `seq`), or write the whole log afresh under the next
-    generation when most of it is superseded. Returns the number of records written."""
+    """Append records to the public log (each gets the next `seq`), or write the whole log afresh under a generation
+    number that was never used. Returns the number of records written.
+
+    The log is written afresh when most of it is superseded; when `lookup.page_size` differs from the size the published
+    index names (the Worker finds a record's page with the index's size, so the pages of one generation must all be cut
+    by it); and when the published index does not continue this state (lookup/state.json was lost or put back, or a run
+    stopped between the pages and the index): a log that went on under the same generation with a lower `seq` would
+    never be read. A log written afresh holds every answer that still stands, and then this run's "gone" records, so a
+    barcode forgotten in the same run is forgotten at the Worker too."""
     size = cfg["page_size"]
+    idx = _index()
     live = [e["rec"] for _, e in sorted(state["barcodes"].items()) if e.get("rec")]
-    if records and state["seq"] + len(records) > max(3 * len(live) + 2 * size, 4 * size):
-        state["gen"] += 1
+    afresh = None
+    if idx and idx.get("page_size") != size:
+        afresh = "page size"
+    elif idx and (_int(idx.get("gen")) != state["gen"] or _int(idx.get("seq")) != state["seq"]):
+        afresh = "the published log does not continue this state"
+    elif records and state["seq"] + len(records) > max(3 * len(live) + 2 * size, 4 * size):
+        afresh = "mostly superseded"
+    if afresh:
+        state["gen"] = max(state["gen"], _int(idx.get("gen")) or 0) + 1
         state["seq"] = 0
-        records = live                                   # everything that still holds, once
-    if not records and (OUT / "answers.json").exists():
+        records = live + [r for r in records if r.get("kind") == "gone"]      # everything that still holds, once
+    elif not records and idx:
         return 0
     gen, seq = state["gen"], state["seq"]
     pages = {}
@@ -442,11 +527,16 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
     state = _state()
     B = state["barcodes"]
     res = {"checked": stamp, "status": "ok", "worker": None, "reported": 0, "matches": 0, "looked_up": 0, "found": {}, "walmart_calls": 0,
-           "open_facts_calls": 0, "usda_calls": 0, "waiting_for_walmart": 0, "published": 0, "followed": len(B), "notes": []}
+           "open_facts_calls": 0, "usda_calls": 0, "waiting_for_walmart": 0, "published": 0, "followed": len(B), "waiting": 0,
+           "not_taken": 0, "gave_way": 0, "notes": []}
+
+    def waits(e):                     # still waiting for an answer: to be asked, or known nowhere yet and to be tried again
+        return e.get("kind") == "pending" or (e.get("kind") == "none" and not e.get("dropped"))
 
     def finish(status=None):
         res["status"] = status or res["status"]
         res["followed"] = len(B)
+        res["waiting"] = sum(1 for e in B.values() if waits(e))
         store.write_json(OUT / "state.json", state)
         store.write_json(OUT / "latest.json", res)
         return res
@@ -466,65 +556,93 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
     list_version = str(manifest.get("version") or "")
     list_changed = list_version != state.get("list_version")
 
-    # ---- which barcodes to look up now: new ones first (most often reported first), then the retries that are due
+    # ---- which barcodes to look up now: new ones first (reported on the most days first), then the retries that are due.
+    # Only barcodes still waiting for an answer count against `max_waiting`: an answered one (a price-list item, an
+    # equivalent, a name) and a dropped one hold no place in it, and a new barcode the price list has needs none. When
+    # it is full, a new barcode takes the place of the one that was tried most often without an answer (that one is
+    # dropped early), so barcodes nothing knows cannot keep new ones out; what still finds no room is counted
+    # (`not_taken`) and waits at the Worker for a later run.
+    changed = set()
     new = [u["gtin"] for u in sorted(unknown, key=lambda u: -u["n"]) if u["gtin"] not in B]
     new += [m["gtin"] for m in matches if m["gtin"] not in B and m["gtin"] not in new]
+    wanted = new[:int(cfg["max_per_run"])]
     retry = sorted((g for g, e in B.items() if (e.get("kind") == "none" and not e.get("dropped") and str(e.get("next") or "") <= today)
                     or e.get("kind") == "pending"), key=lambda g: B[g].get("checked") or "")
-    room_new = max(0, cfg["max_answers"] - len(B))
-    work = (new[:room_new] + retry)[:int(cfg["max_per_run"])]
-    if len(new) > room_new:
-        res["notes"].append(f"{len(new) - room_new} new barcodes not taken: {cfg['max_answers']} are followed already")
+
+    # ---- 1. the price list, in one pass: the new barcodes and the retries, every followed barcode when the list
+    # changed, and the items volunteers matched
+    check = set(wanted) | set(retry) | ({g for g, e in B.items() if e.get("kind") != "item"} if list_changed else set())
+    voted = {m["upc"] for m in matches} | {u for e in B.values() for u in (e.get("votes") or {})}
+    by_key, _ = scan_list(list_path, check | voted) if (check or voted) else ({}, {})
+
+    needs_room = [g for g in wanted if g not in by_key]
+    room_new = max(0, cfg["max_waiting"] - sum(1 for e in B.values() if waits(e)))
+    if len(needs_room) > room_new:
+        tried = sorted((g for g, e in B.items() if e.get("kind") == "none" and not e.get("dropped")),
+                       key=lambda g: (-int(B[g].get("tries") or 0), B[g].get("checked") or "", g))
+        for g in tried[:len(needs_room) - room_new]:
+            B[g].update(dropped=True, dropped_on=today, checked=stamp)
+            B[g].pop("next", None)
+            B[g].pop("wm", None)
+            changed.add(g)
+            res["gave_way"] += 1
+        room_new += res["gave_way"]
+        retry = [g for g in retry if not B[g].get("dropped")]
+    res["not_taken"] = max(0, len(needs_room) - room_new)
+    if res["not_taken"]:
+        res["notes"].append(f"{res['not_taken']} new barcodes not taken: {cfg['max_waiting']} already wait for an answer")
+    if res["gave_way"]:
+        res["notes"].append(f"{res['gave_way']} barcodes no source knew gave their place to new ones (max_waiting {cfg['max_waiting']})")
+    left_out = set(needs_room[room_new:])
+    work = ([g for g in wanted if g not in left_out] + retry)[:int(cfg["max_per_run"])]
     for g in work:
         B.setdefault(g, {"first": today, "kind": "pending", "tries": 0})
     judge = [(m["gtin"], m["upc"]) for m in matches if m["gtin"] in B]
-
-    # ---- 1. the price list: the barcodes to look up, every followed barcode when the list changed, the matched items
-    check = set(work) | ({g for g, e in B.items() if e.get("kind") != "item"} if list_changed else set())
-    voted = {u for _, u in judge} | {u for e in B.values() for u in (e.get("votes") or {})}
-    by_key, _ = scan_list(list_path, check | voted) if (check or voted) else ({}, {})
-    changed = set()
 
     def set_item(g, row, src):
         B[g].update(kind="item", answer={"src": src, "upc": row["upc"], "id": row["id"], "title": _title(row), "at": today},
                     checked=stamp, dropped=False)
         B[g].pop("next", None)
+        B[g].pop("wm", None)
         changed.add(g)
 
     for g in check:
-        if g in by_key and not (B[g].get("kind") == "item" and (B[g].get("answer") or {}).get("upc") == g):
+        if g in B and g in by_key and not (B[g].get("kind") == "item" and (B[g].get("answer") or {}).get("upc") == g):
             set_item(g, by_key[g], "list")
     todo = [g for g in work if B[g].get("kind") != "item"]
 
-    # ---- 2. Walmart by barcode (one call each, inside this job's allowance)
+    # ---- 2. Walmart by barcode (one call each, inside this job's allowance). A barcode Walmart already answered in
+    # this round of tries (`wm`: the day it said "not found", or named nothing usable) is not asked there again while
+    # the other sources are still to be asked: its next Walmart call is on its own retry day.
     products = {}                     # barcode -> [product, ...] in the order of trust: Walmart, USDA, Open Facts
     asked = set()                     # barcodes every source was asked about in this run
     wm_items, waiting = {}, []
     allowance = walmart_room() if walmart_room else 0
-    if todo and wm_factory and allowance > 0:
+    ask = [g for g in todo if not B[g].get("wm")]
+    if ask and wm_factory and allowance > 0:
         wm = wm_factory()
         before = getattr(wm, "calls", 0)
-        for i, g in enumerate(todo):
+        for i, g in enumerate(ask):
             if i >= allowance:
-                waiting = todo[i:]
+                waiting = ask[i:]
                 break
             try:
                 wm_items[g] = walmart_lookup(wm, g)
             except (DailyLimit, Throttled) as e:
-                waiting = todo[i:]
+                waiting = ask[i:]
                 res["walmart_error"] = f"{type(e).__name__}: {str(e)[:160]}"
                 res["notes"].append(f"Walmart lookups stopped: {str(e)[:160]}")
                 break
             except Exception as e:      # an outage or a refused key on Walmart's side: these barcodes wait, the run goes on
-                waiting = todo[i:]
+                waiting = ask[i:]
                 res["walmart_error"] = f"{type(e).__name__}: {str(e)[:160]}"
                 res["notes"].append(f"Walmart lookups stopped: {type(e).__name__}: {str(e)[:160]}")
                 break
         res["walmart_calls"] = getattr(wm, "calls", 0) - before
-    elif todo and wm_factory:
-        waiting = list(todo)
+    elif ask and wm_factory:
+        waiting = list(ask)
         res["notes"].append("no room for Walmart lookups now (crawler/quota.py); the barcodes wait for the next run")
-    elif todo:
+    elif ask:
         res["notes"].append("Walmart lookups are off for this run")
     res["waiting_for_walmart"] = len(waiting)
     if want:
@@ -536,7 +654,9 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
         hit = own[0] if own else next((it for it in items if str(it["itemId"]) in by_id), None)
         if hit:
             set_item(g, by_id[str(hit["itemId"])], "walmart")
-        elif items and walmart_product(items[0]):
+            continue
+        B[g]["wm"] = today
+        if items and walmart_product(items[0]):
             products.setdefault(g, []).append(walmart_product(items[0]))
     waiting_set = set(waiting)
     todo = [g for g in todo if B[g].get("kind") != "item" and g not in waiting_set]
@@ -597,6 +717,7 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
             e.update(kind="name", answer=common)
         e.update(product={k: p[k] for k in ("name", "brand", "quantity", "src")}, checked=stamp, dropped=False)
         e.pop("next", None)
+        e.pop("wm", None)
         if before[0] != e["kind"] or {**(before[1] or {}), "at": ""} != {**e["answer"], "at": ""}:
             changed.add(g)
         else:
@@ -614,6 +735,7 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
         if g in products or e.get("kind") == "item" or g not in asked:
             continue
         e["tries"] = int(e.get("tries") or 0) + 1
+        e.pop("wm", None)                     # this round of tries is over: the next one asks Walmart again
         steps = cfg["retry_days"]
         if e["tries"] > len(steps):
             e.update(kind="none", dropped=True, checked=stamp, dropped_on=today)
@@ -625,30 +747,31 @@ def run(wm_factory=None, cfg=None, now=None, session=None, walmart_room=None, op
         if B[g].get("kind") == "pending":
             B[g]["checked"] = stamp           # still to be asked somewhere: no answer is published for it yet
 
-    # ---- volunteers' matches against the product's name
-    need_rows = {u for g, u in judge if B[g].get("kind") in ("equiv", "name")} - set(by_key)
-    if need_rows:
-        by_key.update(scan_list(list_path, need_rows)[0])
-    for g, upc in judge:
+    # ---- volunteers' matches against the product's name. Every match of a barcode that has a name gets a verdict, so
+    # the Worker stops offering it: an item that is not in the price list cannot be shown by any phone and disagrees
+    # (judged again when the list changes, with every match judged before).
+    pairs = list(dict.fromkeys(judge + ([(g, u) for g, e in B.items() for u in (e.get("votes") or {})] if list_changed else [])))
+    for g, upc in pairs:
         e = B[g]
         votes = e.setdefault("votes", {})
         if e.get("kind") == "item":
             verdict = "agree" if upc == e["answer"]["upc"] else "disagree"
-        elif e.get("kind") in ("equiv", "name") and upc in by_key:
-            verdict = "agree" if agrees(e.get("product") or e["answer"], by_key[upc])[0] else "disagree"
+        elif e.get("kind") in ("equiv", "name"):
+            verdict = "agree" if upc in by_key and agrees(e.get("product") or e["answer"], by_key[upc])[0] else "disagree"
         else:
-            continue                          # no name to judge by (the Worker waits for a second phone), or the item is not listed
+            continue                          # no name to judge by: the Worker waits for a second phone
         if votes.get(upc) != verdict:
             votes[upc] = verdict
             for old in list(votes)[:-JUDGED_MAX]:
                 del votes[old]
             changed.add(g)
 
-    # ---- forget: dropped barcodes after forget_days, and the oldest beyond max_answers
+    # ---- forget: dropped barcodes after forget_days, and beyond max_answers kept in all the dropped ones first, then the
+    # answers checked longest ago (a barcode that still waits is never forgotten for room: max_waiting bounds those)
     gone = [g for g, e in B.items() if e.get("dropped") and str(e.get("dropped_on") or today) <= (now - timedelta(days=cfg["forget_days"])).date().isoformat()]
     over = len(B) - len(gone) - cfg["max_answers"]
     if over > 0:
-        rest = sorted((g for g in B if g not in gone), key=lambda g: (not B[g].get("dropped"), B[g].get("kind") != "none", B[g].get("checked") or ""))
+        rest = sorted((g for g in B if g not in gone and not waits(B[g])), key=lambda g: (not B[g].get("dropped"), B[g].get("checked") or "", g))
         gone += rest[:over]
     records = []
     for g in gone:
@@ -682,5 +805,7 @@ def summary_line(res):
             f"({f.get('item', 0)} in Walmart's list, {f.get('equiv', 0)} valued by equivalent, {f.get('name', 0)} named only, "
             f"{f.get('none', 0)} known nowhere, {f.get('pending', 0)} still to ask); {res.get('matches', 0)} matches to judge; "
             f"{res.get('walmart_calls', 0)} Walmart calls, {res.get('open_facts_calls', 0)} Open Facts, {res.get('usda_calls', 0)} USDA; "
-            f"{res.get('published', 0)} answers published; status {res.get('status')}"
+            f"{res.get('published', 0)} answers published; "
+            + (f"{res['not_taken']} new barcodes NOT taken for lack of room; " if res.get("not_taken") else "")
+            + f"status {res.get('status')}"
             + ("".join(f"\n  - {n}" for n in res.get("notes") or [])))
