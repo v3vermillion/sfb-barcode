@@ -1012,17 +1012,31 @@ async function runSearch(q) {
     return;
   }
   const cls = classifyCode(q);
-  const p = Promise.all([db.search(q, 40), cls.kind === "text" ? null : resolveCode(db, q, undefined, resolveOpts()).catch(() => null)]);
+  // Digits only: a barcode (or a produce code) is being typed. A name search for "3", then "39", then "399" put
+  // unrelated items, "No results" and half-typed codes "not in the price list" on screen for a moment with each digit
+  // (owner, 2026-12-23). So no name search runs for a number: one steady line counts the digits, a number that is a
+  // priced item shows at once, and a complete number the list does not have shows once the typing has paused.
+  const digits = /^[\d\s-]+$/.test(q.trim()) ? q.replace(/\D/g, "").length : 0;
+  const p = Promise.all([digits ? { items: [], total: 0, ms: 0, digits } : db.search(q, 40), cls.kind === "text" ? null : resolveCode(db, q, undefined, resolveOpts()).catch(() => null)]);
   state.pending = p;
   const [res, code] = await p;
   if (seq !== state.seq) return;       // a newer keystroke won
   const t1 = performance.now();
-  state.last = res; state.codeHit = code; state.pending = null;
-  renderResults(res, code, q);
+  clearTimeout(numberTimer);
+  const wait = digits && code && code.priceCents == null;   // a number that is no priced item: it may be half of a longer one
+  state.last = res; state.codeHit = wait ? null : code; state.pending = null;
+  renderResults(res, wait ? null : code, q);
+  if (wait) numberTimer = setTimeout(() => { if (seq !== state.seq) return; state.codeHit = code; renderResults(res, code, q); }, NUMBER_PAUSE_MS);
   const t2 = performance.now();
   requestAnimationFrame(() => perf.keystrokes.push({ q, workerMs: res.ms, roundtripMs: Math.round((t1 - t0) * 10) / 10, renderMs: Math.round((t2 - t1) * 10) / 10, totalMs: Math.round((performance.now() - t0) * 10) / 10, n: res.items.length }));
 }
 
+const NUMBER_PAUSE_MS = 700;   // no key for this long: the number typed so far is taken as the whole number
+let numberTimer = 0;
+/** The one line shown while a number is typed (no name search runs for digits). */
+function typingNumberText(n) {
+  return n > 14 ? "That is more digits than a barcode has. Check the number." : `${n} ${n === 1 ? "digit" : "digits"} so far. Most barcodes have 12; a small one has 8.`;
+}
 function rowHtml(it, toks) {
   const { pre, brand, rest } = splitTitle(it);
   const title = brand ? `${highlight(pre, toks)}<b>${highlight(brand, toks)}</b>${highlight(rest, toks)}` : highlight(rest, toks);
@@ -1051,6 +1065,7 @@ function renderResults(res, code, q) {
   let html = showCode ? codeRowHtml(code) : "";
   const first = res.items.slice(0, FIRST_ROWS), rest = res.items.slice(FIRST_ROWS);
   for (const it of first) html += rowHtml(it, toks);
+  if (!html && res.digits) html = `<li class="empty empty--number"><p><b>Typing a barcode?</b> ${esc(typingNumberText(res.digits))}</p><p class="empty-why">Looking for a name? Add a word.</p></li>`;
   if (!html) html = `<li class="empty"><p>No results for <b>${esc(q)}</b>. Try fewer words or the brand name, or scan the barcode.</p>${db.held ? `<p class="empty-why">${esc(heldSentence())} Settings has the download.</p>` : ""}<button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan the barcode</span></button></li>`;
   el.list.innerHTML = html;
   cancelMore();
@@ -1074,7 +1089,7 @@ function renderResults(res, code, q) {
   }
   el.resultsMeta.innerHTML = meta;
   // the list says "No results" on screen; the announcement says it too
-  announceResults(res.items.length || showCode ? el.resultsMeta.textContent : `No results for “${q}”`);
+  announceResults(res.items.length || showCode ? el.resultsMeta.textContent : res.digits ? typingNumberText(res.digits) : `No results for “${q}”`);
   // a new or refined query starts at its best match; the same query re-run (the database finished opening, more
   // departments arrived) keeps the volunteer where they had scrolled to
   if (entering || state.shownQuery !== q) resultsToBest();
@@ -1878,8 +1893,8 @@ function settingsHtml() {
   return `<div class="sheet-inner"><div class="sheet-top"><div class="grab" aria-hidden="true"></div>
     <div class="sheet-head"><h2 class="sheet-title" id="settingsTitle">Settings</h2><button class="x-btn" type="button" aria-label="Close">${icon("x")}</button></div></div>
     <div class="setting setting--seg"><div class="lab">Appearance</div><div class="seg" role="group" aria-label="Appearance">${seg}</div></div>
-    ${canVibrate ? `<div class="setting"><div class="lab">Vibrate on scan<small>A short vibration when a barcode is read</small></div><button class="switch" type="button" role="switch" aria-checked="${prefs.haptics}" data-pref="haptics" aria-label="Vibrate on scan"></button></div>` : ""}
-    ${LIVE_URL ? `<div class="setting"><div class="lab">Live price check<small>When online, compare a scanned item with Walmart's current price</small></div><button class="switch" type="button" role="switch" aria-checked="${prefs.live}" data-pref="live" aria-label="Live price check"></button></div>` : ""}
+    ${canVibrate ? `<div class="setting setting--switch"><div class="lab">Vibrate on scan<small>A short vibration when a barcode is read</small></div><button class="switch" type="button" role="switch" aria-checked="${prefs.haptics}" data-pref="haptics" aria-label="Vibrate on scan"></button></div>` : ""}
+    ${LIVE_URL ? `<div class="setting setting--switch"><div class="lab">Live price check<small>When online, compare a scanned item with Walmart's current price</small></div><button class="switch" type="button" role="switch" aria-checked="${prefs.live}" data-pref="live" aria-label="Live price check"></button></div>` : ""}
     <h2 class="h2">Prices</h2>
     <section class="data-card" aria-label="Price list">${card}${notes.join("")}${m && !state.workerError ? downloadChoiceHtml() : ""}
       <button class="btn btn--ghost btn--block" type="button" data-act="update">${icon("refresh")}<span>Check for new prices</span></button>
@@ -2304,6 +2319,7 @@ async function startCamera(gen) {
       if (gen !== state.scanGen) return;
       if (info.engine) state.engine = info.engine;
       if (info.reused != null) db.note(`camera ${info.reused ? "taken back (kept ready)" : "opened"}`);
+      if (info.lost) { cameraLost(); return; }
       if (info.torch != null) el.torchBtn.hidden = !info.torch;
       // the item just priced is still in view: say so instead of "can't read it" (it is being read; it only does not open
       // again), and leave the zoom alone until it is taken away
@@ -2334,6 +2350,24 @@ async function startCamera(gen) {
       : err?.name === "NotReadableError" ? "The camera is in use by another app. Close it and try again, or enter the barcode manually."
       : "The camera could not start. Enter the barcode manually.");
   }
+}
+// The camera was taken away while the scanner was open (another app, a call, the phone ending the capture): the
+// viewfinder went black with no message (owner, 2026-12-23). It is started again once; when that fails, or it goes
+// again within a quarter of a minute, the scanner says so and the typed number takes over.
+const CAMERA_LOST_AGAIN_MS = 15000;
+let cameraLostAt = -Infinity;
+async function cameraLost() {
+  if (!state.scanOpen) return;
+  db.note("camera stopped while the scanner was open");
+  stopSmallHelp(); hideTorch();
+  state.scan?.stop(); state.scan = null;   // nothing to keep ready: that camera is gone
+  const first = performance.now() - cameraLostAt > CAMERA_LOST_AGAIN_MS;
+  cameraLostAt = performance.now();
+  if (!first) { scanDenied("The camera stopped. Close the scanner and open it again, or type the numbers under the bars."); return; }
+  el.scanHint.textContent = "The camera stopped. Starting it again…";
+  const gen = ++state.scanGen;
+  await startCamera(gen);
+  if (gen === state.scanGen && state.scan?.running) el.scanHint.textContent = SCAN_HINT;
 }
 function scanDenied(msg) {
   hideTorch();

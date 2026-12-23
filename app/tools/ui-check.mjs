@@ -559,6 +559,74 @@ await scenario(["F77"], "scanner: the item just priced does not come back while 
   check("F77", "a different item reads at once", other);
 });
 
+// The camera taken away while the scanner is open (another app or a call takes it, the phone ends the capture): the
+// viewfinder went black with no message (owner, 2026-12-23). It is started again once, and says so when that is no use.
+await scenario(["F78"], "scanner: a camera that is taken away is started again, or says what to do", async (set) => {
+  const env = set(await open({ ios: true, init: ZOOM_CAMERA }));
+  const { page } = env;
+  const st = () => page.evaluate(() => ({ asked: window.__cam.tracks.length, hint: document.getElementById("scanHint").textContent, said: document.querySelector(".scan-denied")?.textContent || "", typed: !document.getElementById("scanTypeForm").hidden, src: !!document.getElementById("video").srcObject }));
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1000);
+  await page.evaluate(() => { const t = window.__cam.tracks.at(-1); t.stop(); t.dispatchEvent(new Event("ended")); });
+  await settle(page, 1200);
+  let s1 = await st();
+  check("F78", "the first time the camera is started again by itself, with a picture and no error", s1.asked === 2 && s1.src && !s1.said && s1.hint === "Center the barcode in the frame", JSON.stringify(s1));
+  await page.evaluate(() => window.__showBarcode("036000291452"));
+  const reads = await page.waitForFunction(() => document.getElementById("scanner").classList.contains("is-hit") || document.getElementById("sheet").open, null, { timeout: 15000 }).then(() => true, () => false);
+  check("F78", "the new camera reads a barcode", reads);
+  await page.waitForSelector("#sheet[open]", { timeout: 10000 }).catch(() => {});
+  await page.evaluate(() => window.__hideBarcode());
+  await page.keyboard.press("Escape"); await settle(page, 700);
+  await page.evaluate(() => { const t = window.__cam.tracks.at(-1); t.stop(); t.dispatchEvent(new Event("ended")); });
+  await settle(page, 800);
+  s1 = await st();
+  check("F78", "taken away again within moments: the scanner says the camera stopped and the typed number takes over", s1.asked === 2 && /The camera stopped/.test(s1.said) && /type the numbers under the bars/.test(s1.said) && s1.typed, JSON.stringify(s1));
+  await page.click("#scanClose"); await settle(page, 600);
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 1000);
+  s1 = await st();
+  check("F78", "closing and opening the scanner starts a camera again, without the message", s1.src && !s1.said && !s1.typed, JSON.stringify(s1));
+  // muted by the phone and left muted (a call, another app in front of the camera): the same, after two seconds
+  await page.evaluate(() => { const t = window.__cam.tracks.at(-1); Object.defineProperty(t, "muted", { get: () => true, configurable: true }); t.dispatchEvent(new Event("mute")); });
+  await settle(page, 800);
+  const early = await st();
+  await settle(page, 2000);
+  s1 = await st();
+  check("F78", "a camera the phone mutes and leaves muted is treated the same, not at once but after two seconds", !early.said && early.typed === false && /The camera stopped/.test(s1.said) && s1.typed, JSON.stringify({ early, late: s1 }));
+});
+
+// Typing a barcode into search ran a name search for every digit: unrelated items, "No results" and half-typed codes
+// "not in the price list" showed for a moment with each one (owner, 2026-12-23). A number runs no name search.
+await scenario(["F79"], "search: typing a barcode shows nothing unrelated on the way", async (set) => {
+  const env = set(await open());
+  const { page } = env;
+  const item = await page.evaluate(async () => { const it = await window.__sfb.db.item(0); return { upc: String(it.upc).padStart(14, "0").slice(-12), name: it.name }; });
+  const seen = () => page.evaluate(() => ({ q: document.getElementById("q").value, names: document.querySelectorAll("#list [data-rank]").length, codes: [...document.querySelectorAll("#list [data-code]")].map((b) => b.textContent.slice(0, 40)), text: document.getElementById("list").textContent.slice(0, 90), meta: document.getElementById("resultsMeta").textContent }));
+  await page.click("#q");
+  const steps = [];
+  for (const ch of item.upc.slice(0, 10)) { await page.keyboard.type(ch); await settle(page, 250); steps.push(await seen()); }
+  check("F79", "no name result shows for any of the first ten digits", steps.every((x) => x.names === 0 && !x.meta), JSON.stringify(steps.filter((x) => x.names || x.meta).slice(0, 2)));
+  check("F79", "no \"No results\" and no half-typed code \"not in the price list\" shows between digits typed a quarter second apart", steps.every((x) => !/No results/.test(x.text) && x.codes.length === 0), JSON.stringify(steps.filter((x) => /No results/.test(x.text) || x.codes.length).slice(0, 2)));
+  check("F79", "one steady line counts the digits", steps.every((x, i) => new RegExp(`Typing a barcode\\? ${i + 1} digits? so far`).test(x.text)), steps.map((x) => x.text.slice(0, 40)).join(" | "));
+  for (const ch of item.upc.slice(10)) await page.keyboard.type(ch);
+  await settle(page, 300);
+  let last = await seen();
+  check("F79", "the whole number shows its item at once, without waiting for a pause", last.codes.length === 1 && last.text.includes(item.name.slice(0, 16)), JSON.stringify(last));
+  await page.fill("#q", ""); await settle(page, 300);
+  await page.click("#q"); await page.keyboard.type("012345678905", { delay: 60 });
+  await settle(page, 250);
+  const before = await seen();
+  await settle(page, 900);
+  const after = await seen();
+  check("F79", "a whole barcode the list does not have shows as not in the price list once the typing has paused, not before", before.codes.length === 0 && after.codes.length === 1 && /Not in price list/i.test(after.text), JSON.stringify({ before, after }));
+  await page.keyboard.press("Enter");
+  const opened = await page.waitForSelector("#sheet[open]", { timeout: 5000 }).then(() => true, () => false);
+  check("F79", "Enter opens a typed number whether or not its row has appeared", opened);
+  await page.keyboard.press("Escape"); await settle(page, 400);
+  await page.fill("#q", ""); await settle(page, 200);
+  await page.click("#q"); await page.keyboard.type("3 ct", { delay: 60 }); await settle(page, 500);
+  last = await seen();
+  check("F79", "a number with a word is a name search as before", last.names > 0 && /match/.test(last.meta), JSON.stringify(last).slice(0, 200));
+});
+
 // Sheets close by a drag on their whole header, not only the 21px handle; a short drag springs back without moving the
 // content; a tap on the header is a tap; a re-render mid-drag (Settings refreshes its price card) is harmless.
 const touchDrag = async (cdp, page, x, y0, y1, { steps = 8, ms = 16, hold = false } = {}) => {

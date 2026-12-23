@@ -17,6 +17,7 @@ const DETECT_TIMEOUT_MS = 4000;
 const DECODE_MAX_W = 1920;
 const ZOOM_LEVEL = 2;
 const REFIRE_SUPPRESS_MS = 2500;
+const LOST_MUTE_MS = 2000;   // a camera the phone has muted for this long while the app is in front is taken as gone
 
 let enginePromise = null;
 
@@ -254,6 +255,18 @@ export async function startScanner(video, overlay, onHit, onStatus) {
   // holding the first frames back
   setTimeout(() => { if (!stopped && (!hasTorch || !zoomCap)) readCaps(); }, 900);
 
+  // The camera can be taken away while it reads: another app or a call takes it, or the phone ends the capture. The
+  // track then ends, or stays muted, and the viewfinder went black with nothing said (owner, 2026-12-23). The app is
+  // told once ({lost}); it starts the camera again or says what to do (app.js cameraLost). A track this scanner stops
+  // or parks itself fires none of this, and leaving the app is handled by the app before the phone mutes anything.
+  let lostTimer = 0, lostSaid = false;
+  const sayLost = () => { if (stopped || lostSaid || document.hidden) return; lostSaid = true; running = false; drawPoints(null); onStatus?.({ lost: true }); };
+  const onMute = () => { clearTimeout(lostTimer); lostTimer = setTimeout(() => { if (track.muted) sayLost(); }, LOST_MUTE_MS); };
+  const onUnmute = () => clearTimeout(lostTimer);
+  track.addEventListener("ended", sayLost); track.addEventListener("mute", onMute); track.addEventListener("unmute", onUnmute);
+  if (track.muted) onMute();   // handed over muted: no event will say so
+  const unwatch = () => { clearTimeout(lostTimer); track.removeEventListener("ended", sayLost); track.removeEventListener("mute", onMute); track.removeEventListener("unmute", onUnmute); };
+
   let lastValue = null, lastCount = 0, lastT = 0;
   let acceptedValue = null, acceptedT = 0;
   let repeatSaid = false;   // the app was told that the item just priced is the one in view (onStatus {repeat})
@@ -349,6 +362,7 @@ export async function startScanner(video, overlay, onHit, onStatus) {
       // one advanced set with every key: WebKit applies only one advanced set per call, so a second set (the light) was lost
       const plain = zoomCap || hasTorch ? { ...(zoomCap ? { zoom: baseZoom } : {}), ...(hasTorch ? { torch: false } : {}) } : null;
       stopped = true; zoomWant = null; torchOn = false; zoomed = false;
+      unwatch();
       parkCamera(stream, track, keepMs, plain);
     },
   };
