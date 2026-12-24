@@ -3,7 +3,7 @@
 // equivalent value (basis item shown) → closest match (flagged). A resolution always carries a price unless
 // the code is simply unknown, in which case the UI offers the name search and the live Walmart check.
 
-import { classifyCode, formatGtin, toGtin14 } from "./barcode.js";
+import { classifyCode, formatGtin, toGtin14, nearCodes, digitsOnly, digitGroups } from "./barcode.js";
 
 export const KIND_LABEL = {
   exact: "Exact item",
@@ -17,6 +17,7 @@ export const KIND_LABEL = {
 };
 
 export function kindLabel(res) {
+  if (res.near) return "Possible match";      // offered for a number that was not a whole barcode: the volunteer confirms it (nearMatches)
   return KIND_LABEL[res.kind] || res.kind;
 }
 
@@ -276,6 +277,39 @@ export async function resolveCode(db, raw, format, { scanned = false, preferId =
   };
 }
 
+/** How many possible matches a typed number shows at most. Measured on the list of 2026-12-22: the right item is among
+ *  the first three for 98% of 12-digit numbers with one wrong digit (docs/DECISIONS.md 2026-12-24). */
+export const NEAR_MAX = 3;
+
+/**
+ * The items of the price list whose barcode a typed number is one slip away from (barcode.js nearCodes), most likely
+ * first, at most `max`. Only a barcode the list itself has is offered: no equivalent value, no remembered match, no
+ * live check. They are offered, never opened or added by the app: `near` on each carries the number typed, the barcode
+ * as it is printed and the places to compare with the package.
+ * @param {{lookupUpc:Function}} db
+ */
+export async function nearMatches(db, raw, { max = NEAR_MAX } = {}) {
+  const typed = digitsOnly(raw);
+  const cands = nearCodes(typed);
+  if (!cands.length) return [];
+  const found = await Promise.all(cands.map(async (c) => {
+    const g = toGtin14(c.digits, undefined, { scanned: true });
+    if (!g) return null;
+    let r = await db.lookupUpc(g.key), gtin = g.gtin14;
+    if (!r?.items?.length && g.altKey) { const r2 = await db.lookupUpc(g.altKey); if (r2?.items?.length) { r = r2; gtin = String(g.altKey).padStart(14, "0"); } }
+    return r?.items?.length ? { c, g, gtin, items: r.items } : null;
+  }));
+  const out = [], seen = new Set();
+  for (const f of found) {
+    if (!f || seen.has(f.gtin)) continue;
+    seen.add(f.gtin);
+    const [item, ...others] = pickListing(f.items, null);
+    out.push({ ...fromItem(item), others, gtin: f.gtin, code: f.c.digits, scanned: f.g, near: { typed, digits: f.c.digits, how: f.c.how, at: f.c.at } });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 /** Whether the Worker's live check can price this barcode: it prices Walmart barcodes only, and a 12-digit code starting
  *  with 2 (a store's own number range, used by a few Walmart listings such as gift hams) is always refused there
  *  (pipeline/src/index.js parseGtin), so no check is offered for it. */
@@ -395,6 +429,11 @@ export function notesFor(res, ctx = {}) {
     // why a shared match is shown here: a second volunteer made the same one, or it agrees with the product's name on file
     const why = !res.learned.shared || !res.learned.why ? "" : res.learned.why === "two volunteers" ? " A second volunteer made the same match." : ` It agrees with the product name ${sourceName(res.learned.why)} has for this barcode.`;
     notes.push({ tone: "equiv", text: `This barcode is not in the price list. It was matched to this Walmart item ${who}${res.learned.at ? ` on ${new Date(res.learned.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""} by a search by name.${why} If this is not the right item, search by name again.` });
+  }
+  // offered for a number that was not a whole barcode (nearMatches): the volunteer chose it, the package decides
+  if (res.near) {
+    const printed = digitGroups(res.near.digits).map((g) => g.map((x) => x.ch).join("")).join(" ");
+    notes.push({ tone: "warn", text: `This item was suggested for the number entered (${res.near.typed}). Confirm that the barcode ${printed} and the name match the package before adding.` });
   }
   if (res.lookedUp) notes.push({ tone: "equiv", text: "This barcode is not in the price list under its own number. Walmart lists it under this item, found by the daily lookup of barcodes volunteers scanned." });
   if (res.kind === "closest" && !res.learned && (res.dropped?.length || !res.otherBrand)) {

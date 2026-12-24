@@ -170,6 +170,72 @@ export function classifyCode(raw, format, { scanned = false } = {}) {
   return { kind: "text" };
 }
 
+/** A whole product barcode whose check digit is right: 8 digits (UPC-E or EAN-8), 12, 13 or 14. */
+export function isWholeBarcode(digits) {
+  const d = String(digits ?? "");
+  if (!/^\d+$/.test(d)) return false;
+  if (d.length === 8) return ((d[0] === "0" || d[0] === "1") && upcECheckOk(d)) || hasValidCheckDigit(d);
+  return (d.length === 12 || d.length === 13 || d.length === 14) && hasValidCheckDigit(d);
+}
+
+/**
+ * The whole barcodes a typed number is one slip away from, most likely first. A barcode's last digit is worked out from
+ * the others, so a number that is not a whole barcode narrows to a few that are; the caller keeps the ones the price
+ * list has and offers them, never opens one by itself.
+ *   ends     6 or 10 digits: the large digits between the two small ones printed outside the bars (UPC-E, UPC-A)
+ *   last     7 or 11 digits: the last digit, the check digit, left out
+ *   first    7 or 11 digits: the first digit left out
+ *   wrong    12, 13 or 14 digits that fail their check digit: one digit mistyped
+ *   swapped  the same: two neighbouring digits in the wrong order
+ *   extra    9 or 13 digits: one digit that is not on the package (a key pressed twice)
+ * Each candidate says where it differs from the number typed (`at`: positions in the candidate), so the screen can
+ * mark the digits to compare with the package.
+ * What is left out, measured on the 2.37 million barcodes of the list of 2026-12-22 (docs/DECISIONS.md 2026-12-24):
+ * a digit left out of the middle, and a slip in an 8-digit barcode. A manufacturer numbers its products one after the
+ * other, so those slips land on a neighbouring product too often (a wrong item beside the right one for 16% and 23%
+ * of numbers; for 11 digits typed without the check digit, a wrong item for 53%). A whole barcode has no neighbours
+ * here either: one the list does not have is not a typing slip (one wrong digit always breaks the check digit).
+ * @returns {{digits: string, how: "ends"|"last"|"first"|"wrong"|"swapped"|"extra", at: number[]}[]}
+ */
+export function nearCodes(raw) {
+  const d = digitsOnly(raw);
+  const n = d.length, out = [], seen = new Set();
+  if (n < 6 || n > 14 || isWholeBarcode(d)) return out;
+  const add = (c, how, at) => { if (!seen.has(c) && isWholeBarcode(c)) { seen.add(c); out.push({ digits: c, how, at }); } };
+  if (n === 6) for (const ns of "01") { const a = upcEToUpcA(ns + d + "0"); if (a) add(ns + d + a.at(-1), "ends", [0, 7]); }
+  if (n === 10) for (let ns = 0; ns < 10; ns++) add(ns + d + checkDigit(ns + d), "ends", [0, 11]);
+  if (n === 7) {
+    if (d[0] === "0" || d[0] === "1") add(d + upcEToUpcA(d).at(-1), "last", [7]);      // UPC-E: the check digit of its 12-digit form
+    add(d + checkDigit(d), "last", [7]);                                                  // EAN-8
+    for (let x = 0; x < 10; x++) add(x + d, "first", [0]);
+  }
+  if (n === 11) {
+    add(d + checkDigit(d), "last", [11]);
+    for (let x = 0; x < 10; x++) add(x + d, "first", [0]);
+  }
+  // one digit too many comes before one digit wrong: it leaves one or two candidates, and nearly all barcodes here have 12 digits
+  if (n === 9 || n === 13) for (let i = 0; i < n; i++) if (i === 0 || d[i] !== d[i - 1]) add(d.slice(0, i) + d.slice(i + 1), "extra", []);   // a doubled digit is one candidate, not two
+  if (n === 12 || n === 13 || n === 14) {
+    // the five digits before the check digit number the product within its manufacturer: a slip there is the one that
+    // lands on a neighbouring product, so those candidates come after the others
+    const inRef = (i) => i >= n - 6 && i <= n - 2;
+    const places = [...Array(n).keys()];
+    for (const i of [...places.filter((i) => !inRef(i)), ...places.filter(inRef)]) for (let x = 0; x < 10; x++) if (String(x) !== d[i]) add(d.slice(0, i) + x + d.slice(i + 1), "wrong", [i]);
+    for (let i = 0; i + 1 < n; i++) if (d[i] !== d[i + 1]) add(d.slice(0, i) + d[i + 1] + d[i] + d.slice(i + 2), "swapped", [i, i + 1]);
+  }
+  return out;
+}
+
+/** A barcode as it is printed, in the groups it is read in ("0 78742 37105 3", "0 123456 5"), each digit with its place
+ *  in the number: the screen marks the digits that differ from what was typed. */
+export function digitGroups(digits) {
+  const d = digitsOnly(digits), n = d.length;
+  const cuts = n === 12 ? [1, 6, 11] : n === 13 ? [1, 7] : n === 8 ? [1, 7] : [];
+  const out = []; let from = 0;
+  for (const to of [...cuts, n]) { out.push([...d.slice(from, to)].map((ch, k) => ({ ch, i: from + k }))); from = to; }
+  return out;
+}
+
 export function formatGtin(gtin14) {
   // show the familiar 12/13-digit form, grouped for reading
   const d = String(gtin14).replace(/^0+(?=\d{12})/, "");

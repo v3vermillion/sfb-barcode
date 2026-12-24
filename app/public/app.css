@@ -491,6 +491,10 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .empty .empty-why { margin-top: 8px; font-size: 14px; }
 .empty .btn { margin-top: 16px; }
 .empty b { color: var(--ink-2); }
+/* what the screen says about a typed number, under the rows it offers and by the search box: a caption, not an empty state */
+.empty--number.has-rows { padding: 8px 8px 4px; font-size: 15px; }
+/* an item one slip away from the number typed: the digits to compare with the package are marked (weight and a line, not colour alone) */
+.row--near .digit-diff { font-weight: 700; color: var(--ink); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
 
 /* ---------- dock (thumb zone) ---------- */
 .dock {
@@ -597,7 +601,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 }
 .kind::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--k, var(--ink-2)); }
 .kind[data-kind="exact"] { --k: var(--exact); } .kind[data-kind="store-label"] { --k: var(--label); } .kind[data-kind="plu"] { --k: var(--plu); }
-.kind[data-kind="equivalent"] { --k: var(--equiv); } .kind[data-kind="closest"] { --k: var(--closest); } .kind[data-kind="live"] { --k: var(--live); } .kind[data-kind="unknown"] { --k: var(--ink-3); }
+.kind[data-kind="equivalent"] { --k: var(--equiv); } .kind[data-kind="closest"] { --k: var(--closest); } .kind[data-kind="live"] { --k: var(--live); } .kind[data-kind="unknown"] { --k: var(--ink-3); } .kind[data-kind="near"] { --k: var(--closest); }
 .x-btn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-2); color: var(--ink-2); }
 
 .price-block { display: flex; align-items: baseline; gap: 10px; padding: 14px 0 2px; }

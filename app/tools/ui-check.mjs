@@ -595,7 +595,7 @@ await scenario(["F78"], "scanner: a camera that is taken away is started again, 
 
 // Typing a barcode into search ran a name search for every digit: unrelated items, "No results" and half-typed codes
 // "not in the price list" showed for a moment with each one (owner, 2026-12-23). A number runs no name search.
-await scenario(["F79"], "search: typing a barcode shows nothing unrelated on the way", async (set) => {
+await scenario(["F79", "F81"], "search: typing a barcode shows nothing unrelated on the way", async (set) => {
   const env = set(await open());
   const { page } = env;
   const item = await page.evaluate(async () => { const it = await window.__sfb.db.item(0); return { upc: String(it.upc).padStart(14, "0").slice(-12), name: it.name }; });
@@ -605,7 +605,7 @@ await scenario(["F79"], "search: typing a barcode shows nothing unrelated on the
   for (const ch of item.upc.slice(0, 10)) { await page.keyboard.type(ch); await settle(page, 250); steps.push(await seen()); }
   check("F79", "no name result shows for any of the first ten digits", steps.every((x) => x.names === 0 && !x.meta), JSON.stringify(steps.filter((x) => x.names || x.meta).slice(0, 2)));
   check("F79", "no \"No results\" and no half-typed code \"not in the price list\" shows between digits typed a quarter second apart", steps.every((x) => !/No results/.test(x.text) && x.codes.length === 0), JSON.stringify(steps.filter((x) => /No results/.test(x.text) || x.codes.length).slice(0, 2)));
-  check("F79", "one steady line counts the digits", steps.every((x, i) => new RegExp(`Typing a barcode\\? ${i + 1} digits? so far`).test(x.text)), steps.map((x) => x.text.slice(0, 40)).join(" | "));
+  check("F81", "nothing is said about a number while it is typed", steps.every((x) => x.text === ""), steps.map((x) => x.text.slice(0, 40)).join(" | "));
   for (const ch of item.upc.slice(10)) await page.keyboard.type(ch);
   await settle(page, 300);
   let last = await seen();
@@ -625,6 +625,161 @@ await scenario(["F79"], "search: typing a barcode shows nothing unrelated on the
   await page.click("#q"); await page.keyboard.type("3 ct", { delay: 60 }); await settle(page, 500);
   last = await seen();
   check("F79", "a number with a word is a name search as before", last.names > 0 && /match/.test(last.meta), JSON.stringify(last).slice(0, 200));
+});
+
+// A typed number that is not an item (owner, 2026-12-24): nothing is said while it is typed; once the typing has stopped
+// the screen says what the number is ("Barcode incomplete.", "Barcode not valid.", "Number too long.") and offers the
+// items of the list one slip away from it, never opening or adding one by itself.
+await scenario(["F81"], "search: a typed number that is not an item", async (set) => {
+  const env = set(await open({ ios: true, init: ZOOM_CAMERA }));
+  const { page } = env;
+  const item = await page.evaluate(async () => { for (let r = 0; r < 400; r++) { const it = await window.__sfb.db.item(r); const u = String(it.upc).padStart(14, "0"); if (u.startsWith("00") && u[2] !== "2" && it.priceCents) return { upc: u.slice(2), name: it.name }; } return null; });
+  const seen = () => page.evaluate(() => ({
+    text: document.getElementById("list").innerText.replace(/\s+/g, " ").trim(), note: document.querySelector("#list .empty--number")?.innerText.replace(/\s+/g, " ").trim() || "",
+    near: [...document.querySelectorAll("#list [data-near]")].map((b) => ({ title: b.querySelector(".code-title").textContent, code: b.querySelector(".mono").textContent, marked: [...b.querySelectorAll(".digit-diff")].map((m) => m.textContent).join(""), words: b.querySelector(".sr-only")?.textContent.trim() || "" })),
+    codes: document.querySelectorAll("#list [data-code]").length, live: document.getElementById("resultsLive").textContent, sheet: document.getElementById("sheet").open, toast: document.querySelector(".toast")?.textContent || "",
+    tally: JSON.parse(localStorage.getItem("sfb.tally") || "[]").length, q: document.getElementById("q").value,
+  }));
+  const type = async (digits, ms) => { await page.fill("#q", ""); await settle(page, 150); await page.click("#q"); await page.keyboard.type(digits, { delay: 40 }); await settle(page, ms); return seen(); };
+  const grouped = `${item.upc[0]} ${item.upc.slice(1, 6)} ${item.upc.slice(6, 11)} ${item.upc[11]}`;
+
+  // too few digits: quiet through the short pause, the guidance once the person has stopped
+  let s = await type(item.upc.slice(0, 5), 1500);
+  check("F81", "five digits and a pause of a second and a half: still nothing said", s.text === "" && !s.toast, JSON.stringify(s));
+  await settle(page, 1900);
+  s = await seen();
+  check("F81", "after three seconds without a key: \"Barcode incomplete.\" and what to do, in the owner's words", s.note === "Barcode incomplete. Continue entering digits, or type the product name." && s.near.length === 0 && s.codes === 0, JSON.stringify(s));
+  check("F81", "the same is announced to a screen reader", /Barcode incomplete\. Continue entering digits/.test(s.live), s.live);
+  await page.keyboard.type(item.upc[5]); await settle(page, 300);
+  s = await seen();
+  check("F81", "the next digit takes the guidance away again", s.text === "", JSON.stringify(s));
+
+  // the ten large digits (the small digit at each end left out): the item is offered after the short pause
+  s = await type(item.upc.slice(1, 11), 300);
+  check("F81", "ten digits: nothing for the first moment", s.text === "", JSON.stringify(s));
+  await settle(page, 1000);
+  s = await seen();
+  check("F81", "ten digits: the item whose barcode has them between its two end digits is offered as a possible match", s.near.length === 1 && s.near[0].title.includes(item.name.slice(0, 14)) && s.near[0].code === grouped, JSON.stringify(s));
+  check("F81", "its barcode is shown as printed, the two digits that were not typed marked", s.near[0]?.marked === item.upc[0] + item.upc[11], JSON.stringify(s.near));
+  check("F81", "the screen says the number is incomplete and how to choose", s.note === "Barcode incomplete. Select the item above if its barcode matches the one on the package, or continue entering digits." && /1 possible match/.test(s.live), JSON.stringify({ note: s.note, live: s.live }));
+  check("F81", "the marks are also said in words for a screen reader", s.near[0]?.words === "The first and last digits were not entered.", JSON.stringify(s.near));
+  // the statement sits by the search box and the item over it: with the keyboard up, the statement is what stays in view
+  const lay = await page.evaluate(() => { const n = document.querySelector("#list .empty--number").getBoundingClientRect(), r = document.querySelector("#list [data-near]").getBoundingClientRect(), dock = document.getElementById("q").getBoundingClientRect(); return { note: [Math.round(n.top), Math.round(n.bottom)], row: [Math.round(r.top), Math.round(r.bottom)], dock: Math.round(dock.top) }; });
+  check("F81", "the statement is under the possible match, just over the search box", lay.row[1] <= lay.note[0] + 1 && lay.note[1] <= lay.dock + 1 && lay.dock - lay.note[1] < 80, JSON.stringify(lay));
+  check("F81", "nothing opened and nothing was added by itself", !s.sheet && s.tally === 0, JSON.stringify(s));
+  const mark = await page.evaluate(() => { const m = document.querySelector("#list .digit-diff"); const c = getComputedStyle(m), p = getComputedStyle(m.parentElement); return { weight: Number(c.fontWeight), parent: Number(p.fontWeight), line: c.textDecorationLine }; });
+  check("F81", "a marked digit differs by weight and an underline, not by colour alone", mark.weight >= 700 && mark.weight > mark.parent && /underline/.test(mark.line), JSON.stringify(mark));
+  const row = await rect(page, "#list [data-near]"), v = await vp(page);
+  check("F81", "the possible match is a full row inside the screen, at least 44px tall", inside(row, v) && row.h >= 44, fmt(row));
+  await page.click("#list [data-near]");
+  await page.waitForSelector("#sheet[open]", { timeout: 5000 }).catch(() => {});
+  await settle(page, 600);
+  const sheet = await page.evaluate(() => ({ open: document.getElementById("sheet").open, text: document.getElementById("sheet").innerText.replace(/\s+/g, " "), kind: document.getElementById("sheetKind")?.textContent || "", tally: JSON.parse(localStorage.getItem("sfb.tally") || "[]").length }));
+  check("F81", "the opened item is labelled \"Possible match\", not \"Exact item\"", sheet.kind === "Possible match", sheet.kind);
+  check("F81", "a tap opens the item with a note to compare the barcode and the name with the package", sheet.open && sheet.text.includes(`This item was suggested for the number entered (${item.upc.slice(1, 11)}). Confirm that the barcode ${grouped} and the name match the package before adding.`) && sheet.tally === 0, sheet.text.slice(0, 300));
+  await page.keyboard.press("Escape"); await settle(page, 500);
+
+  // Enter says at once what the pause would say, and opens nothing
+  await page.fill("#q", ""); await settle(page, 150); await page.click("#q"); await page.keyboard.type(item.upc.slice(0, 9), { delay: 40 }); await page.keyboard.press("Enter"); await settle(page, 400);
+  s = await seen();
+  check("F81", "Enter on too few digits says \"Barcode incomplete.\" at once, with no sheet and no toast", /^Barcode incomplete\./.test(s.note) && !s.sheet && !s.toast && s.tally === 0, JSON.stringify(s));
+  await page.keyboard.press("Enter"); await settle(page, 400);
+  s = await seen();
+  check("F81", "a second Enter changes nothing and adds nothing", /^Barcode incomplete\./.test(s.note) && !s.sheet && s.tally === 0, JSON.stringify(s));
+
+  // digits and Enter in the very same instant (a keyboard-wedge scanner): still at once, not after the pause
+  await page.fill("#q", ""); await settle(page, 150); await page.click("#q");
+  await page.evaluate((d) => { const q = document.getElementById("q"); q.value = d; q.dispatchEvent(new Event("input", { bubbles: true })); q.form.requestSubmit(); }, item.upc.slice(1, 11));
+  await settle(page, 350);
+  s = await seen();
+  check("F81", "digits and Enter in one instant: the possible match shows at once, not after the pause", s.near.length === 1 && /^Barcode incomplete\./.test(s.note) && !s.sheet, JSON.stringify(s));
+  // Enter with a possible match on screen: it stays offered, nothing opens, nothing is added, however often
+  for (let k = 0; k < 3; k++) { await page.keyboard.press("Enter"); await settle(page, 200); }
+  s = await seen();
+  check("F81", "Enter three times with a possible match on screen: nothing opens and nothing is added", s.near.length === 1 && !s.sheet && s.tally === 0 && !s.toast, JSON.stringify(s));
+  // a space after the number, Enter, and the search run again as when more of the price list arrives: the statement stays
+  await page.fill("#q", ""); await settle(page, 150); await page.click("#q"); await page.keyboard.type(item.upc.slice(0, 4) + "9 ", { delay: 40 }); await page.keyboard.press("Enter"); await settle(page, 300);
+  await page.evaluate(() => window.__sfb.runSearch(window.__sfb.state.query)); await settle(page, 300);
+  s = await seen();
+  check("F81", "the same number searched again by the app keeps what it said, a space after it or not", /^Barcode incomplete\./.test(s.note), JSON.stringify(s));
+  // a pause that ends under another layer is not announced there
+  await page.fill("#q", ""); await settle(page, 150); await page.click("#q"); await page.keyboard.type("12345678", { delay: 40 });   // eight digits that fail the check digit: spoken of after the long pause
+  const liveBefore = (await seen()).live;
+  await page.tap("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 3300);
+  s = await seen();
+  check("F81", "a pause that ends while Settings is open announces nothing behind it", s.live === liveBefore && !/Barcode not valid/.test(s.live), JSON.stringify({ liveBefore, live: s.live }));
+  await page.keyboard.press("Escape"); await settle(page, 500);
+
+  // a store's price label and a produce code are read as before and get no possible match
+  s = await type("212345" + "6" + "0599", 1100);
+  const label = { near: s.near.length, note: s.note };
+  s = await type("3999", 1100);
+  check("F81", "a store's price label and a produce code get no possible match and no statement", label.near === 0 && label.note === "" && s.near.length === 0 && s.note === "", JSON.stringify({ label, plu: s }));
+
+  // eleven digits, the first one left out: the item, and no "Not in price list" row for a number that was not typed
+  s = await type(item.upc.slice(1), 1100);
+  check("F81", "eleven digits without the first: the item is offered, its first digit marked, and no row for the number with a check digit added", s.near.length === 1 && s.near[0].code === grouped && s.near[0].marked === item.upc[0] && s.codes === 0, JSON.stringify(s));
+  await page.keyboard.press("Enter"); await settle(page, 400);
+  s = await seen();
+  check("F81", "Enter on them keeps the item offered and opens nothing", s.near.length === 1 && !s.sheet && s.tally === 0, JSON.stringify(s));
+  // the first eleven digits of the item (its last digit left out) are the item, as before: Enter opens it and adds nothing
+  await page.fill("#q", ""); await settle(page, 150); await page.click("#q"); await page.keyboard.type(item.upc.slice(0, 11), { delay: 40 }); await page.keyboard.press("Enter");
+  await page.waitForSelector("#sheet[open]", { timeout: 5000 }).catch(() => {}); await settle(page, 400);
+  s = await seen();
+  check("F81", "eleven digits without the last are read with it added, as before: Enter opens the item and adds nothing", s.sheet && s.tally === 0, JSON.stringify(s));
+  await page.keyboard.press("Escape"); await settle(page, 500);
+
+  // twelve digits, the last one wrong
+  const wrong = item.upc.slice(0, 11) + ((Number(item.upc[11]) + 1) % 10);
+  s = await type(wrong, 1100);
+  check("F81", "twelve digits that fail the check digit: \"Barcode not valid.\" with the item first among the possible matches, the wrong digit marked", /^Barcode not valid\. Select (the|an) item above if its barcode matches the one on the package, or check the digits entered\.$/.test(s.note) && s.near[0]?.code === grouped && s.near[0]?.marked === item.upc[11] && s.near.length <= 3 && s.codes === 0, JSON.stringify(s));
+  s = await type("123456789013", 1100);
+  check("F81", "the same with nothing near in the list: what to do, and no \"Not in price list\" row for a number that is not a barcode", s.note === "Barcode not valid. Check the digits entered, or type the product name." && s.near.length === 0 && s.codes === 0, JSON.stringify(s));
+  await page.keyboard.press("Enter"); await settle(page, 400);
+  s = await seen();
+  check("F81", "Enter on it opens nothing", !s.sheet && !s.toast && /^Barcode not valid\./.test(s.note), JSON.stringify(s));
+
+  // eight digits that fail the check may be a longer number on its way: said only after the long pause
+  s = await type("04252615", 1500);
+  const early8 = s.text;
+  await settle(page, 1900);
+  s = await seen();
+  check("F81", "eight digits that fail the check digit: nothing after the short pause, \"Barcode not valid.\" after the long one", early8 === "" && s.note === "Barcode not valid. Check the digits entered, or type the product name.", JSON.stringify({ early8, s }));
+
+  s = await type("1234567890123456", 1100);
+  check("F81", "more than 14 digits: \"Number too long.\"", s.note === "Number too long. A barcode has no more than 14 digits. Check the digits entered." && s.codes === 0, JSON.stringify(s));
+
+  // a whole barcode is untouched by all this
+  s = await type(item.upc, 500);
+  check("F81", "the whole barcode shows its item at once, with nothing said", s.codes === 1 && s.note === "" && s.near.length === 0 && s.text.includes(item.name.slice(0, 14)), JSON.stringify(s));
+  s = await type("012345678905", 1100);
+  check("F81", "a whole barcode the list does not have: \"Not in price list\" as before, and no possible match", s.codes === 1 && /Not in price list/i.test(s.text) && s.note === "" && s.near.length === 0, JSON.stringify(s));
+
+  // the scanner's typed-number box: the same possible match, shown where results are shown
+  await page.fill("#q", ""); await settle(page, 200);
+  await page.click("#scanBtn"); await page.waitForSelector("#scanner:not([hidden])"); await settle(page, 800);
+  await page.click("#scanTypeBtn"); await settle(page, 200);
+  await page.fill("#scanTypeInput", "12345"); await page.keyboard.press("Enter"); await settle(page, 500);
+  s = await seen();
+  const stillOpen = await page.evaluate(() => !document.getElementById("scanner").hidden);
+  check("F81", "the scanner's typed box, too few digits and nothing near: the scanner stays and says so, with what to do", stillOpen && s.toast === "Barcode incomplete. 5 digits entered; most barcodes have 12. Continue entering digits.", JSON.stringify(s));
+  await page.fill("#scanTypeInput", "123456789013"); await page.keyboard.press("Enter"); await settle(page, 500);
+  s = await seen();
+  check("F81", "twelve digits that fail the check digit there, nothing near: \"Barcode not valid.\", no sheet, the number kept", !s.sheet && /Barcode not valid\. Check the digits entered\./.test(await page.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" "))) && (await page.inputValue("#scanTypeInput")) === "123456789013" && (await page.evaluate(() => !document.getElementById("scanner").hidden)), JSON.stringify(s));
+  const depth = await page.evaluate(() => history.length);
+  // Enter twice in one instant, then a third time a moment later: one close, the app not left, the scanner not opened again
+  await page.fill("#scanTypeInput", item.upc.slice(1, 11));
+  await page.evaluate(() => { const f = document.getElementById("scanTypeForm"); f.requestSubmit(); f.requestSubmit(); });
+  await page.waitForFunction(() => document.getElementById("scanner").hidden, null, { timeout: 5000 }).catch(() => {});
+  await settle(page, 150);
+  await page.keyboard.press("Enter");
+  await settle(page, 600);
+  s = await seen();
+  check("F81", "the ten large digits typed there: the scanner closes and the search shows the number with its possible match", s.q === item.upc.slice(1, 11) && s.near.length === 1 && s.near[0].code === grouped && /^Barcode incomplete\./.test(s.note) && !s.sheet && s.tally === 0, JSON.stringify(s));
+  const back = await page.evaluate(() => ({ modal: history.state?.modal || null, inert: document.querySelector("main")?.inert || false, url: location.pathname, scanner: !document.getElementById("scanner").hidden, focus: document.activeElement?.id || "", depth: history.length }));
+  check("F81", "the scanner left no history entry and no inert page behind", back.modal === null && !back.inert, JSON.stringify(back));
+  check("F81", "Enter pressed again and again there closes the scanner once: the app is not left and the scanner does not come back", back.url === "/" && !back.scanner && back.depth === depth, JSON.stringify({ back, depth }));
+  check("F81", "the search box has the focus afterwards, so the next key goes on with the number", back.focus === "q", JSON.stringify(back));
 });
 
 // Sheets close by a drag on their whole header, not only the 21px handle; a short drag springs back without moving the
@@ -1491,7 +1646,7 @@ await scenario(["V-P10", "V-P14", "V-C3", "V-S9", "V-S6"], "the tally's total st
   // a number that is not a barcode: the reason, with the caution icon
   await page.evaluate(() => window.__sfb.openCode("12345")); await settle(page, 400);
   const bad = await page.evaluate(() => { const t = [...document.querySelectorAll(".toast")].pop(); return t ? { text: t.innerText.replace(/\s+/g, " ").trim(), warn: t.classList.contains("toast--warn"), icon: t.querySelector("use")?.getAttribute("href"), colour: getComputedStyle(t.querySelector(".ico")).color, ok: (() => { const o = document.createElement("div"); o.className = "toast"; o.innerHTML = '<svg class="ico"></svg>'; t.parentElement.appendChild(o); const c = getComputedStyle(o.firstChild).color; o.remove(); return c; })() } : null; });
-  check("V-C3", "a number that is not a barcode says how many digits it has and how many a barcode has", !!bad && /^That is 5 digits\. Most barcodes have 12/.test(bad.text), JSON.stringify(bad));
+  check("V-C3", "a number that is not a barcode says how many digits it has and how many a barcode has", !!bad && bad.text === "Barcode incomplete. 5 digits entered; most barcodes have 12. Continue entering digits.", JSON.stringify(bad));
   check("V-C3", "... under the caution icon in the caution colour, not the tick of a success", bad?.warn && bad.icon === "#i-alert" && bad.colour !== bad.ok, JSON.stringify(bad));
   // S9: a brand typed without its apostrophe is marked in the name that has one
   const brand = await page.evaluate(async () => { for (let r = 0; r < 600; r++) { const it = await window.__sfb.db.item(r); const m = it && /^([A-Za-z]{4,})['’]s\b/.exec(it.brand || ""); if (m && new RegExp(`^${m[1]}['’]s\\b`, "i").test(it.name)) return m[1]; } return null; });

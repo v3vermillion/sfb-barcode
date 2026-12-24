@@ -11,6 +11,8 @@ exact item and its current price. Prices come from the Walmart I/O Affiliate API
 - docs/DECISIONS.md is the source of truth; append a dated entry for every new decision.
 - Never commit secrets. They live in GitHub Actions secrets, Cloudflare Worker secrets, and the owner's password manager.
 - The owner works from a phone. Anything that must run goes through GitHub Actions or Cloudflare.
+- Text the app shows to volunteers is formal: what is the case, then what to do ("**Barcode incomplete.** Continue entering digits, or type the product name."); no question put to
+  the reader, nothing chatty. A change that is only wording goes to the owner as options before it is pushed (docs/DECISIONS.md 2026-12-24).
 
 ## How the pipeline runs itself (since 2026-10-07)
 Nothing waits for a human. `.github/workflows/pipeline.yml` is scheduled every 30 minutes (17 and 47 past the hour; GitHub fires it irregularly, see RUNBOOK) and chains its own next run:
