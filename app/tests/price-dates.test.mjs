@@ -11,7 +11,7 @@ import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { openPack } from "../tools/search-harness.mjs";
-import { priceDateOf, priceDatesOf, notesFor, fromItem } from "../public/js/resolve.js";
+import { priceDateOf, priceDatesOf, mainPriceDateOf, MAIN_SHARE, notesFor, fromItem } from "../public/js/resolve.js";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SPAN = 16777216;
@@ -50,9 +50,41 @@ test("a pack that states no date for its carried-over rows gives none (never a g
 
 test("priceDatesOf lists every older date in the list with its departments, oldest first", () => {
   assert.deepEqual(priceDatesOf(MANIFEST), { list: "2026-10-21", carried: [
-    { date: "2026-09-30", depts: ["Pets"] }, { date: "2026-10-13", depts: ["Food", "Pharmacy"] }] });
-  assert.deepEqual(priceDatesOf({ priceDate: "2026-10-21", shards: [{ id: "food" }] }), { list: "2026-10-21", carried: [] });
-  assert.deepEqual(priceDatesOf(null), { list: "", carried: [] });
+    { date: "2026-09-30", depts: ["Pets"] }, { date: "2026-10-13", depts: ["Food", "Pharmacy"] }], fresh: ["Baby"] });
+  assert.deepEqual(priceDatesOf({ priceDate: "2026-10-21", shards: [{ id: "food" }] }), { list: "2026-10-21", carried: [], fresh: ["food"] });
+  assert.deepEqual(priceDatesOf(null), { list: "", carried: [], fresh: [] });
+});
+
+// The date the header, the banner and Settings go by. A list published department by department (2026-12-22) carries
+// the others over: its own date is then the date of the few it repriced, and a green "Prices Dec 23" stood over food
+// prices from October 13.
+test("mainPriceDateOf: the oldest day the food-and-essentials departments are priced from, not the list's own date", () => {
+  const shard = (id, tier, items, date, name) => ({ id, tier, items, ...(date ? { carried: { date, items, depts: [name] } } : {}) });
+  // the published list of 2026-12-23: only Pets repriced
+  const partial = { priceDate: "2026-12-23", shards: [
+    shard("food", "core", 231681, "2026-10-13", "Food"), shard("health", "core", 134504, "2026-10-20", "Health"),
+    shard("pharmacy", "core", 11, "2026-10-13", "Pharmacy"), shard("personal", "core", 60001, "2026-10-13", "Personal Care"),
+    shard("pets", "core", 139496), shard("home", "more", 400000, "2026-09-01", "Home")] };
+  assert.deepEqual(mainPriceDateOf(partial), { date: "2026-10-13", list: "2026-12-23", behind: true, depts: ["Food", "Pharmacy", "Personal Care"] });
+  // a list that repriced every essentials department is its own date, whatever the other departments carry
+  const whole = { priceDate: "2026-12-23", shards: [shard("food", "core", 1000), shard("pets", "core", 500), shard("home", "more", 900, "2026-10-01", "Home")] };
+  assert.deepEqual(mainPriceDateOf(whole), { date: "2026-12-23", list: "2026-12-23", behind: false, depts: [] });
+  // a sliver carried over (under MAIN_SHARE of the essentials) does not date the whole list: its items carry their own note
+  assert.ok(MAIN_SHARE > 0.01 && MAIN_SHARE < 0.2);
+  const sliver = { priceDate: "2026-12-23", shards: [shard("food", "core", 9900), shard("pharmacy", "core", 100, "2026-08-01", "Pharmacy")] };
+  assert.equal(mainPriceDateOf(sliver).date, "2026-12-23"); assert.equal(mainPriceDateOf(sliver).behind, false);
+  // a pack without tiers: every shard counts; without shards or a date: the list's date, or nothing
+  assert.equal(mainPriceDateOf({ priceDate: "2026-12-23", shards: [{ id: "a", items: 10, carried: { date: "2026-11-01", items: 10, depts: ["Food"] } }] }).date, "2026-11-01");
+  assert.deepEqual(mainPriceDateOf({ priceDate: "2026-12-23", files: {} }), { date: "2026-12-23", list: "2026-12-23", behind: false, depts: [] });
+  assert.deepEqual(mainPriceDateOf({ published: "2026-12-23T10:00:00+00:00" }), { date: "2026-12-23", list: "2026-12-23", behind: false, depts: [] });
+  assert.deepEqual(mainPriceDateOf(null), { date: "", list: "", behind: false, depts: [] });
+});
+
+test("an item carried over on the day the header already shows has no note of its own", () => {
+  const res = fromItem({ ...item(0, 7, true), upc: "00078742054261" });
+  const ctx = { priceDateLong: "December 23, 2026", carriedDateLong: "October 13, 2026" };
+  assert.ok(notesFor(res, ctx).some((n) => /last updated on October 13, 2026/.test(n.text)), "older than the header's date: said");
+  assert.ok(!notesFor(res, { ...ctx, carriedExpected: true }).some((n) => /update/.test(n.text)), "the header's own date: the note would repeat it on every item");
 });
 
 test("the carried-over note names the day the price was last updated, and keeps the undated sentence without one", () => {

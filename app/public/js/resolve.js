@@ -20,12 +20,53 @@ export function kindLabel(res) {
   return KIND_LABEL[res.kind] || res.kind;
 }
 
-/** Walmart names usually already start with the brand ("Great Value Peanut Butter…"); never print it twice. */
+/** Letters and digits only, lower case, accents dropped, with the place of each kept character in the text: the brand
+ * field and the name spell a brand differently ("Campbell's" / "Campbells" / "Campbell’s", "M&M'S" / "M&M's",
+ * "Coca-Cola" / "Coca Cola"), and they are the same brand. */
+function foldWithPlaces(text) {
+  let folded = ""; const at = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i].normalize("NFD")[0].toLowerCase();
+    if (/[a-z0-9]/.test(c)) { folded += c; at.push(i); }
+  }
+  return { folded, at };
+}
+const isWordChar = (c) => c != null && /[\p{L}\p{N}]/u.test(c);
+/** Walmart's names carry "Nature'S Path" and "Bob'S Red Mill": a capital S after an apostrophe in a word that is not
+ * all capitals is a possessive that a title-casing step got wrong (3,735 rows of the list of 2026-12-23). */
+const tidyName = (name) => name.replace(/(?<=\p{Ll})(['’])S(?![\p{L}\p{N}])/gu, "$1s");
+/** Walmart names usually already start with the brand ("Great Value Peanut Butter…"); never print it twice. The brand
+ * is found whatever its apostrophes, hyphens, accents and capitals (an exact comparison printed "Campbell's Campbells
+ * Condensed…"), and a name that itself says the brand twice in a row ("Mutti Mutti Tomatoes", "Welchs Welchs Jelly")
+ * says it once. */
 export function splitTitle(item) {
-  const brand = (item.brand || "").trim(), name = (item.name || "").trim();
+  const brand = (item.brand || "").trim(), name = tidyName((item.name || "").trim());
   if (!brand) return { pre: "", brand: "", rest: name };
-  const i = name.toLowerCase().indexOf(brand.toLowerCase());
-  if (i >= 0) return { pre: name.slice(0, i), brand: name.slice(i, i + brand.length), rest: name.slice(i + brand.length) };   // "(2 pack) Great Value …"
+  const b = foldWithPlaces(brand).folded, n = foldWithPlaces(name);
+  if (b) {
+    for (let from = n.folded.indexOf(b); from >= 0; from = n.folded.indexOf(b, from + 1)) {
+      const start = n.at[from]; let end = n.at[from + b.length - 1] + 1;
+      // whole words only: "Dove" is not the brand in "Dovetail"
+      if (isWordChar(name[start - 1]) || isWordChar(name[end])) continue;
+      // the name's own possessive belongs to the brand: brand "Campbell", name "Campbell's Condensed…"
+      const poss = /^['’]s(?![\p{L}\p{N}])/iu.exec(name.slice(end));
+      if (poss) end += poss[0].length;
+      // the same brand again, straight after: once is enough
+      let restAt = end;
+      for (;;) {
+        const gap = /^\s+/.exec(name.slice(restAt));
+        if (!gap) break;
+        const again = foldWithPlaces(name.slice(restAt + gap[0].length));
+        if (!again.folded.startsWith(b)) break;
+        let stop = restAt + gap[0].length + again.at[b.length - 1] + 1;
+        if (isWordChar(name[stop])) break;
+        const p2 = /^['’]s(?![\p{L}\p{N}])/iu.exec(name.slice(stop));
+        if (p2) stop += p2[0].length;
+        restAt = stop;
+      }
+      return { pre: name.slice(0, start), brand: name.slice(start, end), rest: name.slice(restAt) };   // "(2 pack) Great Value …"
+    }
+  }
   return { pre: "", brand, rest: ` ${name}` };
 }
 export function titleOf(item) {
@@ -296,18 +337,49 @@ export function priceDateOf(item, manifest) {
   const d = manifest?.shards?.[Math.floor(Number(item.rank) / SHARD_SPAN)]?.carried?.date;
   return { date: isDay(d) && (!list || d <= list) ? d : null, list, carried: true };
 }
-/** Every date the open list's prices are from: { list, carried: [{ date, depts: [names] }] oldest first }. `carried` is
- *  empty when every department was crawled for this list, or the pack does not say. */
+/** Every date the open list's prices are from: { list, carried: [{ date, depts: [names] }] oldest first, fresh: [names] }.
+ *  `carried` is empty when every department was crawled for this list, or the pack does not say; `fresh` names the
+ *  departments that were crawled for it (empty when the pack names no departments). */
 export function priceDatesOf(manifest) {
   const list = manifest?.priceDate || String(manifest?.published || "").slice(0, 10) || "";
-  const by = new Map();
+  const by = new Map(), fresh = new Set();
   for (const sh of manifest?.shards || []) {
-    const c = sh?.carried;
-    if (!c || !isDay(c.date) || (list && c.date > list)) continue;
-    if (!by.has(c.date)) by.set(c.date, new Set());
-    for (const d of c.depts?.length ? c.depts : [sh.name || sh.id]) by.get(c.date).add(d);
+    const c = sh?.carried, dated = c && isDay(c.date) && !(list && c.date > list);
+    const old = dated ? (c.depts?.length ? c.depts : [sh.name || sh.id]) : [];
+    if (dated) { if (!by.has(c.date)) by.set(c.date, new Set()); for (const d of old) by.get(c.date).add(d); }
+    // a department whose rows fill two shards (Home) is named once, by whichever shard says it first
+    if (!dated || (Number(c.items) || 0) < (Number(sh.items) || 0)) for (const d of sh.depts?.length ? sh.depts : [sh.name || sh.id]) if (!old.includes(d)) fresh.add(d);
   }
-  return { list, carried: [...by].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([date, depts]) => ({ date, depts: [...depts] })) };
+  for (const depts of by.values()) for (const d of depts) fresh.delete(d);
+  return { list, carried: [...by].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([date, depts]) => ({ date, depts: [...depts] })), fresh: [...fresh] };
+}
+/** The date the app's status goes by: { date, list, behind, depts }. Since 2026-12-22 a list is published as soon as
+ *  some departments are finished, so its own date can be one department's: the list of 2026-12-23 repriced Pets alone
+ *  and carried Food over from October 13, and the header said "Prices Dec 23" with a green dot over food prices 71
+ *  days old. `date` is the oldest day among the food-and-essentials departments (the manifest's "core" tier; every
+ *  shard when the pack names no tiers), counting only days that MAIN_SHARE or more of those items are from, so a
+ *  department of a dozen rows left behind does not turn the whole app amber (its items still say their own date).
+ *  `behind`: that day is before the list's own; `depts`: the core departments priced on it (empty when it is the
+ *  list's own). A pack that dates nothing gives the list's date. */
+export const MAIN_SHARE = 0.05;
+export function mainPriceDateOf(manifest) {
+  const list = manifest?.priceDate || String(manifest?.published || "").slice(0, 10) || "";
+  const shards = (manifest?.shards || []).filter(Boolean);
+  const core = shards.some((sh) => sh.tier === "core") ? shards.filter((sh) => sh.tier === "core") : shards;
+  const by = new Map(); let total = 0;
+  for (const sh of core) {
+    const n = Math.max(0, Number(sh.items) || 0), c = sh.carried;
+    const dated = c && isDay(c.date) && !(list && c.date >= list);
+    const old = dated ? Math.min(n, c.items == null ? n : Math.max(0, Number(c.items) || 0)) : 0;
+    total += n;
+    if (!old) continue;
+    const g = by.get(c.date) || { items: 0, depts: new Set() };
+    g.items += old; for (const d of c.depts?.length ? c.depts : [sh.name || sh.id]) g.depts.add(d);
+    by.set(c.date, g);
+  }
+  let date = list, depts = [];
+  for (const [d, g] of by) if (total > 0 && g.items >= total * MAIN_SHARE && (!date || d < date)) { date = d; depts = [...g.depts]; }
+  return { date, list, behind: !!date && !!list && date < list, depts };
 }
 
 /** Human notes that explain the price's provenance; shown under the title. ctx: priceDateLong (the price list's date in
@@ -334,7 +406,7 @@ export function notesFor(res, ctx = {}) {
     notes.push({ tone: "equiv", text: `Walmart's listed price${e.rawCents != null ? ` (${moneyText(e.rawCents)})` : ""} is outside the normal range for this kind of item, so it is valued at ${how} instead.` });
   } else if (res.kind === "equivalent") {
     const e = res.equiv;
-    notes.push({ tone: "equiv", text: `Not sold at Walmart. Valued at the price of the closest Walmart equivalent by type and size (${e.confidence === "high" ? "close match" : e.confidence === "medium" ? "fair match" : e.confidence === "rough" ? "rough estimate" : "rough match"}).` });
+    notes.push({ tone: "equiv", text: `Not sold at Walmart. Valued at the price of the closest Walmart equivalent by type and size.` });   // how close is on the chip beside the size ("Close match"), once (P7)
     if (e.storeTier) notes.push({ tone: "equiv", text: "A store brand: valued at about half the comparable national brand's price, the way Walmart's own brands are priced." });
     if (e.lookedUp) notes.push({ tone: "", text: `Named by ${sourceName(e.lookedUp)}; found by the daily lookup of barcodes volunteers scanned.` });
     else if (!e.basis) notes.push({ tone: "warn", text: "The Walmart item this estimate was based on is no longer listed, so the value is approximate." });
@@ -345,7 +417,9 @@ export function notesFor(res, ctx = {}) {
     else if (res.label.checkOk === false) notes.push({ tone: "warn", text: "The barcode's check digit does not match, but the price digits are valid. Compare it with the price printed on the label." });
   }
   if (res.kind === "plu") {
-    if (res.entry.source === "typical") notes.push({ tone: "warn", text: "This produce code is not in the current price list. The price shown is the typical Walmart price." });
+    // a plain note: the line under the price already says "Typical Walmart price", and nothing here needs checking
+    // (the caution tone is for what a volunteer must look at again, P12)
+    if (res.entry.source === "typical") notes.push({ tone: "", text: "This produce code is not in the current price list. The price shown is the typical Walmart price." });
     if (res.plu.organic) notes.push({ tone: "", text: "Organic (9-prefix). Priced as the conventional item." });
   }
   if (res.kind === "not-ready") {
@@ -382,7 +456,10 @@ export function notesFor(res, ctx = {}) {
     // a department is re-crawled every 30 days; between runs its rows carry over whole (crawler/process.py), and the pack
     // says which day they were last priced (priceDateOf); a pack that does not keeps the undated sentence
     if (it.pricedOn && ctx.carriedDateLong) notes.push({ tone: "equiv", text: `Walmart had no price of its own for this item at the ${ctx.priceDateLong || "latest"} update. Its price was last updated on ${ctx.carriedDateLong}.` });
-    else if (it.carried) notes.push({ tone: "equiv", text: ctx.carriedDateLong
+    // carriedExpected: the price is as recent as the date the header shows (mainPriceDateOf), so there is nothing to
+    // explain; the note is for the exception. Without it the note stood on nearly every item of a list that repriced
+    // one department (P6), and a note on everything is read by nobody.
+    else if (it.carried && !ctx.carriedExpected) notes.push({ tone: "equiv", text: ctx.carriedDateLong
       ? `This item's department was not part of the ${ctx.priceDateLong || "latest"} update. Its price was last updated on ${ctx.carriedDateLong}.`
       : `This item's department was not part of the ${ctx.priceDateLong || "latest"} update, so its price is from the previous price list.` });
     if (it.promo) notes.push({ tone: "", text: "This was a Rollback or sale price at the last update." });

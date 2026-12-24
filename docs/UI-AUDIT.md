@@ -184,6 +184,35 @@ but the iOS behaviour itself can only be seen on a device). The check column giv
 | Q7 | Tallies saved by earlier versions; the shared text | Lines without the new fields load and work as they are; the shared text and the totals carry the changed quantities | Q7 |
 | Q8 | A scanner's code typed into a quantity box | Six or more digits ended by Enter in a quantity box are a barcode: the box keeps its number, nothing is added or changed, the item opens | Q8 |
 
+### Review of 2026-12-23 (the dark-mode findings document)
+
+A review of the live app in dark mode listed 61 findings (launch L, glow G, prices P, search S, scanner C, home H,
+wording W, desktop D), none approved. Each was checked against the code and the published list before it was built;
+docs/DECISIONS.md (that date) says what was not built and why. The checks are named V-<the review's id>; those marked
+(live) run in `tools/unknown-check.mjs`, where the live price check is switched on, and the ranking in
+`tests/search.test.mjs` and the gold set.
+
+| Id | Finding | Fix | Check |
+|---|---|---|---|
+| P1, W1 | The list of 2026-12-23 repriced Pets alone and carried Food over from October 13, yet the header said "Prices Dec 23" with a green dot and no banner came at 71 days; Settings put three paragraphs of dates under a green tick | The pill, the dot, the banner and Settings go by the oldest day the food-and-essentials departments are priced from (5% or more of them); the banner says "Some prices …" and names the departments; Settings lists every date with its departments, old ones with their age, under a clock instead of a tick | V-P1, V-W1, PD1, PD3; price-dates and staleness unit tests |
+| P6 | Every carried-over item repeated in a note the date the header already shows | The note is kept for an item older than the header's date | V-P6 |
+| P3, P4, P13 | "Use this price" wrapped to three lines; the answer arriving moved the Add button; a 2-cent difference was drawn like a 40% one | "Use $2.24" on one line, named in full for a screen reader; the row has its final height from the start; within 3 cents or 1% is "About the same as the saved price" | V-P3, V-P4, V-P13 (live) |
+| P7 | An estimate read "Walmart.com price", said "close match" twice and "no current price" a third time | "Estimate from Walmart.com prices"; the match quality stands on the chip; the live row appears only when Walmart has a price | V-P7 (live) |
+| P9 | A tally line added at a live price looked like the list's | The line says "live price Dec 23"; the note under the tally explains it | V-P9 (live) |
+| P10 | On a long tally the total and Share were screens below the first line | Total, Share and Clear stay at the sheet's foot at every size | V-P10 |
+| P12, P14 | The typical produce price carried a caution; Undo left after four seconds | A plain note; a toast with an action stays 8 s | V-P14; resolve unit tests |
+| S1, S2 | "eggs" led with candy eggs, "bananas" with a drink mix, "butter" with peanut butter, and the gold set accepted it | In Produce and Dairy & Eggs "not available" is not counted against a listing (Walmart ships none of it); the fresh thing leads unless cans own the word three to one; a typed plural counts; the gold set asks for the food first | search unit test "the fresh aisles"; gold entries eggs, milk, grapes, butter, bananas, apples |
+| S4, S10 | "Campbell's Campbells Condensed", "Mutti Mutti", "Nature'S Path" | The brand is found in the name whatever its apostrophe, hyphen or case, said once; the miscased possessive is tidied | resolve unit tests |
+| S6, S7, S9 | A row without a size said nothing; a two-line message covered the best match and read "Kroger is Kroger's own brand"; "kelloggs" did not mark "Kellogg's" | "Size not listed"; the list leaves the message's measured height free; "Kroger's own brand, not sold at Walmart"; the mark ignores an apostrophe | V-S7, V-S9 |
+| G1 to G3, G7, G8 | The 24 px halo made button edges look out of focus, and sat on the tally pill and the walkthrough's demo button | 10 px on the primary controls (the owner's halo, 2026-10-12, kept tight); none on the pill and the demo; focus is a ring | V-G1 |
+| G4, G5 | A 1.5 px blur smeared the page behind every sheet; rows ghosted through the strip over the results | A plain dim; solid strips | V-G4, V-G5 |
+| G6, G9 | The walkthrough's ring glowed 22 px; a switch that was off was nearly invisible and one that was on glowed | A 3 px ring; both states 3:1 against the panel, knob 3:1 against its track, no glow | V-G9 |
+| L2, L3, L7 | The boot bar was cut off before it was full; the fading icon hung over the home screen | The fade waits until the bar has been seen full (180 ms and a beat); the icon and wordmark leave first | V-L2 |
+| L5 | A saved Dark theme flashed light until the script had loaded | Applied by an inline script before the first paint | V-L5 |
+| C1, C2, C3, C4 | The scanner's number box had no edge; the frame moved 11 px when the hint wrapped; "Not a valid barcode number" came with a green tick; the camera help named a button Safari 18 no longer draws | A bordered dark box; room for two lines; "That is 5 digits. Most barcodes have 12 (some 8, 13 or 14)." with the caution icon; wording that fits both Safaris | V-C3 |
+| D1, D2, D3 | On a laptop the browser drew a light scrollbar through the dark page and the keyboard ring hid under a sheet's header | `color-scheme` follows the theme, thin themed scrollbars with a stable gutter, the ring drawn over the header | V-D1 |
+| H1, H4, W2 | The home cards' text and icons did not line up; the walkthrough's demo button was a full glowing button; About was one 17-line paragraph | One left edge and top-aligned icons; a quiet small button; About in three headed parts, Diagnostics with its arrow | screens |
+
 ## Check on a real iPhone before merging
 
 These behaviours depend on iOS itself and cannot be produced in Chromium:

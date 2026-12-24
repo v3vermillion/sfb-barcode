@@ -6,8 +6,8 @@ import { classifyCode, formatGtin } from "./barcode.js";
 import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
 import { reportable, recordUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared } from "./unknown.js";   // barcodes found nowhere, and what the daily lookup found
-import { stalenessLevel, stalenessText, ageText, daysSince } from "./staleness.js";
-import { priceDateOf, priceDatesOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
+import { stalenessLevel, stalenessText, ageText, daysSince, ageWords } from "./staleness.js";
+import { priceDateOf, priceDatesOf, mainPriceDateOf } from "./resolve.js";   // the date of a price: the list's, or a carried-over row's own
 import { connectionInfo, reportsWifi } from "./db-client.js";   // what the browser says about the connection (the download choice)
 import { keyedRun, keyedVerdict } from "./keyed.js";
 import { QTY_ASK_ABOVE, cleanQtyText, parseQty, stepQty, qtyText, qtyLabel, itemsText, asksFirst, crossesLimit, lineCents, addLine, undoAdd, setLineQty, loadTally, tallyText, tallyCount as countOf, tallyTotal as totalOf } from "./tally.js";
@@ -171,6 +171,9 @@ const icon = (name, cls = "ico") => `<svg class="${cls}" aria-hidden="true"><use
 }
 const haptic = (ms = 12) => { if (prefs.haptics && navigator.vibrate) { try { navigator.vibrate(ms); } catch { /* ignore */ } } };
 const priceDate = () => db.manifest?.priceDate || db.manifest?.published?.slice(0, 10) || "";
+/** The date the header, the banner and Settings go by (resolve.js mainPriceDateOf): the oldest day the food-and-essentials
+ * departments are priced from, which is the list's own date unless the list repriced only some of them. */
+const mainPrices = () => mainPriceDateOf(db.manifest);
 /** The departments the open price list carried over from an earlier one, in a sentence: "Departments not in that update
  * use prices from October 13, 2026." ("… or later" when they come from more than one list); "" when there are none or
  * the pack does not say. It follows a sentence that names the price list's own date. */
@@ -185,7 +188,9 @@ function highlight(text, toks) {
   const t = String(text ?? "");
   const words = toks.filter((w) => w.length >= 2 || /\d/.test(w));
   if (!words.length) return esc(t);
-  const re = new RegExp(`(^|[^a-z0-9])(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  // an apostrophe inside the printed word does not stop the match: "kelloggs" marks "Kellogg's" (the search itself
+  // already treats the two alike)
+  const re = new RegExp(`(^|[^a-z0-9])(${words.map((w) => [...w].map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("['’]?")).join("|")})`, "gi");
   let out = "", last = 0;
   for (const m of t.matchAll(re)) {
     const start = m.index + m[1].length;
@@ -218,9 +223,13 @@ function toastHost(page = false) {
   const dlg = page ? null : [el.sheet, el.tallySheet, el.settings].find((d) => d.open && !d._closeTimer);
   return dlg ? dialogToasts(dlg) : el.toasts;
 }
-function toast(text, { action, onAction, ms = 4200, iconName = "check", page = false } = {}) {
+/** ms: how long it stays (0: until dismissed). A toast with an action stays UNDO_MS unless told otherwise: at 4 s an
+ * Undo was gone before a volunteer holding a can had read it and reached the top of the screen (P14; WCAG 2.2.1 asks
+ * for time to act). warn: something to correct, drawn with the caution icon in the caution colour (C3). */
+const UNDO_MS = 8000;
+function toast(text, { action, onAction, ms = action ? UNDO_MS : 4200, iconName = "check", page = false, warn = false } = {}) {
   const t = document.createElement("div");
-  t.className = "toast";   // the container is the live region; the toast itself is not one more
+  t.className = warn ? "toast toast--warn" : "toast";   // the container is the live region; the toast itself is not one more
   t.innerHTML = `${icon(iconName)}<span>${esc(text)}</span>${action ? `<button type="button">${esc(action)}</button>` : ""}`;
   t.querySelector("button")?.addEventListener("click", () => { onAction?.(); dismiss(); });
   const dismiss = () => { if (!t.isConnected) return; t.classList.add("is-out"); setTimeout(() => t.remove(), 220); };
@@ -659,9 +668,11 @@ function priceStatus() {
   if (state.workerError) {
     return { state: "error", long: "Unavailable", short: "Error", live: "The price search stopped. Close and reopen the app.", card: { tone: "problem", icon: "info", title: "The price search stopped", sub: "Close and reopen the app." } };
   }
-  const date = fmtDate(priceDate()), dateLong = fmtDate(priceDate(), true);
+  // the oldest day the food and essentials are priced from; the list's own date unless it repriced only some of them (P1)
+  const main = mainPrices();
+  const date = fmtDate(main.date), dateLong = fmtDate(main.date, true);
   const out = online
-    ? { state: "ready", long: `Prices ${date}`, short: date, live: `Price list updated ${dateLong}.`, card: null }
+    ? { state: "ready", long: `Prices ${date}`, short: date, live: main.behind ? `${deptsText(main.depts)} prices are from ${dateLong}; the newest prices are from ${fmtDate(main.list, true)}.` : `Price list updated ${dateLong}.`, card: null }
     : { state: "ready", long: `Offline · ${date}`, short: "Offline", live: "Offline. Saved prices remain available.", card: null };
   if (db.storageFull) { out.card = { tone: "problem", icon: "info", title: "Phone storage is full", sub: `Free about ${db.storageFull.needMB} MB to finish downloading prices.` }; out.live = `Phone storage is full. Free about ${db.storageFull.needMB} MB to finish downloading prices.`; }
   else if (db.more) {
@@ -673,6 +684,11 @@ function priceStatus() {
   return out;
 }
 
+/** "Food", "Food and Baby", "Food and 2 more departments": the departments a date is said of, without a list. */
+function deptsText(depts) {
+  const d = depts || [];
+  return !d.length ? "Some" : d.length === 1 ? d[0] : d.length === 2 ? `${d[0]} and ${d[1]}` : `${d[0]} and ${d.length - 1} more departments`;
+}
 let statusCardHtml = "";
 function renderStatus() {
   const s = priceStatus();
@@ -869,7 +885,9 @@ document.addEventListener("visibilitychange", () => {
 // Sits under the header, above the content; the dock never moves. Re-evaluated on every database state change,
 // when the app comes back to the foreground, when the network comes and goes, and once an hour for a phone left open.
 function renderStale() {
-  const date = priceDate();
+  // by the oldest food-and-essentials prices, not the list's own date: a list that repriced one department reset the
+  // clock for all of them, and the warning at 60 days never came while food prices were 71 days old (P1)
+  const main = mainPrices(), date = main.date;
   const level = db.version ? stalenessLevel(date) : "fresh";
   state.stale = level;
   el.status.dataset.stale = level;
@@ -885,8 +903,10 @@ function renderStale() {
   const days = daysSince(date);
   // only what changed is written (the text is a live region: a rewrite would be announced again)
   const set = (node, prop, v) => { if (node[prop] !== v) node[prop] = v; };
-  set(el.stale.querySelector(".stale-text b"), "textContent", stalenessText(level, days));
-  set(el.stale.querySelector(".stale-text span"), "innerHTML", `Prices from <span class="nw">${esc(fmtDate(date, "mid"))}</span>${level === "red" ? ` · <span class="nw">${esc(ageText(days))}</span>` : ""}${navigator.onLine ? "" : ". Connect to the internet to update."}`);
+  set(el.stale.querySelector(".stale-text b"), "textContent", stalenessText(level, days, { some: main.behind }));
+  // a list that is itself new but carries these prices over cannot be updated from here: say what is old, not "update"
+  const what = main.behind ? `${esc(deptsText(main.depts))} from` : "Prices from";
+  set(el.stale.querySelector(".stale-text span"), "innerHTML", `${what} <span class="nw">${esc(fmtDate(date, "mid"))}</span>${level === "red" ? ` · <span class="nw">${esc(ageText(days))}</span>` : ""}${navigator.onLine ? "" : ". Connect to the internet to update."}`);
   const btn = el.stale.querySelector("[data-act=update]");
   // aria-disabled, not disabled: a disabled button drops the keyboard focus (checkNow ignores a second tap itself)
   if (btn.getAttribute("aria-disabled") !== String(!!state.staleBusy)) btn.setAttribute("aria-disabled", String(!!state.staleBusy));
@@ -898,6 +918,11 @@ function renderStale() {
 /** The banner is fixed under the header, so the content below is pushed down by its measured height (0 when hidden). */
 function syncBannerInset() { rootStyle.setProperty("--banner-h", el.stale.hidden ? "0px" : `${el.stale.offsetHeight}px`); }
 if ("ResizeObserver" in window) new ResizeObserver(syncBannerInset).observe(el.stale);
+// The count line over the foot of the results is one line or, with a message ("Kroger's own brand, not sold at Walmart …",
+// "Closest matches …"), two or three: the list leaves exactly its height free under the last row (app.css .results),
+// where a fixed 34px let a two-line message cover the foot of the best match (S7).
+function syncMetaInset() { if (!el.resultsMeta.hidden) rootStyle.setProperty("--meta-h", `${el.resultsMeta.offsetHeight}px`); }
+if ("ResizeObserver" in window) new ResizeObserver(syncMetaInset).observe(el.resultsMeta);
 el.stale.addEventListener("click", (e) => { if (e.target.closest("[data-act=update]")) checkNow(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) renderStale(); });
 setInterval(renderStale, 3600_000);
@@ -1041,10 +1066,18 @@ function rowHtml(it, toks) {
   const { pre, brand, rest } = splitTitle(it);
   const title = brand ? `${highlight(pre, toks)}<b>${highlight(brand, toks)}</b>${highlight(rest, toks)}` : highlight(rest, toks);
   const n = piecesOf(it);
-  const tags = [sizeText(it), countText(it), it.storeBrand ? "Store brand" : "", it.retired ? "Older barcode" : ""].filter(Boolean);
+  // a listing whose size Walmart does not state says so, where the size would stand: two rows of one name at two
+  // prices could not be told apart, and a blank read as an oversight (S6)
+  const tags = [sizeText(it) || (it.basis === "lb" ? "" : "Size not listed"), countText(it), it.storeBrand ? "Store brand" : "", it.retired ? "Older barcode" : ""].filter(Boolean);
   const sub = it.basis === "lb" ? "<small>per lb</small>" : n > 1 ? `<small>${money(Math.round(it.priceCents / n))} each</small>` : "";
   const value = it.priceWithheld ? `<small>Equivalent value</small>` : sub;
   return `<li><button class="row${it.retired ? " is-retired" : ""}" type="button" data-rank="${it.rank}"><span class="name">${title}</span><span class="price">${money(it.priceCents)}${value}</span><span class="meta">${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</span></button></li>`;
+}
+/** "Kirkland Signature is Costco's own brand"; a brand that is the store's own name says it once ("Kroger's own brand",
+ * not "Kroger is Kroger's own brand", S7). */
+function otherBrandText(ob) {
+  const whose = whoseBrand(ob), same = ob.store && String(ob.brand).trim().toLowerCase() === String(ob.store).trim().toLowerCase();
+  return same ? whose[0].toUpperCase() + whose.slice(1) : `${ob.brand} is ${whose}`;
 }
 function codeRowHtml(res) {
   const sub = res.unit === "lb" ? "<small>per lb</small>" : "";
@@ -1085,9 +1118,10 @@ function renderResults(res, code, q) {
     const respelled = fixes.size ? ` · ${[...fixes].map(([from, to]) => `“${esc(from)}” corrected to ${to.map((w) => `“${esc(w)}”`).join(" or ")}`).join(", ")}` : "";
     if (res.fuzzy) meta += respelled || " · spelling corrected";
     if (res.relaxed) meta = `<span class="warn">Closest matches</span>${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : " · no item has every word"}${respelled}`;
-    if (res.otherBrand) meta = `<span class="warn">${esc(res.otherBrand.brand)} is ${esc(whoseBrand(res.otherBrand))}, not sold at Walmart</span> · Walmart's own brand first${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : ""}${respelled}`;
+    if (res.otherBrand) meta = `<span class="warn">${esc(otherBrandText(res.otherBrand))}, not sold at Walmart</span> · Walmart's own brand first${res.dropped?.length ? ` · “${esc(res.dropped.join(" "))}” not found` : ""}${respelled}`;
   }
   el.resultsMeta.innerHTML = meta;
+  syncMetaInset();   // before the list is scrolled to its best match, which sits just over this line
   // the list says "No results" on screen; the announcement says it too
   announceResults(res.items.length || showCode ? el.resultsMeta.textContent : res.digits ? typingNumberText(res.digits) : `No results for “${q}”`);
   // a new or refined query starts at its best match; the same query re-run (the database finished opening, more
@@ -1118,9 +1152,16 @@ async function openRank(rank, { closest = false, source = "search" } = {}) {
 async function openCode(raw, { source = "typed", format, scanned = false, preferId = null } = {}) {
   state.learnFor = null;
   const res = await resolveWithPending(raw, format, resolveOpts({ scanned, preferId }), () => toast("Other departments are still loading…", { iconName: "refresh", ms: 2500 }));
-  if (!res) { toast("Not a valid barcode number", { iconName: "info" }); return null; }
+  if (!res) { toast(invalidCodeText(raw), { iconName: "alert", warn: true, ms: 6000 }); return null; }
   openResolution(res, { source });
   return res;
+}
+/** Why a typed number is not a barcode, in a sentence that says what to do: its length, against the lengths a barcode
+ * has (C3: "Not a valid barcode number" under a green tick gave no reason and no next step). */
+function invalidCodeText(raw) {
+  const typed = String(raw ?? "").trim().replace(/[\s-]/g, ""), digits = typed.replace(/\D/g, "");
+  if (!digits || digits.length !== typed.length) return "Not a barcode number: a barcode is digits only.";
+  return `That is ${digits.length} ${digits.length === 1 ? "digit" : "digits"}. Most barcodes have 12 (some 8, 13 or 14).`;
 }
 /** Look up a code keyed outside a text box (a keyboard-wedge scanner, or typing with a sheet open). A result on screen
  * is replaced by the new item's; the walkthrough, the tally or Settings close first (a result is never stacked on
@@ -1169,7 +1210,10 @@ function sheetHtml(res) {
   // the date of the price on screen: the price list's, or for a row carried over from an earlier list (its department was
   // not crawled for this one) the day that row was last priced; an estimate is as old as the Walmart item it is based on
   const pd = priceDateOf(it || res.equiv?.basis || null, db.manifest);
-  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: (it?.carried || pd.unlisted) && pd.date ? fmtDate(pd.date, true) : "", ...missingCtx() });
+  // a carried-over price that is no older than the date in the header needs no note: the header already says it (P6)
+  const mainDate = mainPrices().date;
+  const notes = notesFor(res, { priceDateLong: fmtDate(priceDate(), true), carriedDateLong: (it?.carried || pd.unlisted) && pd.date ? fmtDate(pd.date, true) : "",
+    carriedExpected: !!(it?.carried && !pd.unlisted && pd.date && mainDate && pd.date >= mainDate), ...missingCtx() });
   const title = res.kind === "exact" || res.kind === "closest" ? boldTitle(it) : res.kind === "live" ? boldTitle({ brand: res.brand, name: res.name }) : esc(res.title);
   const updated = `Updated ${fmtDate(pd.date || priceDate(), "mid")}`;   // "Updated" as the pill says it (owner, 2026-10-17); a carried-over row shows its own date (2026-12-22) and says why in its note
   const checked = res.kind === "live" ? `${liveSource(res.live)} price, checked ${res.live?.checkedAt ? `at ${fmtTime(res.live.checkedAt)}` : "today"}`
@@ -1179,6 +1223,8 @@ function sheetHtml(res) {
     : res.priceCents == null ? "No price on file for this barcode"
     : res.livePrice != null ? `${liveSource(res.live)} price, checked ${res.live?.checkedAt ? `at ${fmtTime(res.live.checkedAt)}` : "today"}`
     : it?.storePrice ? [`${storeLabel()} shelf price`, updated]
+    // an estimate is not Walmart's price for this item: the line under it says what it is (P7)
+    : res.kind === "equivalent" ? ["Estimate from Walmart.com prices", updated]
     : ["Walmart.com price", updated];
   // the source, then the date of the price list kept on one line (it wraps as a whole after the dot)
   const checkedHtml = Array.isArray(checked) ? `${esc(checked[0])} · <span class="nw">${esc(checked[1])}</span>` : esc(checked);
@@ -1477,26 +1523,31 @@ for (const dlg of [el.tallySheet, el.settings]) {
 
 // ------------------------------------------------------------------ live Walmart check (public, rate-limited Worker route; no token in the client)
 const liveSource = (j) => (j?.priceSource === "store" ? storeLabel() : "Walmart.com");
+/** A live price within 3 cents or 1% of the saved one (whichever is more) is the same price. */
+const liveNegligible = (diffCents, savedCents) => Math.abs(diffCents) <= Math.max(3, Math.round(Math.abs(savedCents) * 0.01));
 async function liveCheck(res) {
   // resolves to "found" when Walmart answered with a listing, "none" when it has none, "off" when no check was made
   // (switched off, offline, nothing to check) and "unavailable" when the check failed
   const row = el.sheet.querySelector(".live-row");
   if (!row || !LIVE_URL || !prefs.live || !res.gtin) return "off";
-  if (!navigator.onLine) { row.hidden = false; row.dataset.state = "off"; row.innerHTML = `${icon("wifi-off")}<span>Offline. Showing the saved price.</span>`; return "off"; }
-  row.hidden = false; row.dataset.state = "checking";
-  row.innerHTML = `${icon("refresh")}<span>Checking the current Walmart price…</span>`;
+  // an estimate for a barcode Walmart does not sell: the check still runs (Walmart may list it by now), but the row
+  // appears only when it finds a price. "Walmart.com has no current price for this barcode" under "Not sold at
+  // Walmart" said the same thing a third time (P7).
+  const quiet = res.kind === "equivalent" && !res.equiv?.withheld;
+  if (!navigator.onLine) { if (!quiet) { row.hidden = false; row.dataset.state = "off"; row.innerHTML = `${icon("wifi-off")}<span>Offline. Showing the saved price.</span>`; } return "off"; }
+  if (!quiet) { row.hidden = false; row.dataset.state = "checking"; row.innerHTML = `${icon("refresh")}<span>Checking the current Walmart price…</span>`; }
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 8000);
-  const unavailable = () => { row.dataset.state = "error"; row.innerHTML = `${icon("info")}<span>Live price check unavailable. Showing the saved price.</span>`; };
+  const unavailable = () => { if (quiet) return; row.dataset.state = "error"; row.innerHTML = `${icon("info")}<span>Live price check unavailable. Showing the saved price.</span>`; };
   try {
     const r = await fetch(`${LIVE_URL}/v1/price/${res.gtin}`, { signal: ctrl.signal, headers: { accept: "application/json" }, cache: "no-store" });
     clearTimeout(timer);
     const j = r.status === 429 ? null : await r.json().catch(() => null);
     // the sheet was closed or moved on meanwhile: nothing is drawn, but what Walmart said still counts
     if (state.sheetRes !== res || !el.sheet.open) return r.ok && j?.ok ? "found" : j?.reason === "not found" || j?.reason === "not sold by walmart" ? "none" : "unavailable";
-    if (r.status === 429) { row.dataset.state = "error"; row.innerHTML = `${icon("info")}<span>Live price check unavailable. Showing the saved price.</span>`; return "unavailable"; }
+    if (r.status === 429) { unavailable(); return "unavailable"; }
     if (r.status >= 500 || !j) { unavailable(); return "unavailable"; }
     if (!r.ok || !j.ok) {
-      if (j?.reason === "not found" || j?.reason === "not sold by walmart") { row.dataset.state = "none"; row.innerHTML = `${icon("info")}<span>Walmart.com has no current price for this barcode.</span>`; return "none"; }
+      if (j?.reason === "not found" || j?.reason === "not sold by walmart") { if (!quiet) { row.dataset.state = "none"; row.innerHTML = `${icon("info")}<span>Walmart.com has no current price for this barcode.</span>`; } return "none"; }
       unavailable();
       return "unavailable";
     }
@@ -1510,6 +1561,7 @@ async function liveCheck(res) {
     const src = liveSource(j);
     // the same sanity the pipeline applies to saved prices: a feed error never reaches a tally
     const verdict = livePlausible(live, res.kind === "unknown" ? null : res.priceCents, db.manifest?.priceCeiling || undefined);
+    row.hidden = false;
     if (verdict !== "ok") {
       row.dataset.state = "none";
       row.innerHTML = `${icon("info")}<span>${esc(src)} currently lists <b>${money(live)}</b>, which ${verdict === "far" ? "differs widely from the saved price" : "is outside the range this price list covers"}. ${res.kind === "unknown" ? "Search by name instead." : "The saved price is kept."}</span>`;
@@ -1528,8 +1580,15 @@ async function liveCheck(res) {
     const diff = live - res.priceCents;
     row.dataset.state = "ok";
     if (diff === 0) row.innerHTML = `${icon("bolt")}<span>${esc(src)} ${when}: <b>${money(live)}</b> · Same as the saved price</span>`;
+    // a few cents either way is the same price for a donation's value: said as such, with no coloured difference and
+    // no second price to choose between (P13: a 2-cent difference was drawn like a 40% one)
+    else if (liveNegligible(diff, res.priceCents)) row.innerHTML = `${icon("bolt")}<span>${esc(src)} ${when}: <b>${money(live)}</b> · About the same as the saved price</span>`;
     else {
-      row.innerHTML = `${icon("bolt")}<span>${esc(src)} ${when}: <b>${money(live)}</b></span><span class="delta ${diff > 0 ? "up" : "down"}">${diff > 0 ? "+" : "−"}${money(Math.abs(diff))}</span><button class="btn btn--ghost btn--sm" type="button">Use this price</button>`;
+      // the button names the price it uses and never wraps: "Use this price" wrapped to three lines beside the text on
+      // a phone, and "this" was whichever price the eye was on (P3). The row is as tall as that button from the moment
+      // it appears (app.css .live-row), so the answer arriving moves nothing under a thumb (P4).
+      row.dataset.state = "differs";
+      row.innerHTML = `${icon("bolt")}<span>${esc(src)} ${when}: <b>${money(live)}</b> <span class="delta ${diff > 0 ? "up" : "down"}">${diff > 0 ? "+" : "−"}${money(Math.abs(diff))}</span></span><button class="btn btn--ghost btn--sm" type="button" aria-label="Use ${money(live)}, the ${esc(src)} price, instead">Use ${money(live)}</button>`;
       row.querySelector("button").addEventListener("click", () => {
         res.priceCents = live; res.livePrice = live; res.live = j;
         if (res.packOne && piecesOf(res.item) > 1) res.unitCents = Math.round(live / piecesOf(res.item));
@@ -1580,14 +1639,16 @@ function addToTally(res) {
   if (lf && Date.now() - lf.at < LEARN_WINDOW_MS && res.item?.upc && (res.kind === "exact" || res.kind === "closest" || res.kind === "equivalent") && res.gtin !== lf.gtin) {
     const before = learned[lf.gtin] || null;
     rememberMatch(lf.gtin, res.item);
-    toast(`Remembered barcode ${formatGtin(lf.gtin)} as this item`, { action: "Undo", onAction: () => { if (before) learned[lf.gtin] = before; else delete learned[lf.gtin]; writeJson(LEARNED_KEY, learned); shareMatch(lf.gtin, res.item, true); }, ms: 7000, page: true });
+    toast(`Remembered barcode ${formatGtin(lf.gtin)} as this item`, { action: "Undo", onAction: () => { if (before) learned[lf.gtin] = before; else delete learned[lf.gtin]; writeJson(LEARNED_KEY, learned); shareMatch(lf.gtin, res.item, true); }, page: true });
   }
   haptic(15);
   // an accidental add is undone in one tap: a new line goes, a line that was added to gets its earlier quantity back
   const undo = () => { tally = undoAdd(tally, { id: added.line.id, merged: added.merged, added: added.added }); saveTally(); refreshTally(); };
-  toast(added.merged ? `Added ${money(cents)} · now ${qtyLabel(added.line.qty, added.line.unit)} of this item · Tally total ${money(tallyTotal())}` : `Added ${money(cents)} · Tally total ${money(tallyTotal())}`, { action: "Undo", onAction: undo, ms: added.merged ? 6000 : 4000, page: true });
+  toast(added.merged ? `Added ${money(cents)} · now ${qtyLabel(added.line.qty, added.line.unit)} of this item · Tally total ${money(tallyTotal())}` : `Added ${money(cents)} · Tally total ${money(tallyTotal())}`, { action: "Undo", onAction: undo, page: true });
 }
-const tallyLineHtml = (t) => `<li data-line="${esc(t.id)}"><span class="tn">${esc(t.title)}<small>${money(t.unitCents)} ${t.unit === "lb" ? "per lb" : "each"} · <span class="nw">${esc(kindLabel({ kind: t.kind }))}</span></small></span><span class="tp counting">${money(t.cents)}</span>${stepperHtml(t.qty, t.unit, { what: t.title, line: true })}<button class="x-btn" type="button" data-remove="${esc(t.id)}" aria-label="Remove ${esc(t.title)}">${icon("trash")}</button></li>`;
+// a line added at Walmart's price of the moment (the live check's "Use … instead") says so: its price is not the price
+// list's, and the list's date under the tally is not its date (P9)
+const tallyLineHtml = (t) => `<li data-line="${esc(t.id)}"><span class="tn">${esc(t.title)}<small>${money(t.unitCents)} ${t.unit === "lb" ? "per lb" : "each"} · <span class="nw">${esc(kindLabel({ kind: t.kind }))}</span>${t.src === "live" ? ` · <span class="nw tn-live">live price ${esc(new Date(t.at).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}</span>` : ""}</small></span><span class="tp counting">${money(t.cents)}</span>${stepperHtml(t.qty, t.unit, { what: t.title, line: true })}<button class="x-btn" type="button" data-remove="${esc(t.id)}" aria-label="Remove ${esc(t.title)}">${icon("trash")}</button></li>`;
 function tallyHtml({ confirmClear = false } = {}) {
   const total = tallyTotal();
   const rows = tally.slice().reverse().map(tallyLineHtml).join("");
@@ -1597,9 +1658,9 @@ function tallyHtml({ confirmClear = false } = {}) {
   return `<div class="sheet-inner"><div class="sheet-top"><div class="grab" aria-hidden="true"></div>
     <div class="sheet-head"><h2 class="sheet-title" id="tallyTitle">Donation tally</h2><button class="x-btn" type="button" aria-label="Close">${icon("x")}</button></div></div>
     ${tally.length ? `<ul class="tally-list">${rows}</ul>` : `<p class="empty">No items added. Open an item and tap <b>Add to tally</b>.</p>`}
-    <div class="tally-total-row"><span>${itemsText(tallyCount())}</span><b class="counting">${money(total)}</b></div>
-    ${actions}
-    <p class="fine">Saved on this phone until cleared. Totals use the price list updated ${esc(fmtDate(priceDate(), true) || "most recently")}.${olderPricesText() ? ` ${esc(olderPricesText())}` : ""}</p>
+    <div class="tally-foot"><div class="tally-total-row"><span>${itemsText(tallyCount())}</span><b class="counting">${money(total)}</b></div>
+    ${actions}</div>
+    <p class="fine">Saved on this phone until cleared. Totals use the price list updated ${esc(fmtDate(priceDate(), true) || "most recently")}.${olderPricesText() ? ` ${esc(olderPricesText())}` : ""}${tally.some((t) => t.src === "live") ? " A line marked “live price” uses Walmart's price on the day it was added." : ""}</p>
     <p class="verse">1 John 4:19</p>
   </div>`;
 }
@@ -1685,7 +1746,7 @@ el.tallySheet.addEventListener("click", (e) => {
     tally = tally.filter((t) => t !== line);
     saveTally(); refreshTally(); haptic(5);
     // removing is one tap, so it is undone in one tap too
-    toast(`Removed ${line.title}`, { action: "Undo", onAction: () => { tally = [...tally.slice(0, i), line, ...tally.slice(i)]; saveTally(); refreshTally(); }, ms: 5000, iconName: "trash" });
+    toast(`Removed ${line.title}`, { action: "Undo", onAction: () => { tally = [...tally.slice(0, i), line, ...tally.slice(i)]; saveTally(); refreshTally(); }, iconName: "trash" });
     return;
   }
   const act = e.target.closest("[data-act]")?.dataset.act;
@@ -1779,7 +1840,7 @@ function swipeClose(li) { if (!li) return; delete li.dataset.open; swipeSet(li, 
 document.getElementById("recentClear").addEventListener("click", () => {
   if (!recent.length) return;
   const kept = recent; recent = []; writeJson(RECENT_KEY, recent); renderRecent(); haptic(5);
-  toast(`Cleared Recent (${itemsText(kept.length)})`, { action: "Undo", onAction: () => { recent = kept; writeJson(RECENT_KEY, recent); renderRecent(); }, ms: 5000, iconName: "trash", page: true });
+  toast(`Cleared Recent (${itemsText(kept.length)})`, { action: "Undo", onAction: () => { recent = kept; writeJson(RECENT_KEY, recent); renderRecent(); }, iconName: "trash", page: true });
 });
 el.recentList.addEventListener("pointerdown", (e) => {
   const row = e.target.closest(".row"); const li = row?.closest(".swipe");
@@ -1816,7 +1877,7 @@ el.recentList.addEventListener("click", async (e) => {
   if (rm) {
     const i = Number(rm.dataset.recentRemove); const r = recent[i]; if (!r) return;
     recent.splice(i, 1); writeJson(RECENT_KEY, recent); renderRecent(); haptic(5);
-    toast(`Removed ${r.title} from Recent`, { action: "Undo", onAction: () => { recent.splice(Math.min(i, recent.length), 0, r); writeJson(RECENT_KEY, recent); renderRecent(); }, ms: 5000, iconName: "trash", page: true });
+    toast(`Removed ${r.title} from Recent`, { action: "Undo", onAction: () => { recent.splice(Math.min(i, recent.length), 0, r); writeJson(RECENT_KEY, recent); renderRecent(); }, iconName: "trash", page: true });
     return;
   }
   const b = e.target.closest("[data-recent]"); if (!b) return;
@@ -1873,8 +1934,17 @@ function settingsHtml() {
   const seg = [["auto", "System"], ["light", "Light"], ["dark", "Dark"]].map(([t, l]) => `<button type="button" data-theme="${t}" aria-pressed="${prefs.theme === t}">${l}</button>`).join("");
   const notes = [];
   if (db.pendingUpdate) notes.push(`<p class="data-note">A newer price list (${esc(fmtDate(db.pendingUpdate.manifest?.priceDate, true))}) has been downloaded and will be applied when the app is not in use.</p>`);
-  // departments carried over from an earlier list: the card's date is the list's, theirs is older
-  for (const c of priceDatesOf(m).carried) notes.push(`<p class="data-note" data-note="carried">Not part of the ${esc(fmtDate(priceDate(), true))} update: ${esc(c.depts.join(", "))}. Their prices were last updated on ${esc(fmtDate(c.date, true))}.</p>`);
+  // a list that carried departments over from earlier ones: every date it holds, newest first, each with its
+  // departments, and the ones old enough for the banner marked in words and in its colour (W1: three paragraphs of
+  // dates stood here under a green tick). One date only: the title says it and there is no list.
+  const dates = priceDatesOf(m), main = mainPrices(), mainLevel = m ? stalenessLevel(main.date) : "fresh";
+  if (dates.carried.length) {
+    const groups = [...(dates.fresh.length ? [{ date: dates.list, depts: dates.fresh }] : []), ...dates.carried.slice().reverse()];
+    notes.push(`<ul class="data-dates" data-note="carried" aria-label="Price dates by department">${groups.map((g) => {
+      const level = stalenessLevel(g.date);
+      return `<li data-age="${level}"><span class="dd-date">${esc(fmtDate(g.date, "mid"))}${level === "fresh" ? "" : `<small>${esc(ageWords(daysSince(g.date)))}</small>`}</span><span class="dd-depts">${esc(g.depts.join(", "))}</span></li>`;
+    }).join("")}</ul>`);
+  }
   if (db.skipped?.length) notes.push(`<p class="data-note">Not stored on this phone (memory limit): ${esc(db.skipped.map((s) => s.name).join(", "))}. A search by name does not find those items on this phone; a scanned barcode from them is checked live when online.</p>`);
   notes.push(`<p class="data-note" id="storageNote"${state.persisted === false ? "" : " hidden"}>The phone may clear saved prices to free space; they download again when online. Adding the app to the Home Screen keeps them.</p>`);
   // no price list open: the same words as the home card, plus the technical reason when there is one
@@ -1882,7 +1952,7 @@ function settingsHtml() {
   const problem = state.dbErrorPlain ? state.dbError
     : [st.card?.sub === "Open Settings for details." ? "" : st.card?.sub, state.dbError && !state.dbErr?.storage ? `Details: ${state.dbError}` : ""].filter(Boolean).join(" ");
   const card = m && !state.workerError
-    ? `<div class="data-head">${icon("check", "ico data-ico")}<div><h3 class="data-title">Prices from ${esc(fmtDate(priceDate(), "mid"))}</h3><p class="data-sub">${esc(sourceText())} · ${mb(db.installedBytes() || m.totalGzBytes)} saved on this phone</p></div></div>`
+    ? `<div class="data-head${mainLevel === "fresh" ? "" : ` data-head--${mainLevel === "red" ? "old" : "warn"}`}">${icon(mainLevel === "fresh" ? "check" : "clock", "ico data-ico")}<div><h3 class="data-title">Prices from ${esc(fmtDate(main.date, "mid"))}</h3><p class="data-sub">${esc(sourceText())} · ${mb(db.installedBytes() || m.totalGzBytes)} saved on this phone</p></div></div>`
     : `<div class="data-head data-head--warn">${icon("info", "ico data-ico")}<div><h3 class="data-title">${esc(st.card?.title || "Loading the price list")}</h3><p class="data-sub">${esc(problem)}</p></div></div>`;
   const legend = [["exact", "Exact item", "Found in the Walmart price list by barcode or name"], ["store-label", "Store price label", "A store scale label (meat, deli, bakery) that carries its own price"],
     ["plu", "Produce code", "The four-digit sticker on produce, priced by the pound or each"], ["equivalent", "Equivalent value", "Not sold at Walmart, so priced at the closest Walmart item"],
@@ -1909,10 +1979,16 @@ function settingsHtml() {
     <details class="about">
       <summary><span>About</span>${icon("back", "ico chev")}</summary>
       <ul class="legend-list" aria-label="What the labels mean">${legend}</ul>
-      <p class="fine">SFB Value is the donation valuation tool of the Strongsville Emergency Food Bank. Prices are the Strongsville Walmart Supercenter's shelf prices (8585 Pearl Rd) where Walmart reports one, otherwise Walmart.com prices; the note under each price says which. The price list is refreshed every month, and the store's shelf prices for food, household, personal care and health items about every four weeks; the app updates itself when online. Barcodes Walmart does not sell are identified with USDA FoodData Central Branded Foods data (U.S. Department of Agriculture, public domain) and Open Food Facts, Open Beauty Facts and Open Products Facts data (ODbL), and with the matches volunteers make by searching by name, shared between the food bank's phones. Barcode reading by zxing-cpp (Apache-2.0). Runs on iPhone (iOS 16.4 or later) and Android (Chrome 111 or later, Samsung Internet, Firefox); nothing leaves the phone except the live price check and the shared barcode matches (<a href="./privacy.html" target="_blank" rel="noopener">privacy</a>).</p>
+      <p class="fine">SFB Value is the donation valuation tool of the Strongsville Emergency Food Bank.</p>
+      <h3 class="about-h">Where prices come from</h3>
+      <p class="fine">Prices are the Strongsville Walmart Supercenter's shelf prices (8585 Pearl Rd) where Walmart reports one, otherwise Walmart.com prices; the note under each price says which. The price list is refreshed every month, and the store's shelf prices for food, household, personal care and health items about every four weeks; the app updates itself when online.</p>
+      <h3 class="about-h">Barcodes Walmart does not sell</h3>
+      <p class="fine">They are identified with USDA FoodData Central Branded Foods data (U.S. Department of Agriculture, public domain) and Open Food Facts, Open Beauty Facts and Open Products Facts data (ODbL), and with the matches volunteers make by searching by name, shared between the food bank's phones.</p>
+      <h3 class="about-h">Privacy and requirements</h3>
+      <p class="fine">Nothing leaves the phone except the live price check and the shared barcode matches (<a href="./privacy.html" target="_blank" rel="noopener">privacy</a>). Runs on iPhone (iOS 16.4 or later) and Android (Chrome 111 or later, Samsung Internet, Firefox). Barcode reading by zxing-cpp (Apache-2.0).</p>
       <p class="fine verse-full">“We love because he first loved us.” — 1 John 4:19</p>
       <p class="fine mono">Version ${esc(BUILD)}${m ? `<br>Price list ${esc(m.version)}` : ""}</p>
-      <details class="diag"><summary>Diagnostics</summary><pre class="fine mono diag-log">${esc(diagnostics())}</pre><button class="btn btn--ghost btn--sm" type="button" data-act="copy-diag">Copy</button></details>
+      <details class="diag"><summary><span>Diagnostics</span>${icon("back", "ico chev")}</summary><pre class="fine mono diag-log">${esc(diagnostics())}</pre><button class="btn btn--ghost btn--sm" type="button" data-act="copy-diag">Copy</button></details>
     </details>
     <div id="resetArea"><button class="btn btn--danger btn--block" type="button" data-act="reset">${icon("trash")}<span>Reset app data</span></button></div>
   </div>`;
@@ -2001,7 +2077,10 @@ if (splashHeld) document.documentElement.dataset.splash = "1";
 // The bar is the real progress (owner, 2026-10-23: a bar that fills, so a stalled start can be seen for what it is):
 // 40% is the launch image (the shell is up), 48% this script running, and the rest the price list's shards opening in
 // the worker (the "load" progress events); it fills before the fade. Only forwards, never back.
-const BOOT_FILL_SCRIPT = 0.48;
+// "Before the fade" is measured: the fade used to start in the same task that set the bar to full, so the bar was seen
+// stopping near two thirds and vanishing (L2). The fade now waits for the bar's own ease (app.css .boot-bar i, .18s) and
+// a beat with the bar full.
+const BOOT_FILL_SCRIPT = 0.48, BOOT_FILL_MS = 180, BOOT_FULL_BEAT_MS = 90;
 let bootFill = 0.4;
 function setBootFill(f) {
   if (!bootScreen || splashHeld) return;
@@ -2017,17 +2096,23 @@ let bootScreenClosing = false;
 function closeBootScreen(why) {
   if (!bootScreen || bootScreenClosing || splashHeld) return;
   bootScreenClosing = true;   // the first reason wins; the fade itself waits out the minimum
-  if (why === "ready") setBootFill(1);
+  let notBefore = BOOT_SCREEN_MIN_MS;
+  if (why === "ready") {
+    const moved = bootFill < 1;
+    setBootFill(1);
+    // under reduced motion the bar jumps (no transition), so only the beat is waited
+    if (moved) notBefore = Math.max(notBefore, performance.now() + (matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : BOOT_FILL_MS) + BOOT_FULL_BEAT_MS);
+  }
   const fade = () => {
     // a timer can fire a fraction of a millisecond early by performance.now(): wait out the rest, so the minimum holds
-    if (performance.now() < BOOT_SCREEN_MIN_MS) return setTimeout(fade, Math.ceil(BOOT_SCREEN_MIN_MS - performance.now()));
+    if (performance.now() < notBefore) return setTimeout(fade, Math.ceil(notBefore - performance.now()));
     bootScreen.classList.add("is-out");
     perf.boot.splashMs = Math.round(performance.now()); perf.boot.splashWhy = why;
     const gone = () => bootScreen.remove();
     bootScreen.addEventListener("transitionend", (e) => { if (e.target === bootScreen && e.propertyName === "opacity") gone(); });
     setTimeout(gone, 700);   // reduced motion (no transition), or an engine that never fires the event
   };
-  setTimeout(fade, Math.max(0, BOOT_SCREEN_MIN_MS - performance.now()));
+  setTimeout(fade, Math.max(0, notBefore - performance.now()));
 }
 db.addEventListener("ready", () => closeBootScreen("ready"));
 db.addEventListener("state", (e) => { if (e.detail.state !== "loading" && e.detail.state !== "ready") closeBootScreen(e.detail.state); });
@@ -2342,7 +2427,8 @@ async function startCamera(gen) {
     // camera decision for a Home Screen web app at all (WebKit bug 327237), so the way back is simply to be asked again;
     // in a Safari tab the per-site setting behind the aA button is the one that lasts
     const denied = isIOS ? (standalone() ? "Camera access was declined. Close the app and open it again, then tap Allow when the camera is requested, or enter the barcode manually."
-        : "Camera access was declined. Tap aA in the address bar, then Website Settings › Camera › Allow, or enter the barcode manually.")
+        // Safari 18 drew a page icon where aA was: the sentence fits both (C4)
+        : "Camera access was declined. Open the page menu in Safari's address bar (aA, or the icon at its left end), then Website Settings › Camera › Allow, or enter the barcode manually.")
       : isAndroid ? `Camera access is turned off. Allow it in ${standalone() ? "the phone's Settings › Apps › SFB Value › Permissions › Camera" : "the browser's site settings (the lock icon by the address, then Permissions › Camera)"}, or enter the barcode manually.`
       : "Camera access is turned off. Allow it in the browser's site settings, or enter the barcode manually.";
     scanDenied(err?.name === "NotAllowedError" ? denied

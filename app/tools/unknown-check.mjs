@@ -15,6 +15,10 @@ const withCheck = (b) => { let s = 0; [...b].reverse().forEach((d, i) => (s += N
 const g14 = (u) => u.padStart(14, "0");
 const U = { none: withCheck("81234500011"), named: withCheck("81234500012"), found: withCheck("81234500013"), listed: withCheck("81234500014"), offline: withCheck("81234500015"), full: withCheck("81234500016") };
 const basis = items[0], listed = items[1];
+// two plainly priced items for the live check: Walmart answers 40% more for one and two cents more for the other
+const plain = items.filter((r) => r.primary !== false && (r.pack || 1) <= 1 && r.price >= 2 && r.price <= 20 && !/^\(\d+ pack\)/i.test(r.name) && r !== basis && r !== listed);
+let far = null, near = null, liveFar = 0, liveNear = 0;   // chosen once the app is open: two the price list answers as exact items
+const usd = (n) => `$${n.toFixed(2)}`;
 const posts = [], votes = [], gets = [];
 let fails = 0;
 const check = (name, ok, detail = "") => { if (!ok) fails++; console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? " — " + detail : ""}`); };
@@ -22,7 +26,7 @@ const shared = { ok: true, version: 7, count: 1,
   learned: [{ gtin: g14(U.listed), kind: "item", upc: String(listed.upc), id: listed.id, title: listed.name, why: "walmart", at: 1 }],
   found: [{ gtin: g14(U.found), src: "off", brand: "Acme", name: "Acme Crunchy Peanut Butter", quantity: "16 oz", est: 321, conf: "medium", tier: "brand", basis: String(basis.upc), basis_id: basis.id, at: 1 }],
   names: [{ gtin: g14(U.named), src: "usda", brand: "Acme", name: "Acme Sparkling Yuzu Water", quantity: "", at: 1 }] };
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {});   // a preinstalled Chromium, as in ui-check.mjs
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 const page = await ctx.newPage();
 const errors = []; page.on("pageerror", (e) => errors.push(e.message));
@@ -32,7 +36,13 @@ await page.route(`${W}/**`, async (route) => {
   if (u.pathname === "/v1/unknown" && req.method() === "POST") { posts.push(req.postData()); return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ok: true, stored: 1, known: 0 }) }); }
   if (u.pathname === "/v1/learned" && req.method() === "POST") { votes.push(req.postData()); return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ok: true, votes: 1, learned: false }) }); }
   if (u.pathname === "/v1/learned") { gets.push(u.search); return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(u.searchParams.get("v") === "7" ? { ok: true, version: 7, same: true } : shared) }); }
-  if (u.pathname.startsWith("/v1/price/")) return route.fulfill({ status: 404, headers: cors, contentType: "application/json", body: JSON.stringify({ ok: false, reason: "not found" }) });
+  // the live price: two listed items answer (one far from the saved price, one two cents off), every other barcode is unknown to Walmart
+  if (u.pathname.startsWith("/v1/price/")) {
+    const it = [far, near].find((x) => x && (u.pathname.endsWith(g14(String(x.upc))) || u.pathname.endsWith(String(x.upc))));
+    if (it) await new Promise((r) => setTimeout(r, 1500));   // the answer arrives after the sheet has settled, as on a phone
+    if (it) return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ ok: true, itemId: it.id, name: it.name, price: it === far ? liveFar : liveNear, checkedAt: new Date().toISOString() }) });
+    return route.fulfill({ status: 404, headers: cors, contentType: "application/json", body: JSON.stringify({ ok: false, reason: "not found" }) });
+  }
   return route.fulfill({ status: 404, headers: cors, body: "{}" });
 });
 await page.goto(`${BASE}?nosw=1&tour=0`, { waitUntil: "domcontentloaded" });
@@ -56,6 +66,49 @@ check("a barcode Walmart lists under an item opens that exact item", /exact item
 await close();
 text = await openCode(U.found);
 check("a barcode with a looked-up equivalent shows an equivalent value", /equivalent value/i.test(text) && /\$3\.21/.test(text), text.slice(0, 260));
+// review of 2026-12-23, P7: an estimate is called one under its price, how close it is stands once (the chip), and the
+// live check says nothing when Walmart still does not sell the barcode
+const est = await page.evaluate(() => ({ line: document.getElementById("sheetPriceNote")?.innerText || "", notes: document.getElementById("sheetNotes")?.innerText || "", live: (() => { const r = document.querySelector("#sheet .live-row"); return r ? { hidden: r.hidden, text: r.innerText } : null; })() }));
+check("V-P7 an estimate's price line says it is an estimate, not a Walmart.com price", /^Estimate from Walmart\.com prices/.test(est.line.trim()), est.line);
+check("V-P7 the note does not repeat how close the match is, and no row says again that Walmart has no price", !/\((close|fair|rough) (match|estimate)\)/i.test(est.notes) && (!est.live || est.live.hidden), JSON.stringify(est).slice(0, 260));
+await close();
+
+// review of 2026-12-23, P3, P4, P13: the live price beside the saved one
+for (const r of plain) {
+  const cents = await page.evaluate((u) => window.__sfb.resolveCode(u).then((x) => (x && x.kind === "exact" && !x.listing && x.unitCents == null ? x.priceCents : null)), String(r.upc));
+  if (cents !== Math.round(r.price * 100)) continue;
+  if (!far) far = r; else { near = r; break; }
+}
+liveFar = Math.round(far.price * 140) / 100; liveNear = Math.round(near.price * 100 + 2) / 100;
+const liveRow = () => page.evaluate(() => { const r = document.querySelector("#sheet .live-row"), b = r?.querySelector("button"), add = document.querySelector("#sheet [data-act=add]"); const box = (e) => { const q = e.getBoundingClientRect(); return { t: Math.round(q.top), h: Math.round(q.height), w: Math.round(q.width) }; };
+  return r ? { state: r.dataset.state, text: r.innerText.replace(/\s+/g, " ").trim(), row: box(r), btn: b ? { text: b.innerText.trim(), ...box(b), label: b.getAttribute("aria-label") } : null, delta: !!r.querySelector(".delta"), add: add ? box(add) : null, price: document.querySelector("#sheet .price-block")?.innerText.replace(/\s+/g, "") } : null; });
+for (const width of [390, 320]) {
+  await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+  await page.evaluate((x) => window.__sfb.openCode(x), String(far.upc)); await page.waitForSelector("#sheet[open]");
+  await page.waitForTimeout(900);   // the sheet has opened; the live answer is still on its way
+  const early = await page.evaluate(() => { const r = document.querySelector("#sheet .live-row"), a = document.querySelector("#sheet [data-act=add]"); return { h: r && !r.hidden ? Math.round(r.getBoundingClientRect().height) : 0, add: Math.round(a.getBoundingClientRect().top) }; });
+  await page.waitForFunction(() => document.querySelector("#sheet .live-row")?.dataset.state === "differs", null, { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(400);
+  const d = await liveRow();
+  check(`V-P3 at ${width} px a different live price offers a button that names the price and stays on one line`, d?.state === "differs" && d.btn?.text === `Use ${usd(liveFar)}` && d.btn.h <= 48 && d.btn.h >= 44 && /instead/.test(d.btn.label || "") && d.delta, JSON.stringify(d));
+  // at 390 px nothing moves; at 320 px the sentence beside the button takes a third line (17 px), which is all that is left of the jump
+  check(`V-P4 at ${width} px the answer arriving does not move Add to tally`, early.h > 0 && (width === 320 ? d.add.t - early.add <= 20 : d.row.h === early.h && d.add.t === early.add), `row ${early.h} -> ${d?.row.h}px, add ${early.add} -> ${d?.add.t}`);
+  if (width === 390) {
+    await page.click("#sheet .live-row button"); await page.waitForTimeout(300);
+    const used = await liveRow();
+    check("V-P3 using it changes the price shown and Add to tally, and the row says so", used.price.includes(usd(liveFar)) && /^Using the/.test(used.text) && used.row.h === d.row.h, JSON.stringify(used));
+    await page.click("#sheet [data-act=add]"); await page.waitForTimeout(500);
+    await page.evaluate(() => window.__sfb.openTally?.() ?? document.getElementById("tallyCard").click()); await page.waitForSelector("#tallySheet[open]"); await page.waitForTimeout(400);
+    const tl = await page.evaluate(() => ({ line: document.querySelector("#tallySheet .tally-list li .tn small")?.innerText.replace(/\s+/g, " ") || "", fine: document.querySelector("#tallySheet .fine")?.innerText.replace(/\s+/g, " ") || "" }));
+    check("V-P9 a line added at the live price says so, with its day, and the note under the tally explains it", /live price \w+ \d+/.test(tl.line) && /A line marked “live price” uses Walmart's price on the day it was added\./.test(tl.fine), JSON.stringify(tl));
+    await page.evaluate(() => document.getElementById("tallySheet").close?.()); await page.keyboard.press("Escape").catch(() => {}); await page.waitForTimeout(400);
+  } else await close();
+}
+await page.setViewportSize({ width: 390, height: 844 });
+await page.evaluate((x) => window.__sfb.openCode(x), String(near.upc)); await page.waitForSelector("#sheet[open]");
+await page.waitForFunction(() => document.querySelector("#sheet .live-row")?.dataset.state === "ok", null, { timeout: 8000 }).catch(() => {});
+const same = await liveRow();
+check("V-P13 a live price two cents off is the same price: no coloured difference, no second price to choose", same?.state === "ok" && /About the same as the saved price/.test(same.text) && !same.btn && !same.delta, JSON.stringify(same));
 await close();
 const afterKnown = posts.length;
 

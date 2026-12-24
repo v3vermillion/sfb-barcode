@@ -229,8 +229,11 @@ WebKit ignoring the viewport's `interactive-widget` key (kept for Chrome on Andr
   itself once, and a pack open past 90 s is an error with a message. Settings › About › Diagnostics lists the boot steps
   of this launch and the previous one (Copy to send them). On iOS a Home Screen app has its own storage, so its first
   launch downloads the core once more; the hint says so.
-- Price list date: the header pill ("Prices Oct 13") and every sheet carry the snapshot's date. From 40 days a banner
-  under the header says "Price list is N days old" (amber), from 60 days "Price list may be out of date" (red; the list is rebuilt monthly), with an **Update now**
+- Price list date: every sheet carries the date its price is from, and the header pill ("Prices Oct 13") the oldest
+  day the food-and-essentials departments are priced from (`mainPriceDateOf` in `js/resolve.js`: the list's own date
+  unless the list repriced only some of them; since 2026-12-23). From 40 days a banner
+  under the header says "Price list is N days old" (amber), from 60 days "Price list may be out of date" (red; the list is rebuilt monthly;
+  "Some prices are N days old" / "Some prices may be out of date", naming the departments, when the list itself is newer), with an **Update now**
   button that checks, downloads and applies the newest snapshot (`js/staleness.js`; thresholds pinned by
   `tests/staleness.test.mjs`). It is re-evaluated on every database state change, when the app returns to the
   foreground, when the network comes back and hourly; the dock never moves. No Web Push.

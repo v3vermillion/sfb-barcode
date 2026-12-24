@@ -1325,6 +1325,8 @@ const carriedShard = async (page) => {
   await page.waitForFunction(() => { const db = window.__sfb.db, sh = db.manifest?.shards?.find((s) => s.carried); return !sh || db.stats?.shards?.includes(sh.id); }, null, { timeout: 30000 });
   return page.evaluate(() => { const m = window.__sfb.db.manifest, si = m.shards.findIndex((s) => s.carried); return si < 0 ? null : { si, id: m.shards[si].id, name: m.shards[si].name, date: m.shards[si].carried.date, list: m.priceDate }; });
 };
+/** Settings' list of price dates: [{ date, old (the age in words, when old enough for the banner), age, depts }]. */
+const settingsDates = (page) => page.evaluate(() => [...document.querySelectorAll("#settings .data-dates li")].map((li) => ({ date: li.querySelector(".dd-date").firstChild.textContent.trim(), old: li.querySelector(".dd-date small")?.textContent.trim() || "", age: li.dataset.age, depts: li.querySelector(".dd-depts").textContent.trim() })));
 const sheetDates = (page) => page.evaluate(() => ({ line: document.getElementById("sheetPriceNote")?.innerText.replace(/\s+/g, " ").trim() || "", notes: document.getElementById("sheetNotes")?.innerText.replace(/\s+/g, " ").trim() || "" }));
 await scenario(["PD1"], "a carried-over item says which day its price was last updated", async (set) => {
   const env = set(await open());
@@ -1347,8 +1349,11 @@ await scenario(["PD1"], "a carried-over item says which day its price was last u
   await page.click("#sheet .x-btn"); await settle(page, 500);
   // Settings and the tally state the older date beside the list's own
   await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  // (since 2026-12-23 a list of dates, newest first, each with its departments: V-W1)
   const note = await visibleText(page, "#settings [data-note=carried]");
-  check("PD1", "Settings names the departments that were not part of the update and their date", note.includes(sh.name) && note.includes(`last updated on ${dLong}`) && note.includes(`Not part of the ${listLong} update`), note);
+  const rows = await settingsDates(page);
+  check("PD1", "Settings lists the dates the prices are from, the list's own first, each with its departments", rows.length === 2 && rows[0].date === listMid && rows[1].date === dMid && rows[1].depts.includes(sh.name) && !rows[0].depts.includes(sh.name), note);
+  check("V-W1", "a date too recent for the banner carries no age; the card's title is the date the header shows", rows.every((r) => r.age === "fresh" && !r.old) && (await visibleText(page, "#settings .data-title")) === `Prices from ${listMid}`, JSON.stringify(rows));
   await page.click("#settings .x-btn"); await settle(page, 500);
   await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 500);
   const fine = await visibleText(page, "#tallySheet .fine");
@@ -1375,8 +1380,151 @@ await scenario(["PD3"], "an item Walmart no longer prices itself says so and sho
   await page.click("#sheet .x-btn"); await settle(page, 500);
   // Settings speaks of departments only: one item's older price does not make its department "not part of the update"
   await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
-  const note = await visibleText(page, "#settings [data-note=carried]");
-  check("PD3", "Settings does not list Food among the departments that were not part of the update", !/\bFood\b/.test(note), note);
+  const rows = await settingsDates(page);
+  check("PD3", "Settings does not list Food among the departments that were not part of the update", rows.length > 0 && rows.slice(1).every((r) => !/\bFood\b/.test(r.depts)) && /\bFood\b/.test(rows[0].depts), JSON.stringify(rows));
+});
+
+// ---- review of 2026-12-23 (docs/UI-AUDIT.md, ids V-…)
+// V-P1: a list published department by department (2026-12-22) carries the others over. The list of 2026-12-23 repriced
+// Pets alone; the header said "Prices Dec 23" with a green dot over food prices from October 13, and no banner came.
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+const partialList = (daysOld, pick = (sh) => sh.id === "food") => async (route) => {
+  const res = await route.fetch(); const m = await res.json();
+  const day = isoDay(Date.parse(`${m.priceDate}T12:00:00Z`) - daysOld * DAY);
+  for (const sh of m.shards || []) if (pick(sh)) sh.carried = { date: day, items: sh.items, depts: sh.depts?.length ? sh.depts : [sh.name] };
+  await route.fulfill({ response: res, json: m });
+};
+for (const [daysOld, level, dot, headline] of [[71, "red", "stale", "Some prices may be out of date"], [45, "amber", "aging", "Some prices are 45 days old"]]) {
+  await scenario(["V-P1"], `a new list that carries the food prices over from ${daysOld} days before goes by the food prices' date`, async (set) => {
+    const env = set(await open({ scheme: "dark", routes: [["**/db/*/manifest.json", partialList(daysOld)]] }));
+    const { page } = env;
+    const at = await page.evaluate(() => { const m = window.__sfb.db.manifest, f = m.shards.find((s) => s.id === "food"); return { list: m.priceDate, old: f.carried.date, name: f.name }; });
+    await page.clock.install({ time: new Date(`${at.list}T15:00:00`) }).catch(() => {});
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("online")); }); await settle(page, 700);
+    const short = (iso) => page.evaluate((d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" }), iso);
+    const [oldShort, listShort, oldMid, listMid] = [await short(at.old), await short(at.list), await midDate(page, at.old), await midDate(page, at.list)];
+    const got = await page.evaluate(() => ({ pill: document.getElementById("statusText").innerText.trim(), state: document.getElementById("status").dataset.state, banner: (() => { const b = document.getElementById("stale"); return b.hidden ? null : { level: b.dataset.level, text: b.innerText.replace(/\s+/g, " ").trim() }; })() }));
+    check("V-P1", "the header shows the day the food prices are from, not the list's own", got.pill.includes(oldShort) && !got.pill.includes(listShort), JSON.stringify(got));
+    check("V-P1", `the banner comes (${level}) and speaks of some prices, naming the department and its day`, got.banner?.level === level && got.banner.text.startsWith(headline) && got.banner.text.includes(`${at.name} from ${oldMid}`) && (level !== "red" || got.banner.text.includes(`${daysOld} days ago`)), JSON.stringify(got.banner));
+    await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+    const rows = await settingsDates(page), title = await visibleText(page, "#settings .data-title");
+    const head = await page.evaluate(() => { const h = document.querySelector("#settings .data-head"); return { cls: h.className, icon: h.querySelector("use")?.getAttribute("href") }; });
+    check("V-P1", "Settings is titled by that day and no longer shows a green tick over it", title === `Prices from ${oldMid}` && head.icon === "#i-clock" && / data-head--(old|warn)/.test(head.cls), `${title} ${JSON.stringify(head)}`);
+    const oldRow = rows.find((r) => r.date === oldMid);
+    check("V-W1", "the list of dates marks the old one with its age in words", rows[0]?.date === listMid && !rows[0].old && oldRow?.old === `${daysOld} days old` && oldRow.age === level && oldRow.depts.includes(at.name), JSON.stringify(rows));
+    const colour = await page.evaluate(() => { const li = [...document.querySelectorAll("#settings .data-dates li")].find((x) => x.dataset.age !== "fresh"); const sm = li.querySelector(".dd-date small"); return { c: getComputedStyle(sm).color, ink: getComputedStyle(li.querySelector(".dd-depts")).color }; });
+    check("V-W1", "... and in the banner's colour, not the body text's", colour.c !== colour.ink, JSON.stringify(colour));
+  });
+}
+await scenario(["V-P6"], "an item carried over on the day the header already shows has no note of its own", async (set) => {
+  // the food prices are from the same earlier day as the fixture's carried-over department: the header shows that day,
+  // so a note on every such item ("was not part of the update … last updated on …") would only repeat it
+  const sameDay = async (route) => { const res = await route.fetch(); const m = await res.json(); const day = m.shards.find((x) => x.carried).carried.date; for (const sh of m.shards) if (sh.id === "food") sh.carried = { date: day, items: sh.items, depts: [sh.name] }; await route.fulfill({ response: res, json: m }); };
+  const env = set(await open({ routes: [["**/db/*/manifest.json", sameDay]] }));
+  const { page } = env;
+  await carriedShard(page);
+  // the department the fixture itself carries over (its rows carry the flag), not Food, which only the manifest dates here
+  const sh = await page.evaluate(() => { const m = window.__sfb.db.manifest, si = m.shards.findIndex((x) => x.carried && x.id !== "food"); return { si, date: m.shards[si].carried.date, id: m.shards[si].id }; });
+  await page.waitForFunction((id) => window.__sfb.db.stats?.shards?.includes(id), sh.id, { timeout: 30000 });
+  const dMid = await midDate(page, sh.date);
+  const pill = await page.evaluate(() => document.getElementById("statusText").innerText.trim());
+  await page.evaluate((r) => window.__sfb.openRank(r), sh.si * 16777216); await page.waitForSelector("#sheet[open]"); await settle(page, 600);
+  const sheet = await sheetDates(page);
+  check("V-P6", "it says that day under its price and nothing about the update", sheet.line.includes(`Updated ${dMid}`) && !/was not part of|last updated on|previous price list/.test(sheet.notes) && pill.includes(dMid.replace(/, \d{4}$/, "")), `${pill} | ${sheet.line} | ${sheet.notes.slice(0, 120)}`);
+});
+await scenario(["V-P1"], "a sliver of the essentials carried over does not date the whole list", async (set) => {
+  // under 5% of the food-and-essentials items: the header stays on the list's date (those items say their own)
+  const env = set(await open({ routes: [["**/db/*/manifest.json", async (route) => { const res = await route.fetch(); const m = await res.json(); const core = m.shards.filter((s) => s.tier !== "more"); const small = core.slice().sort((a, b) => a.items - b.items)[0];
+    const total = core.reduce((n, s) => n + s.items, 0); small.carried = { date: isoDay(Date.parse(`${m.priceDate}T12:00:00Z`) - 80 * DAY), items: Math.max(1, Math.min(small.items, Math.floor(total * 0.04))), depts: [small.name] }; await route.fulfill({ response: res, json: m }); }]] }));
+  const { page } = env;
+  const got = await page.evaluate(() => { const m = window.__sfb.db.manifest, d = new Date(`${m.priceDate}T12:00:00`); return { pill: document.getElementById("statusText").innerText.trim(), want: d.toLocaleDateString(undefined, { month: "short", day: "numeric" }), carried: m.shards.filter((s) => s.carried).map((s) => `${s.id} ${s.carried.items}/${s.items}`) }; });
+  check("V-P1", "the header keeps the list's date", got.pill.includes(got.want), JSON.stringify(got));
+});
+
+await scenario(["V-G1", "V-G4", "V-G5", "V-G9", "V-D1"], "dark: the halo is tight, a sheet's backdrop is a plain dim, strips are solid, switches read on and off", async (set) => {
+  const env = set(await open({ scheme: "dark" }));
+  const { page } = env;
+  await page.fill("#q", "great value"); await page.waitForSelector("#list .row"); await settle(page, 600);
+  const meta = await page.evaluate(() => { const m = document.getElementById("resultsMeta"), cs = getComputedStyle(m); return { bg: cs.backgroundColor, blur: cs.backdropFilter || cs.webkitBackdropFilter || "none", bodyBg: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme, bar: getComputedStyle(document.documentElement).scrollbarColor }; });
+  const alpha = (c) => { const m = /rgba?\(([^)]+)\)|oklch\(([^)]+)\)|color\(([^)]+)\)/.exec(c); const parts = (m?.[1] || m?.[2] || m?.[3] || "").split(/[\s,/]+/).filter(Boolean); return /\//.test(c) || (c.startsWith("rgba") && parts.length === 4) ? Number(parts[parts.length - 1]) : 1; };
+  check("V-G5", "the count line over the results is solid: no row ghosts through it, and nothing is blurred behind it", alpha(meta.bg) === 1 && /none/.test(meta.blur), JSON.stringify(meta));
+  check("V-D1", "the page tells the browser it is dark, and its scrollbar takes the page's colours", /dark/.test(meta.scheme) && meta.bar && meta.bar !== "auto", JSON.stringify(meta));
+  await page.click("#list .row"); await page.waitForSelector("#sheet[open]"); await settle(page, 700);
+  const sheet = await page.evaluate(() => { const d = document.getElementById("sheet"), b = getComputedStyle(d, "::backdrop"), add = document.querySelector("#sheet [data-act=add]"), cs = getComputedStyle(add);
+    // the widest blur radius among the button's outer shadows, in px
+    const outer = cs.boxShadow.split(/,(?![^(]*\))/).filter((x) => !/inset/.test(x)).map((x) => (x.replace(/(rgba?|oklch|oklab|color|color-mix)\([^)]*(\([^)]*\)[^)]*)*\)/g, "").match(/-?[\d.]+px/g) || []).map(parseFloat));
+    return { backdrop: b.backgroundColor, blur: b.backdropFilter || b.webkitBackdropFilter || "none", halo: Math.max(0, ...outer.map((v) => (v[2] || 0) + (v[3] || 0))), shadow: cs.boxShadow.slice(0, 200) }; });
+  check("V-G4", "the backdrop behind a sheet is a plain dim with no blur", /none/.test(sheet.blur) && alpha(sheet.backdrop) >= 0.6, JSON.stringify(sheet));
+  check("V-G1", "the halo on Add to tally reaches at most 10 px past its edge (it was 24)", sheet.halo > 0 && sheet.halo <= 10, `${sheet.halo}px · ${sheet.shadow}`);
+  await page.click("#sheet [data-act=add]"); await settle(page, 600);
+  await page.click("#settingsBtn"); await page.waitForSelector("#settings[open]"); await settle(page, 500);
+  const sw = await page.evaluate(() => { const lum = (c) => { const k = document.createElement("canvas").getContext("2d"); k.fillStyle = c; k.fillRect(0, 0, 1, 1); const [r, g, b] = k.getImageData(0, 0, 1, 1).data; const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return Math.round(((x + 0.05) / (y + 0.05)) * 10) / 10; };
+    const still = document.createElement("style"); still.textContent = "#settings .switch, #settings .switch::after { transition: none !important; }"; document.head.appendChild(still);
+    const panel = getComputedStyle(document.getElementById("settings")).backgroundColor, out = [];
+    // each switch as it is, and as it would be the other way round
+    for (const b of document.querySelectorAll("#settings .switch")) for (const on of ["true", "false"]) { const was = b.getAttribute("aria-checked"); b.setAttribute("aria-checked", on); const t = getComputedStyle(b), k = getComputedStyle(b, "::after");
+      out.push({ name: b.getAttribute("aria-label"), on, track: ratio(t.backgroundColor, panel), knob: ratio(k.backgroundColor, t.backgroundColor), glow: /0px 0px (1[2-9]|[2-9]\d)px/.test(t.boxShadow) }); b.setAttribute("aria-checked", was); }
+    still.remove();
+    return out; });
+  check("V-G9", "every switch, on or off, stands 3:1 off the panel and its knob 3:1 off its track, with no glow", sw.length >= 2 && sw.every((x) => x.track >= 3 && x.knob >= 3 && !x.glow), JSON.stringify(sw));
+});
+
+await scenario(["V-P10", "V-P14", "V-C3", "V-S9", "V-S6"], "the tally's total stays in reach, Undo stays long enough, a wrong number says why", async (set) => {
+  const env = set(await open({ query: "tour=0" }));
+  const { page } = env; const v = page.viewportSize(), vp = { w: v.width, h: v.height };
+  // twelve different items: more lines than the sheet shows at once
+  for (let r = 0; r < 12; r++) { await page.evaluate((x) => window.__sfb.openRank(x), r); await page.waitForSelector("#sheet[open]"); await settle(page, 250); await page.click("#sheet [data-act=add]"); await settle(page, 350); }
+  const t0 = Date.now();
+  await settle(page, 5200);
+  const undoAt5 = await page.evaluate(() => [...document.querySelectorAll(".toast button")].some((b) => /undo/i.test(b.innerText)));
+  check("V-P14", "five seconds after an add its Undo is still there (it left after four)", undoAt5, `${Date.now() - t0} ms`);
+  await page.click("#tallyCard"); await page.waitForSelector("#tallySheet[open]"); await settle(page, 600);
+  const foot = () => page.evaluate(() => { const box = (e) => { if (!e) return null; const q = e.getBoundingClientRect(); return { l: q.left, t: q.top, r: q.right, b: q.bottom }; }; const sc = document.querySelector("#tallySheet .sheet-inner"); return { total: box(document.querySelector("#tallySheet .tally-total-row b")), share: box(document.querySelector("#tallySheet [data-act=share]")), clear: box(document.querySelector("#tallySheet [data-act=clear]")), scrolls: sc.scrollHeight - sc.clientHeight, top: sc.scrollTop, lines: document.querySelectorAll("#tallySheet .tally-list li").length }; });
+  const first = await foot();
+  check("V-P10", "with a tally longer than the sheet, the total, Share and Clear are on screen without scrolling", first.lines >= 12 && first.scrolls > 100 && first.top === 0 && [first.total, first.share, first.clear].every((r) => inside(r, vp)), JSON.stringify(first));
+  await page.evaluate(() => { const sc = document.querySelector("#tallySheet .sheet-inner"); sc.scrollTop = sc.scrollHeight; }); await settle(page, 300);
+  const end = await foot();
+  const lastLine = await page.evaluate(() => { const li = [...document.querySelectorAll("#tallySheet .tally-list li")].pop().getBoundingClientRect(); return { b: li.bottom }; });
+  check("V-P10", "scrolled to the end, the last line is above the total, not under it", lastLine.b <= end.total.t + 1 && inside(end.share, vp), `${Math.round(lastLine.b)} <= ${Math.round(end.total.t)}`);
+  await page.click("#tallySheet .x-btn"); await settle(page, 500);
+  // a number that is not a barcode: the reason, with the caution icon
+  await page.evaluate(() => window.__sfb.openCode("12345")); await settle(page, 400);
+  const bad = await page.evaluate(() => { const t = [...document.querySelectorAll(".toast")].pop(); return t ? { text: t.innerText.replace(/\s+/g, " ").trim(), warn: t.classList.contains("toast--warn"), icon: t.querySelector("use")?.getAttribute("href"), colour: getComputedStyle(t.querySelector(".ico")).color, ok: (() => { const o = document.createElement("div"); o.className = "toast"; o.innerHTML = '<svg class="ico"></svg>'; t.parentElement.appendChild(o); const c = getComputedStyle(o.firstChild).color; o.remove(); return c; })() } : null; });
+  check("V-C3", "a number that is not a barcode says how many digits it has and how many a barcode has", !!bad && /^That is 5 digits\. Most barcodes have 12/.test(bad.text), JSON.stringify(bad));
+  check("V-C3", "... under the caution icon in the caution colour, not the tick of a success", bad?.warn && bad.icon === "#i-alert" && bad.colour !== bad.ok, JSON.stringify(bad));
+  // S9: a brand typed without its apostrophe is marked in the name that has one
+  const brand = await page.evaluate(async () => { for (let r = 0; r < 600; r++) { const it = await window.__sfb.db.item(r); const m = it && /^([A-Za-z]{4,})['’]s\b/.exec(it.brand || ""); if (m && new RegExp(`^${m[1]}['’]s\\b`, "i").test(it.name)) return m[1]; } return null; });
+  if (brand) {
+    await page.fill("#q", `${brand.toLowerCase()}s`); await page.waitForSelector("#list .row"); await settle(page, 700);
+    const marked = await page.evaluate(() => [...document.querySelectorAll("#list .row .name mark")].map((m) => m.textContent).slice(0, 6));
+    check("V-S9", `“${brand.toLowerCase()}s” typed without the apostrophe marks “${brand}'s” in the names`, marked.some((m) => /['’]s$/i.test(m) && m.toLowerCase().replace(/['’]/g, "") === `${brand.toLowerCase()}s`), JSON.stringify(marked));
+  } else check("V-S9", "the fixture has a brand with an apostrophe to try", false, "none found in the first 600 items");
+});
+
+await scenario(["V-L5"], "a saved Dark theme is applied before the first paint, not when the script has loaded", async (set) => {
+  // the script never arrives: whatever theme the page has, the document itself set it
+  const env = set(await open({ scheme: "light", wait: false, init: { fn: () => { try { localStorage.setItem("sfb.prefs", JSON.stringify({ theme: "dark" })); } catch { /* none */ } } }, routes: [["**/js/app.js", (route) => route.abort()]] }));
+  const { page } = env; await settle(page, 600);
+  const got = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme || "", bg: getComputedStyle(document.body).backgroundColor, meta: [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.content) }));
+  check("V-L5", "the page is dark, and so is the browser's bar, without app.js", got.theme === "dark" && got.meta.every((c) => c === "#0a0d0b"), JSON.stringify(got));
+});
+await scenario(["V-L2"], "the boot screen leaves only after its bar has been seen full", async (set) => {
+  const env = set(await open({ scheme: "dark" }));
+  const { page } = env;
+  // a second open, with the price list already on the phone: the launch every volunteer sees after the first
+  await page.reload(); await page.waitForSelector("html[data-ready='1']", { timeout: 60000 }); await settle(page, 1200);
+  const b = await page.evaluate(() => window.__sfb.perf.boot);
+  const full = (b.fills || []).find((f) => f[1] >= 1);
+  check("V-L2", "the bar reaches the end, and the fade starts at least the bar's own 180 ms later", b.splashWhy === "ready" && !!full && b.splashMs >= full[0] + 180, JSON.stringify({ fills: b.fills, splashMs: b.splashMs, why: b.splashWhy }));
+});
+await scenario(["V-S7"], "a message of two or three lines over the results never covers the best match", async (set) => {
+  const env = set(await open({ w: 320, h: 568 }));
+  const { page } = env;
+  await page.fill("#q", "great value peanut buter qzxqzxqzxqzx"); await page.waitForSelector("#list .row"); await settle(page, 900);
+  const got = await page.evaluate(() => { const m = document.getElementById("resultsMeta").getBoundingClientRect(), rows = [...document.querySelectorAll("#list .row")].map((r) => r.getBoundingClientRect()); const best = rows.reduce((a, r) => (r.bottom <= window.innerHeight && r.bottom > a.bottom ? r : a), { bottom: -1 });
+    return { meta: Math.round(m.height), metaTop: Math.round(m.top), best: Math.round(best.bottom), pad: parseFloat(getComputedStyle(document.getElementById("results")).paddingBottom), text: document.getElementById("resultsMeta").innerText.replace(/\s+/g, " ") }; });
+  check("V-S7", "the message takes more than one line here, and the list leaves its whole height free under the best match", got.meta > 40 && got.pad >= got.meta && got.best <= got.metaTop + 1, JSON.stringify(got));
 });
 
 await scenario(["PD2"], "a pack that states no date for its carried-over rows keeps the undated wording", async (set) => {

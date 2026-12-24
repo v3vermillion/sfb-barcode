@@ -128,6 +128,18 @@ test("unknown barcodes are flagged, never silently priced; text is not a code; a
 test("titles never repeat the brand", () => {
   assert.deepEqual(splitTitle(corn), { pre: "", brand: "Great Value", rest: " Golden Sweet Whole Kernel Corn, Canned Corn, 15.25 oz Can" });
   assert.deepEqual(splitTitle({ brand: "Great Value", name: "(2 pack) Great Value Peanut Butter, 28 oz" }), { pre: "(2 pack) ", brand: "Great Value", rest: " Peanut Butter, 28 oz" });
+  // the brand as Walmart writes it in the name, whatever the brand field's apostrophe, hyphen or case: one brand, in bold
+  const t = (brand, name) => { const s = splitTitle({ brand, name }); return `${s.pre}[${s.brand}]${s.rest}`; };
+  assert.equal(t("Campbell's", "Campbells Condensed Tomato Soup, 10.75 oz"), "[Campbells] Condensed Tomato Soup, 10.75 oz");
+  assert.equal(t("Kellogg's", "Kellogg's Frosted Flakes, 13.5 oz"), "[Kellogg's] Frosted Flakes, 13.5 oz");
+  assert.equal(t("Kelloggs", "Kellogg's Frosted Flakes, 13.5 oz"), "[Kellogg's] Frosted Flakes, 13.5 oz");
+  assert.equal(t("Coca-Cola", "Coca Cola Classic, 12 fl oz"), "[Coca Cola] Classic, 12 fl oz");
+  assert.equal(t("Mutti", "Mutti Mutti Crushed Tomatoes, 14 oz"), "[Mutti] Crushed Tomatoes, 14 oz", "a brand Walmart repeats is said once");
+  assert.equal(t("Welch's", "Welchs Welchs Grape Jelly, 30 oz"), "[Welchs] Grape Jelly, 30 oz");
+  assert.equal(t("Jif", "Creamy Peanut Butter, 16 oz"), "[Jif] Creamy Peanut Butter, 16 oz", "a name without its brand gets it in front");
+  assert.equal(t("Dove", "Dovetail Soap by Dove, 4 oz"), "Dovetail Soap by [Dove], 4 oz", "a whole word only");
+  assert.equal(t("Nature's Path", "Nature'S Path Organic Oatmeal, 8 ct"), "[Nature's Path] Organic Oatmeal, 8 ct", "Walmart's miscased possessive is tidied");
+  assert.equal(titleOf({ brand: "Nature's Path", name: "Nature'S Path Organic Oatmeal, 8 ct" }), "Nature's Path Organic Oatmeal, 8 ct");
   assert.equal(titleOf({ brand: "Great Value", name: "(2 pack) Great Value Peanut Butter, 28 oz" }), "(2 pack) Great Value Peanut Butter, 28 oz");
   assert.equal(titleOf({ brand: "Jif", name: "Creamy Peanut Butter, 16 oz" }), "Jif Creamy Peanut Butter, 16 oz");
   assert.equal(titleOf({ brand: "", name: "Bananas" }), "Bananas");
@@ -342,7 +354,8 @@ test("a product another source names is shown at the equivalent the lookup worke
   assert.equal(r.kind, "equivalent"); assert.equal(r.priceCents, 189); assert.equal(r.title, "Clancy's Baked Potato Crisps, 6 oz"); assert.equal(r.key, "e:04099100012347");
   assert.equal(r.equiv.basis.id, 1, "the basis is the listing the pipeline named"); assert.equal(r.equiv.storeTier, true); assert.equal(r.equiv.confidence, "medium");
   const note = notesFor(r).map((n) => n.text).join(" ");
-  assert.match(note, /Not sold at Walmart\. Valued at the price of the closest Walmart equivalent by type and size \(fair match\)/);
+  assert.match(note, /Not sold at Walmart\. Valued at the price of the closest Walmart equivalent by type and size\./);
+  assert.doesNotMatch(note, /fair match/i, "how close the match is stands on the sheet's chip, once");
   assert.match(note, /Named by USDA FoodData Central; found by the daily lookup/); assert.match(note, /A store brand/);
   // the basis item is not on this phone: the value stands, without the "no longer listed" warning of a monthly equivalent
   const noBasis = await resolveCode(db, "4099100012347", undefined, { found: (g) => ({ ...found[g], basis: "00000000000999" }) });

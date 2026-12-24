@@ -1,5 +1,5 @@
 {
- "note": "Search gold set: how volunteers type everyday donations, and what the right item must contain (lower-case, brand + name; size within 3%; `cat`, when given, the item's category from data/categories.json). A query passes when such an item is in the top 3 results. app/tools/gold.mjs runs it against every real pack before deploy (deploy-app.yml): below 95% opens [search-gold], below 90% keeps the previous build live. A query no item in the pack satisfies (its department not crawled yet) is reported as not covered, not as a miss. 382 queries: about 1 in 20 can miss before the alert, and every miss is listed. Add a query for every wrong result a volunteer reports. An entry can ask for more than the top 3 (owner's review, 2026-12-22: an everyday word must lead with what a donor most likely gave): `top` is how high the right item must rank (1: first; default 3); `first` rules out things for the first result and `top3` for each of the first three: `max_price` (dollars), `single` (true: no case, multipack or bundle), `max_size` ([amount, unit]: nothing larger; a listing without a size is not judged) and `not` (words the brand + name must not contain); `distinct` (true) fails when one product shows twice in the first ten results. The price and size ceilings say what kind of item leads, with room for prices to move; they are not the item's price.",
+ "note": "Search gold set: how volunteers type everyday donations, and what the right item must contain (lower-case, brand + name; size within 3%; `cat`, when given, the item's category from data/categories.json). A query passes when such an item is in the top 3 results. app/tools/gold.mjs runs it against every real pack before deploy (deploy-app.yml): below 95% opens [search-gold], below 90% keeps the previous build live. A query no item in the pack satisfies (its department not crawled yet) is reported as not covered, not as a miss. 385 queries: about 1 in 20 can miss before the alert, and every miss is listed. Add a query for every wrong result a volunteer reports. An entry can ask for more than the top 3 (owner's review, 2026-12-22: an everyday word must lead with what a donor most likely gave): `top` is how high the right item must rank (1: first; default 3); `first` rules out things for the first result and `top3` for each of the first three: `max_price` (dollars), `single` (true: no case, multipack or bundle), `max_size` ([amount, unit]: nothing larger; a listing without a size is not judged) and `not` (words the brand + name must not contain); `distinct` (true) fails when one product shows twice in the first ten results. The price and size ceilings say what kind of item leads, with room for prices to move; they are not the item's price.",
  "queries": [
   {"q": "gv corn", "all": ["great value", "corn"], "size": [15.25, "oz"]},
   {"q": "great value whole kernel corn", "all": ["great value", "corn"]},
@@ -220,7 +220,7 @@
   {"q": "pediasure", "all": ["pediasure"]},
   {"q": "peanut butter 40 oz", "all": ["peanut butter"], "size": [40, "oz"]},
   {"q": "eggs dozen", "all": ["eggs"]},
-  {"q": "butter", "all": ["butter"]},
+  {"q": "butter", "all": ["butter"], "cat": 2, "top": 1, "top3": {"not": ["peanut", "almond", "body butter", "shea"]}},
   {"q": "shredded cheese", "all": ["shredded"]},
   {"q": "frozen pizza", "all": ["pizza"]},
   {"q": "frozen vegetables", "all": ["frozen", "vegetables"]},
@@ -230,8 +230,8 @@
   {"q": "tortillas", "all": ["tortillas"]},
   {"q": "hot dogs", "all": ["hot dogs"]},
   {"q": "bacon", "all": ["bacon"]},
-  {"q": "bananas", "all": ["banana"], "cat": 1},
-  {"q": "apples", "all": ["apples"]},
+  {"q": "bananas", "all": ["banana"], "cat": 1, "top": 1, "first": {"not": ["drink", "yogurt"]}},
+  {"q": "apples", "all": ["apple"], "cat": 1, "top": 1, "top3": {"not": ["applesauce"]}},
   {"q": "potatoes 10 lb", "all": ["potatoes"], "size": [10, "lb"]},
   {"q": "onions", "all": ["onions"]},
   {"q": "pampers size 4", "all": ["pampers", "size 4"]},
@@ -382,6 +382,9 @@
   {"q": "diapers", "all": ["diapers"], "cat": 13, "top": 1},
   {"q": "fruit cocktail", "all": ["fruit cocktail"], "cat": 6, "top": 1, "first": {"max_price": 3}, "top3": {"single": true}},
   {"q": "chicken noodle soup", "all": ["chicken noodle"], "top": 1, "first": {"max_price": 2.5}, "top3": {"single": true}},
-  {"q": "ibuprofen", "all": ["ibuprofen"], "cat": 14, "top": 1, "first": {"max_price": 6}}
+  {"q": "ibuprofen", "all": ["ibuprofen"], "cat": 14, "top": 1, "first": {"max_price": 6}},
+  {"q": "eggs", "all": ["eggs"], "cat": 2, "top": 1, "top3": {"not": ["reese", "candy", "chocolate", "toy"]}},
+  {"q": "milk", "all": ["milk"], "cat": 2, "top": 1, "top3": {"not": ["bottle", "chocolate"]}},
+  {"q": "grapes", "all": ["grapes"], "cat": 1, "top": 1, "first": {"not": ["juice", "drink"]}}
  ]
 }

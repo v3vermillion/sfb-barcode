@@ -478,6 +478,15 @@ function otherStoreBrand(tokens) {
 // unit, on the home store's shelf, the store brand and the best-known brands first. The weights below were set on the
 // published list (2.36M items) against the search gold set; docs/DECISIONS.md 2026-12-22 has the measurements.
 const SHELF = { unavailable: 0.9, homeStore: 0.4, order: 1.5, core: 0.4, first: 0.8 };
+// The fresh aisles (Produce, Dairy & Eggs). Walmart ships nothing from them, so its API says "Not available" of nearly
+// every listing there (96% of Dairy & Eggs in the list of 2026-12-23) and the store-price refresh, which counts only an
+// in-stock offer, never reaches them. That says nothing about what a donor could buy: there, "not available" is not
+// counted against a listing. Before, a dozen eggs ranked under every candy egg that can be shipped (review of
+// 2026-12-23, S1: "eggs" led with Reese's Pieces Eggs, "bananas" with a drink mix, "apples" with applesauce).
+const FRESH_CATS = new Set([1, 2]);
+const offSale = (it) => it.unavailable && !FRESH_CATS.has(it.cat);
+const SHELF_STABLE_CATS = new Set([6, 7]);   // Canned & Jarred Foods; Pasta, Rice & Dry Goods
+const CANS_OWN = 3;
 // 1 for the first hundredth of a department (its staples: the pack's order cannot tell them apart reliably; at least its
 // first 100 listings), falling by the logarithm of the rank to 0 at the department's last listing
 const orderShare = (r, n) => { const top = Math.max(100, n / 100); return r <= top ? 1 : Math.log(n / r) / Math.log(n / top); };
@@ -485,6 +494,8 @@ const orderShare = (r, n) => { const top = Math.max(100, n / 100); return r <= t
 const ORDER = { typed: 0.6, reversed: 0.8 };
 // the listing carries the word as typed, not only a listed synonym of it
 const SYNONYM_TYPED = 1;
+const sameWord = (a, b) => a === b || a === b + "s" || b === a + "s" || a === b + "es" || b === a + "es";   // a word and its plural
+const PLURAL_TYPED = 0.7;
 // Price and unit price against the ordinary item of the kind. Free up to `from` times the ordinary one, then `per` for
 // every doubling, at most `max`; a price over the line also loses `dollars.per` for every dollar over it (what an
 // over-valued donation costs is counted in dollars: a $15.82 box of coffee pods beside a $7.50 bag is further out than
@@ -492,7 +503,8 @@ const SYNONYM_TYPED = 1;
 // at four times the price 3 to 4; a premium jar at four times the price per ounce another 0.85.
 // noSize: nothing says how much it is where the others do; pack: a multipack where the single unit is the rule;
 // home: the listing is shelved where most of the kind are.
-const TYPICAL = { minRef: 5, at: 0.25, price: { from: 1.25, per: 2, max: 3 }, dollars: { per: 0.1, max: 1 }, unit: { from: 1.5, per: 0.6, max: 1.5 }, noSize: 0.8, pack: 0.5, home: 0.5 };
+// fresh: the listing is what the word names and is shelved in a fresh aisle, for a word no other aisle owns.
+const TYPICAL = { minRef: 5, at: 0.25, price: { from: 1.25, per: 2, max: 3 }, dollars: { per: 0.1, max: 1 }, unit: { from: 1.5, per: 0.6, max: 1.5 }, noSize: 0.8, pack: 0.5, home: 0.5, fresh: 1.5 };
 // unit index (UNIT_NAME) -> [dimension, factor]: weights in oz (1), volumes in fl oz (2), counts (3)
 const UNIT_DIM = [null, [1, 1], [2, 1], [1, 16], [3, 1], [1, 0.035274], [1, 35.274], [2, 0.033814], [2, 33.814], [2, 128], [2, 32], [2, 16]];
 const quantile = (a, f) => { a.sort((x, y) => x - y); return a[Math.floor(f * (a.length - 1))]; };
@@ -519,7 +531,7 @@ function ordinaryOf(ref) {
 function everyday(scored) {
   const usable = (x) => x.it.priceCents > 0 && !x.it.retired;
   let ref = null;
-  for (const pick of [(x) => x.headHit && !x.it.unavailable, (x) => x.headHit, (x) => x.exactAll && !x.it.unavailable, (x) => x.exactAll]) {
+  for (const pick of [(x) => x.headHit && !offSale(x.it), (x) => x.headHit, (x) => x.exactAll && !offSale(x.it), (x) => x.exactAll]) {
     const r = scored.filter((x) => usable(x) && pick(x));
     if (r.length >= TYPICAL.minRef) { ref = r; break; }
   }
@@ -531,6 +543,15 @@ function everyday(scored) {
   let home = 0, most = 0;
   for (const [c, a] of byCat) { if (a.length > most) { most = a.length; home = c; } byCat.set(c, a.length >= TYPICAL.minRef ? ordinaryOf(a) : null); }
   if (most * 3 < ref.length) home = 0;        // no category holds a third of them: nowhere in particular
+  // a word that names something in the fresh aisles is the fresh thing itself: eggs are eggs before candy eggs and toy
+  // eggs, bananas before banana drinks, butter before peanut butter, apples before applesauce. Unless the cans own the
+  // word: where the canned and dry shelves hold three times as many listings named by it ("beans", "tomatoes", "corn",
+  // "peas", "tuna": what a food bank is given; on the list of 2026-12-23 every such word is past four to one, every
+  // fresh one under three). Counted over every listing whose name ends on the word itself (not one that only begins
+  // with it: applesauce, grapefruit), in stock or not.
+  let inFresh = 0, onShelf = 0;
+  for (const x of scored) { if (!x.headIs || !usable(x)) continue; if (FRESH_CATS.has(x.it.cat)) inFresh++; else if (SHELF_STABLE_CATS.has(x.it.cat)) onShelf++; }
+  const fresh = inFresh > 0 && onShelf < CANS_OWN * inFresh;
   for (const x of scored) {
     const it = x.it, o = byCat.get(it.cat) || all;
     let pen = over(it.priceCents / o.cents, TYPICAL.price);
@@ -540,6 +561,7 @@ function everyday(scored) {
     if (it.pack > 1 && o.single >= 0.7) pen += TYPICAL.pack;        // a multipack where the single unit is the rule
     x.s -= pen;
     if (home && it.cat === home) x.s += TYPICAL.home;
+    if (fresh && x.headIs && FRESH_CATS.has(it.cat)) x.s += TYPICAL.fresh;
   }
 }
 
@@ -587,6 +609,9 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     if (typed && content.length && content.every((t) => PLAIN_QUALIFIERS.has(t) || typed.some((w, gi) => w.has(t) || (gi === lastG && [...w].some((x) => t.startsWith(x)))))) s += 1.2;
     // the word as typed before a listed synonym of it: "soda" is a soda before a Funko "POP", "ramen" before egg noodles
     if (typed) for (const w of asTyped) if (w && (tokSet.has(w) || tokSet.has(w + "s") || (w.endsWith("s") && tokSet.has(w.slice(0, -1))))) s += SYNONYM_TYPED;
+    // a plural typed is the things themselves: "grapes" are grapes before a "Grape" drink, "oranges" before an "Orange"
+    // hand cleaner (the singular in a name is mostly a flavour, a scent or a colour)
+    if (typed) for (const w of typed) { const src = w.values().next().value; if (src.length > 3 && src.endsWith("s") && !src.endsWith("ss") && tokSet.has(src)) s += PLURAL_TYPED; }
     for (const j of joined) if (tokSet.has(j)) s += 1.5;   // the brand typed as two words: "red pack" is Redpack, not a Red Gold 6 pack
     for (const n of nums) { if ((it.size && Math.abs(it.size - n) < 0.01) || it.pack === n) s += 1.2; }
     s -= 0.03 * Math.max(0, toks.length - groups.length);
@@ -627,11 +652,11 @@ function scoreCandidates(S, ranks, qTokens, groups, typed = null, ownBrandFirst 
     // department are its staples, the difference between the 30,000th and the 60,000th says little. Food and essentials
     // come before durable goods that share the word, and the food bank's first department (the pack lists departments in
     // the order of data/categories.json: Food) before the others ("jelly" is grape jelly, "water" drinking water).
-    if (it.unavailable) s -= SHELF.unavailable; else if (it.storePrice) s += SHELF.homeStore;
+    if (offSale(it)) s -= SHELF.unavailable; else if (it.storePrice) s += SHELF.homeStore;
     s += SHELF.order * orderShare(r, S.N);
     if (S.tier !== "more") s += S === db.shards[0] ? SHELF.core + SHELF.first : SHELF.core;
     const u = UNIT_DIM[S.unit[r]];
-    return { it, s, headHit, exactAll: exact === groups.length, dim: u && it.size ? u[0] : 0, qty: u && it.size ? it.size * u[1] * (it.pack > 1 ? it.pack : 1) : 0 };
+    return { it, s, headHit, headIs: headHit && groups.some((g) => g.some((a) => sameWord(a, head))), exactAll: exact === groups.length, dim: u && it.size ? u[0] : 0, qty: u && it.size ? it.size * u[1] * (it.pack > 1 ? it.pack : 1) : 0 };
   });
   return scored;
 }
@@ -840,7 +865,6 @@ function search(q, limit = 40) {
   const CAND = Math.max(limit * 10, 400);
   let scored = [], total = 0;
   const alts = live.map((g) => g.alts);
-  const sameWord = (a, b) => a === b || a === b + "s" || b === a + "s" || a === b + "es" || b === a + "es";
   const typed = live.map((g) => new Set([g.src, ...(SYN.get(g.src) || []).filter((w) => !sameWord(w, g.src)), ...(ABBREV[g.src] ? g.alts : [])]));
   // one candidate budget shared by the shards, in proportion to their matches (each keeps a floor), so a one-letter
   // query that matches in every shard scores about CAND items in all, not CAND per shard
