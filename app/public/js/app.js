@@ -2,8 +2,8 @@
 // Everything heavy (index, search, lookups) lives in db-worker.js; this file only renders.
 
 import { DbClient } from "./db-client.js";
-import { classifyCode, formatGtin } from "./barcode.js";
-import { resolveCode, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
+import { classifyCode, formatGtin, digitGroups } from "./barcode.js";
+import { resolveCode, nearMatches, fromItem, kindLabel, titleOf, splitTitle, sizeText, piecesOf, countText, notesFor, livePlausible, packListingOf, liveUnitCents, whoseBrand, mergeLearned, pruneOwnMatches, liveCheckable } from "./resolve.js";
 import { tokenize } from "./tokenize.js";
 import { reportable, recordUnknown, nextBatch, markSent, newDeviceId, deviceTag, splitShared } from "./unknown.js";   // barcodes found nowhere, and what the daily lookup found
 import { stalenessLevel, stalenessText, ageText, daysSince, ageWords } from "./staleness.js";
@@ -124,7 +124,7 @@ async function flushUnknown() {
 
 const perf = { boot: { start: performance.now() }, keystrokes: [], scans: [], opens: [] };
 const state = {
-  query: "", seq: 0, last: null, codeHit: null, pending: null, sheetRes: null, qty: 1,
+  query: "", seq: 0, last: null, codeHit: null, near: null, numberShown: null, numberTimer: 0, pending: null, sheetRes: null, qty: 1,
   learnFor: null,       // the barcode an unknown-item sheet sent to the name search: the item added next is remembered for it
   scan: null, scanOpen: false, scanGen: 0, scanPausedByVisibility: false, engine: "", source: null, pendingReload: false,
   openScannerAfterSheet: false, closeScannerAfterSheet: false, focusSearchAfterSheet: false,
@@ -973,6 +973,7 @@ el.q.addEventListener("input", () => {
   if (el.q.placeholder !== PLACEHOLDER) el.q.placeholder = PLACEHOLDER;
   el.clearBtn.hidden = !q;
   state.query = q;
+  state.numberShown = null;       // a key ends what the last pause said about a number
   if (!q.trim()) { cancelAnimationFrame(searchFrame); searchFrame = 0; showHome(); return; }
   cancelMore();
   if (searchFrame) return;
@@ -992,7 +993,25 @@ el.searchForm.addEventListener("submit", async (e) => {
   const q = el.q.value.trim();
   if (!q) return;
   // a keyboard-wedge scanner types digits + Enter faster than the worker answers: resolve the text itself
-  if (classifyCode(q).kind !== "text") { openCode(q, { source: "typed" }); return; }
+  const cls = classifyCode(q);
+  // digits that are not a whole barcode (too few, too many, a check digit that fails or is not there): Enter says now
+  // what the pause would say, with the items one slip away. An item the list has under that very number opens as any
+  // other, and so does eleven digits with nothing near them (the number with its check digit added, as before).
+  if (isNumber(q) && (cls.kind === "text" || (cls.kind === "gtin" && cls.checkOk !== true))) {
+    // Enter in the frame of the last digit (a keyboard-wedge scanner): the search that frame was to start would only
+    // take this one's place and wait for a pause
+    if (searchFrame) { cancelAnimationFrame(searchFrame); searchFrame = 0; }
+    state.query = el.q.value;
+    const hit = cls.kind === "gtin" ? await resolveCode(db, q, undefined, resolveOpts()).catch(() => null) : null;
+    if (el.q.value.trim() !== q) return;
+    if (hit && hit.priceCents != null) { state.learnFor = null; openResolution(hit, { source: "typed" }); return; }
+    const near = cls.kind === "gtin" && cls.checkOk === null ? await nearMatches(db, q).catch(() => []) : null;
+    if (el.q.value.trim() !== q) return;
+    if (near && !near.length) { openCode(q, { source: "typed" }); return; }
+    runSearch(q, { now: true });
+    return;
+  }
+  if (cls.kind !== "text") { openCode(q, { source: "typed" }); return; }
   if (state.pending) await state.pending;              // make sure the rows belong to this query
   if (state.query.trim() !== q) return;
   const first = state.last?.items?.[0];
@@ -1008,7 +1027,8 @@ function showHome() {
   state.learnFor = null;          // a search by name for an unknown barcode ends with the home screen, either way
   setView("home");
   el.list.innerHTML = ""; el.resultsMeta.textContent = "";
-  state.last = null; state.codeHit = null; state.pending = null; state.shownQuery = null;
+  state.last = null; state.codeHit = null; state.near = null; state.numberShown = null; state.pending = null; state.shownQuery = null;
+  clearTimeout(state.numberTimer);
   renderRecent();
   homeToTop();
   if (!typing()) maybeApplyPending();   // backspacing to nothing is not an idle moment: the swap waits for the keyboard to go
@@ -1021,10 +1041,11 @@ function homeToTop() { requestAnimationFrame(() => { if (!el.home.hidden) el.mai
  *  a column-reverse scroller's offset from the bottom (0, negative upward) or from the top. */
 function resultsToBest() { el.results.scrollTop = el.results.scrollHeight; }
 
-async function runSearch(q) {
+async function runSearch(q, { now = false } = {}) {
   const t0 = performance.now();
   const seq = ++state.seq;
   state.last = null; state.codeHit = null;
+  clearTimeout(state.numberTimer);
   if (!db.version) {
     setView("results");
     const msg = db.state === "offline-empty" ? "No prices on this phone yet. Connect to the internet to download them."
@@ -1039,28 +1060,77 @@ async function runSearch(q) {
   const cls = classifyCode(q);
   // Digits only: a barcode (or a produce code) is being typed. A name search for "3", then "39", then "399" put
   // unrelated items, "No results" and half-typed codes "not in the price list" on screen for a moment with each digit
-  // (owner, 2026-12-23). So no name search runs for a number: one steady line counts the digits, a number that is a
-  // priced item shows at once, and a complete number the list does not have shows once the typing has paused.
-  const digits = /^[\d\s-]+$/.test(q.trim()) ? q.replace(/\D/g, "").length : 0;
+  // (owner, 2026-12-23). So no name search runs for a number, and nothing is said about one while it is typed (owner,
+  // 2026-12-24): a number that is a priced item shows at once, everything else waits for the typing to stop
+  // (settleNumber).
+  const digits = isNumber(q) ? q.replace(/\D/g, "").length : 0;
   const p = Promise.all([digits ? { items: [], total: 0, ms: 0, digits } : db.search(q, 40), cls.kind === "text" ? null : resolveCode(db, q, undefined, resolveOpts()).catch(() => null)]);
   state.pending = p;
   const [res, code] = await p;
   if (seq !== state.seq) return;       // a newer keystroke won
   const t1 = performance.now();
-  clearTimeout(numberTimer);
-  const wait = digits && code && code.priceCents == null;   // a number that is no priced item: it may be half of a longer one
+  const wait = digits && !(code && code.priceCents != null);   // a number that is no priced item: it may be half of a longer one
   state.last = res; state.codeHit = wait ? null : code; state.pending = null;
-  renderResults(res, wait ? null : code, q);
-  if (wait) numberTimer = setTimeout(() => { if (seq !== state.seq) return; state.codeHit = code; renderResults(res, code, q); }, NUMBER_PAUSE_MS);
+  // the same number searched again (the price list finished opening, more departments arrived) keeps what it said
+  if (wait && (now || state.numberShown === q.trim())) await settleNumber(seq, res, code, q, true);
+  else {
+    renderResults(res, wait ? null : code, q);
+    if (wait) state.numberTimer = setTimeout(() => settleNumber(seq, res, code, q, false), NUMBER_PAUSE_MS);
+  }
   const t2 = performance.now();
   requestAnimationFrame(() => perf.keystrokes.push({ q, workerMs: res.ms, roundtripMs: Math.round((t1 - t0) * 10) / 10, renderMs: Math.round((t2 - t1) * 10) / 10, totalMs: Math.round((performance.now() - t0) * 10) / 10, n: res.items.length }));
 }
 
-const NUMBER_PAUSE_MS = 700;   // no key for this long: the number typed so far is taken as the whole number
-let numberTimer = 0;
-/** The one line shown while a number is typed (no name search runs for digits). */
-function typingNumberText(n) {
-  return n > 14 ? "That is more digits than a barcode has. Check the number." : `${n} ${n === 1 ? "digit" : "digits"} so far. Most barcodes have 12; a small one has 8.`;
+// ---- a typed number that is not an item (docs/DECISIONS.md 2026-12-24) -----------------------------------------
+// Nothing is said while the digits are typed: people copy a barcode in groups and look back at the package between
+// them. What is certain shows after the short pause: a whole barcode the list does not have, the items of the list one
+// slip away from the number (resolve.js nearMatches), a number of full length whose check digit fails, a number too
+// long to be a barcode. What may only be a number still growing (too few digits, eight digits that fail their check)
+// is spoken of after the long pause. Enter says all of it at once.
+const NUMBER_PAUSE_MS = 700;    // no key for this long: the number typed so far is taken as the whole number
+const NUMBER_HELP_MS = 3000;    // no key for this long: the person has stopped, not paused between two groups of digits
+const isNumber = (q) => /^[\d\s-]*\d[\d\s-]*$/.test(String(q).trim());   // digits, with or without the spaces and dashes they are printed with
+/** What the screen says about a typed number: the state, then what to do (owner's wording, 2026-12-24). */
+function numberNote(kind, near) {
+  const pick = near === 1 ? "Select the item above if its barcode matches the one on the package" : "Select an item above if its barcode matches the one on the package";
+  if (kind === "long") return { head: "Number too long.", text: "A barcode has no more than 14 digits. Check the digits entered." };
+  if (kind === "invalid") return { head: "Barcode not valid.", text: near ? `${pick}, or check the digits entered.` : "Check the digits entered, or type the product name." };
+  return { head: "Barcode incomplete.", text: near ? `${pick}, or continue entering digits.` : "Continue entering digits, or type the product name." };
+}
+async function settleNumber(seq, res, code, q, now) {
+  if (seq !== state.seq) return;
+  const d = q.replace(/\D/g, ""), cls = classifyCode(q);
+  // a store's price label and a produce code are not product barcodes with a slip in them
+  const near = cls.kind === "store-label" || cls.kind === "plu" ? [] : await nearMatches(db, d).catch(() => []);
+  if (seq !== state.seq) return;
+  const invalid = !!code && code.kind === "unknown" && cls.kind === "gtin" && cls.checkOk === false;   // every digit is there and one is wrong
+  const whole = !!code && !invalid;          // a number the app reads as it stands: its row shows as before ("Not in price list")
+  const kind = d.length > 14 ? "long" : invalid ? "invalid" : "incomplete";
+  // eleven digits read with a check digit added, and an item one digit away: the item is offered, not a number the
+  // volunteer did not type
+  const row = whole && !near.length ? code : null;
+  const note = row ? null : numberNote(kind, near.length);
+  const show = () => {
+    if (seq !== state.seq) return;
+    state.codeHit = row; state.numberShown = q.trim();
+    renderResults({ ...res, number: { note, near } }, row, q);
+  };
+  clearTimeout(state.numberTimer);
+  if (now || whole || near.length || d.length > 14 || (invalid && d.length >= 12)) show();
+  else state.numberTimer = setTimeout(show, NUMBER_HELP_MS - NUMBER_PAUSE_MS);
+}
+/** An item of the list one slip away from the number typed: its barcode as printed, the digits to compare marked. */
+function nearRowHtml(res, i) {
+  const marks = new Set(res.near.at);
+  const code = digitGroups(res.near.digits).map((g) => g.map((x) => (marks.has(x.i) ? `<b class="digit-diff">${x.ch}</b>` : x.ch)).join("")).join(" ");
+  const tags = res.item ? [sizeText(res.item), countText(res.item)].filter(Boolean) : [];
+  const sub = res.unit === "lb" ? "<small>per lb</small>" : "";
+  // the marks are for the eye: the same in words for a screen reader
+  const nth = (k) => ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth"][k];
+  const at = res.near.at, last = res.near.digits.length - 1;
+  const differs = { ends: "The first and last digits were not entered.", first: "The first digit was not entered.", last: "The last digit was not entered.", extra: "One digit fewer than the number entered.",
+    wrong: `The ${at[0] === last ? "last" : nth(at[0])} digit differs from the number entered.`, swapped: `The ${nth(at[0])} and ${nth(at[1])} digits are in the other order.` }[res.near.how] || "";
+  return `<li><button class="row row--code row--near" type="button" data-near="${i}"><span class="name"><span class="kind" data-kind="near">Possible match</span><span class="code-title">${esc(res.title)}</span></span><span class="price">${money(res.priceCents)}${sub}</span><span class="meta"><span class="tag mono">${code}</span>${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}<span class="sr-only"> ${esc(differs)}</span></span></button></li>`;
 }
 function rowHtml(it, toks) {
   const { pre, brand, rest } = splitTitle(it);
@@ -1095,11 +1165,16 @@ function renderResults(res, code, q) {
   const toks = tokenize(q);
   // a number that is a priced code is shown as the first row; an unknown code is not shouted over real matches
   const showCode = code && (code.priceCents != null || !res.items.length);
-  let html = showCode ? codeRowHtml(code) : "";
+  // a typed number that is not an item: what the screen says about it sits by the search box, where it stays in view
+  // with the keyboard up, and the items one slip away stand over it, the likeliest lowest (the list is bottom-anchored:
+  // the first row is the lowest)
+  const num = res.number || null;
+  state.near = num?.near?.length ? num.near : null;   // what a tap on a "Possible match" row opens: always the rows on screen
+  const rows = (num?.near || []).map(nearRowHtml).join("") + (showCode ? codeRowHtml(code) : "");
+  let html = (num?.note ? `<li class="empty empty--number${rows ? " has-rows" : ""}"><p><b>${esc(num.note.head)}</b> ${esc(num.note.text)}</p></li>` : "") + rows;
   const first = res.items.slice(0, FIRST_ROWS), rest = res.items.slice(FIRST_ROWS);
   for (const it of first) html += rowHtml(it, toks);
-  if (!html && res.digits) html = `<li class="empty empty--number"><p><b>Typing a barcode?</b> ${esc(typingNumberText(res.digits))}</p><p class="empty-why">Looking for a name? Add a word.</p></li>`;
-  if (!html) html = `<li class="empty"><p>No results for <b>${esc(q)}</b>. Try fewer words or the brand name, or scan the barcode.</p>${db.held ? `<p class="empty-why">${esc(heldSentence())} Settings has the download.</p>` : ""}<button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan the barcode</span></button></li>`;
+  if (!html && !res.digits) html = `<li class="empty"><p>No results for <b>${esc(q)}</b>. Try fewer words or the brand name, or scan the barcode.</p>${db.held ? `<p class="empty-why">${esc(heldSentence())} Settings has the download.</p>` : ""}<button class="btn btn--ghost" type="button" data-act="scan">${icon("scan")}<span>Scan the barcode</span></button></li>`;
   el.list.innerHTML = html;
   cancelMore();
   if (rest.length) {
@@ -1123,7 +1198,10 @@ function renderResults(res, code, q) {
   el.resultsMeta.innerHTML = meta;
   syncMetaInset();   // before the list is scrolled to its best match, which sits just over this line
   // the list says "No results" on screen; the announcement says it too
-  announceResults(res.items.length || showCode ? el.resultsMeta.textContent : res.digits ? typingNumberText(res.digits) : `No results for “${q}”`);
+  const said = num?.note ? `${num.note.head} ${num.note.text}` : "";
+  const offered = num?.near?.length ? `${num.near.length} possible ${num.near.length === 1 ? "match" : "matches"}.` : "";
+  // what is said about a number has already waited for the typing to stop: it is announced with the screen, not a pause later
+  announceResults(res.digits ? [said, offered, showCode ? `${code.title}: ${kindLabel(code)}.` : ""].filter(Boolean).join(" ") : res.items.length || showCode ? el.resultsMeta.textContent : `No results for “${q}”`, num ? 0 : 700);
   // a new or refined query starts at its best match; the same query re-run (the database finished opening, more
   // departments arrived) keeps the volunteer where they had scrolled to
   if (entering || state.shownQuery !== q) resultsToBest();
@@ -1133,13 +1211,15 @@ function renderResults(res, code, q) {
 
 /** The result count is announced once typing pauses, not on every keystroke. */
 let resultsLiveTimer = 0, resultsLiveText = "";
-function announceResults(text) {
+function announceResults(text, ms = 700) {
   clearTimeout(resultsLiveTimer);
-  resultsLiveTimer = setTimeout(() => { if (text !== resultsLiveText) { resultsLiveText = text; $("resultsLive").textContent = text; } }, 700);
+  // a pause that ends under the scanner, a sheet or the walkthrough says nothing there: the results are not what is in front
+  resultsLiveTimer = setTimeout(() => { if (state.scanOpen || state.tourOpen || anyModalOpen()) return; if (text !== resultsLiveText) { resultsLiveText = text; $("resultsLive").textContent = text; } }, ms);
 }
 el.list.addEventListener("click", (e) => {
   if (e.target.closest("[data-act=scan]")) { openScanner(); return; }
-  const b = e.target.closest("button[data-rank], button[data-code]"); if (!b) return;
+  const b = e.target.closest("button[data-rank], button[data-code], button[data-near]"); if (!b) return;
+  if (b.dataset.near != null) { state.learnFor = null; const res = state.near?.[Number(b.dataset.near)]; if (res) openResolution(res, { source: "typed" }); return; }
   if (b.dataset.code != null) { state.learnFor = null; if (state.codeHit) openResolution(state.codeHit, { source: "typed" }); return; }
   openRank(Number(b.dataset.rank), { closest: !!state.last?.relaxed });
 });
@@ -1160,8 +1240,9 @@ async function openCode(raw, { source = "typed", format, scanned = false, prefer
  * has (C3: "Not a valid barcode number" under a green tick gave no reason and no next step). */
 function invalidCodeText(raw) {
   const typed = String(raw ?? "").trim().replace(/[\s-]/g, ""), digits = typed.replace(/\D/g, "");
-  if (!digits || digits.length !== typed.length) return "Not a barcode number: a barcode is digits only.";
-  return `That is ${digits.length} ${digits.length === 1 ? "digit" : "digits"}. Most barcodes have 12 (some 8, 13 or 14).`;
+  if (!digits || digits.length !== typed.length) return "Not a barcode. Enter digits only.";
+  if (digits.length > 14) return "Number too long. A barcode has no more than 14 digits. Check the digits entered.";
+  return `Barcode incomplete. ${digits.length} ${digits.length === 1 ? "digit" : "digits"} entered; most barcodes have 12. Continue entering digits.`;
 }
 /** Look up a code keyed outside a text box (a keyboard-wedge scanner, or typing with a sheet open). A result on screen
  * is replaced by the new item's; the walkthrough, the tally or Settings close first (a result is never stacked on
@@ -1276,7 +1357,7 @@ function sheetHtml(res) {
 
   return `<div class="sheet-inner">
     <div class="sheet-top"><div class="grab" aria-hidden="true"></div>
-    <div class="sheet-head"><span class="kind" id="sheetKind" data-kind="${esc(res.kind)}">${esc(label)}</span><button class="x-btn" type="button" aria-label="Close">${icon("x")}</button></div></div>
+    <div class="sheet-head"><span class="kind" id="sheetKind" data-kind="${esc(res.near ? "near" : res.kind)}">${esc(label)}</span><button class="x-btn" type="button" aria-label="Close">${icon("x")}</button></div></div>
     <div class="sheet-body"><div class="sheet-main">
     <div class="price-block">${priceBlockHtml(res)}</div>
     <p class="price-note" id="sheetPriceNote">${checkedHtml}</p>
@@ -2352,7 +2433,7 @@ const keepCameraMs = () => (isIOS && navigator.mediaDevices?.getUserMedia ? KEEP
 async function openScanner({ reuseEntry = false } = {}) {
   if (state.scanOpen) return;
   if (state.tourOpen) { closeTour({ after: () => openScanner() }); return; }
-  state.scanOpen = true;
+  state.scanOpen = true; state.afterScanner = null; state.scanClosing = 0;
   const gen = ++state.scanGen;
   el.scanner.hidden = false; el.scanner.classList.remove("is-hit");
   el.scanHint.textContent = "Center the barcode in the frame";
@@ -2466,8 +2547,12 @@ function scanDenied(msg) {
 function showScanType() { el.scanTypeForm.hidden = false; el.scanTypeBtn.hidden = true; el.scanTypeInput.value = ""; stopSmallHelp(); state.scan?.pause(); el.scanTypeInput.focus(); }
 function closeScanner({ fromPop = false } = {}) {
   if (!state.scanOpen) return;
-  if (!fromPop && history.state?.modal === "scanner") { history.back(); return; }
-  state.scanOpen = false; state.scanGen++;
+  if (!fromPop && history.state?.modal === "scanner") {
+    // one step back per close: a second close before popstate has finished the first went back out of the app
+    if (state.scanClosing && performance.now() - state.scanClosing < 1000) return;
+    state.scanClosing = performance.now(); history.back(); return;
+  }
+  state.scanOpen = false; state.scanGen++; state.scanClosing = 0;
   stopSmallHelp();
   state.scan?.stop({ keepMs: keepCameraMs() }); state.scan = null;
   el.scanner.hidden = true;
@@ -2476,6 +2561,7 @@ function closeScanner({ fromPop = false } = {}) {
   syncInert();
   if (state.focusSearchAfterScanner) { state.focusSearchAfterScanner = false; el.q.focus({ preventScroll: true }); }
   else if (!el.sheet.open) el.scanBtn.focus({ preventScroll: true });
+  const after = state.afterScanner; state.afterScanner = null; after?.();   // what the close was for (a typed number's possible matches)
 }
 function resumeScan() {
   if (!state.scanOpen || !state.scan) return;
@@ -2526,8 +2612,30 @@ el.scanTypeForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const v = el.scanTypeInput.value.trim(); if (!v) return;
   if (!db.version) { toast("The price list is still loading. Try again shortly.", { iconName: "info" }); return; }
-  const res = await openCode(v, { source: "scan" });
-  if (res) { state.source = "scan"; el.scanTypeInput.value = ""; }
+  if (state.scanTypeBusy) return;          // a second Enter while the first is looked up asks nothing twice
+  state.scanTypeBusy = true;
+  try {
+    // A number that is not an item. With items of the list one slip away from it: they are offered where results are
+    // shown, under the search box, with the number carried over and the box in focus (the camera view has no list).
+    // With none, and a check digit that fails: it is not a barcode, and the box says so and keeps the number.
+    const cls = classifyCode(v);
+    if (isNumber(v) && cls.kind !== "store-label" && cls.kind !== "plu") {
+      const hit = await resolveCode(db, v, undefined, resolveOpts()).catch(() => null);
+      if (!(hit && hit.priceCents != null)) {
+        const near = await nearMatches(db, v).catch(() => []);
+        if (!state.scanOpen || el.sheet.open) return;
+        if (near.length) {
+          state.afterScanner = () => { el.q.value = v; el.clearBtn.hidden = false; state.query = v; state.numberShown = null; runSearch(v, { now: true }); };
+          state.focusSearchAfterScanner = true;
+          closeScanner();
+          return;
+        }
+        if (cls.kind === "gtin" && cls.checkOk === false) { toast("Barcode not valid. Check the digits entered.", { iconName: "alert", warn: true, ms: 6000 }); return; }
+      }
+    }
+    const res = await openCode(v, { source: "scan" });
+    if (res) { state.source = "scan"; el.scanTypeInput.value = ""; }
+  } finally { state.scanTypeBusy = false; }
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
