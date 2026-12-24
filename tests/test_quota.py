@@ -259,8 +259,13 @@ class CrawlStops(Base):
             self.assertEqual([(d["name"], d["status"], d["pages"]) for d in st["departments"]],
                              [("Food", "done", 2), ("Home", "done", 4), ("Toys", "pending", 0)])
             self.assertEqual(st["status"], "crawling", "the crawl only stops; ci ends the run")
-            self.assertEqual(self.crawl.close_done(), ["Toys"])
             self.assertEqual(w.calls, 6)
+            # crawler/ci.py asks through the module's hook, for the length of one run
+            asked.clear()
+            with mock.patch.object(self.crawl, "ASK_BETWEEN", lambda state: asked.append("hook") or True):
+                self.assertEqual(self.crawl.run(5, wm=w), "boundary")
+            self.assertEqual((asked, w.calls), (["hook"], 6))
+            self.assertEqual(self.crawl.close_done(), ["Toys"])
 
 
 class LookupAllowance(Base):

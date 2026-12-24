@@ -561,6 +561,12 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
     hold = standing_hold(state, manifest, gates)
     hold_age = age_days(hold_since(state, hold), now) if hold else None
     fresh_hold = hold_age is not None and hold_age <= cfg.get("hold_recrawl_days", 7)   # a held candidate inside its window
+    # a candidate held only because its live check could not run is tried again every few hours (above). A crawl started
+    # meanwhile would replace the run and its raw pages, and what was crawled would be crawled again a week later: it
+    # waits for that check, for as long as the hold's window. (A run that ends early leaves departments due at once.)
+    live = (hold.get("gates") or {}).get("live_match") if hold and isinstance(hold.get("gates"), dict) else None
+    awaiting = bool(hold) and hold.get("transient") is True and fresh_hold and isinstance(live, dict) \
+        and str(live.get("detail") or "").startswith("live check unavailable")
     age = age_days(manifest.get("published"), now) if manifest else None
     # weekly core publishes keep `published` young, so the monthly full crawl keys off the last full publish
     full_age = age_days(manifest.get("full_published") or manifest.get("published"), now) if manifest else None
@@ -574,9 +580,9 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
         if not paused and (manifest is None or age is None):
             if not fresh_hold:                  # nothing published yet: a held first candidate keeps its window too
                 return "start-full"
-        elif not paused and all_due:
+        elif not paused and all_due and not awaiting:
             return "start-full"
-        elif not paused and due:
+        elif not paused and due and not awaiting:
             return "start-refresh"
     elif not fresh_hold:
         if not paused and (manifest is None or age is None or full_age is None or full_age > cfg["full_every_days"]):
@@ -1031,7 +1037,9 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
             # stale prices and a department boundary: the run ends with what it has finished, the next run builds it
             if _finished_first(inp, utcnow(), paused=False):
                 outcome = "done"
-            set_out("next", "continue")
+                set_out("next", "continue")
+            else:                       # the ask and the close disagreed: nothing is chained, the schedule goes on
+                summary("The crawl stopped between two departments and was not ended there; the next scheduled run goes on.")
         elif outcome in ("budget", "done"):
             set_out("next", "continue")
             summary("Crawl paused on budget; chaining the next run." if outcome == "budget"

@@ -660,6 +660,17 @@ def _explain_unstable(unstable, rows, prev):
         u["added"], u["gone"] = new[c], gone[c]          # rows new to the candidate / published rows it no longer has
 
 
+def covers_every_department(run_id, aside, state, every, crawled):
+    """True when a publish refreshed every department, so it may date the ones that have no date of their own
+    (`full_published`): a full run with nothing set aside, or any run that crawled the whole scope. Not a full run that
+    ended early with what it had finished (state `deferred`, crawl.close_done): until 2026-12-24 its "-full" id alone
+    counted, which would have dated the departments it never crawled as fresh for a month."""
+    if every and every <= set(crawled):
+        return True
+    deferred = bool((state or {}).get("deferred")) if isinstance(state, dict) else False
+    return str(run_id).endswith("-full") and not aside and not deferred
+
+
 def gate_review_pending(sr):
     if not sr or not sr.get("required", True):
         return _gate(True, None, (sr or {}).get("max_junk_rate"), "not required (sample_review.required is false)")
@@ -983,7 +994,7 @@ def publish(approve=False):
         every = set()
     # full_published: when every department was last refreshed (a partial publish carries the rest over from the
     # previous snapshot), so the legacy monthly full crawl keys off it; a run that covered every department counts
-    full_published = now if (str(run_id).endswith("-full") and not aside) or (every and every <= set(crawled)) else (
+    full_published = now if covers_every_department(run_id, aside, st, every, crawled) else (
         prev_manifest.get("full_published") or prev_manifest.get("published"))
     manifest = {"version": run_id, "published": now, "full_published": full_published, "departments": departments,
                 "held": held, "items": stats["items"], "upcs": stats["upcs"],
