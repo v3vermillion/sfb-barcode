@@ -68,7 +68,7 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 SCHEDULE = DATA / "schedule.json"
 CONFIG_FILES = (DATA / "gates.json", DATA / "sentinels.json", DATA / "categories.json")
 SCHEDULE_DEFAULTS = {"full_every_days": 30, "core_every_days": 30, "audit_every_days": 7, "identify_every_days": 30,
-                     "sizing_every_days": 30, "stale_days": 45, "budget_min": 300,
+                     "sizing_every_days": 30, "stale_days": 45, "finished_first_hours": 12, "budget_min": 300,
                      "rollback_pause_days": 7, "hold_recrawl_days": 7}
 KINDS = ("size", "crawl", "build", "recheck", "start-full", "start-core", "start-refresh", "audit", "identify", "store", "lookup", "none")
 PLANS = ("continue", "full", "core", "approve", "identify", "audit", "size", "status", "peek", "finish", "rollback", "store", "lookup")
@@ -561,6 +561,12 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
     hold = standing_hold(state, manifest, gates)
     hold_age = age_days(hold_since(state, hold), now) if hold else None
     fresh_hold = hold_age is not None and hold_age <= cfg.get("hold_recrawl_days", 7)   # a held candidate inside its window
+    # a candidate held only because its live check could not run is tried again every few hours (above). A crawl started
+    # meanwhile would replace the run and its raw pages, and what was crawled would be crawled again a week later: it
+    # waits for that check, for as long as the hold's window. (A run that ends early leaves departments due at once.)
+    live = (hold.get("gates") or {}).get("live_match") if hold and isinstance(hold.get("gates"), dict) else None
+    awaiting = bool(hold) and hold.get("transient") is True and fresh_hold and isinstance(live, dict) \
+        and str(live.get("detail") or "").startswith("live check unavailable")
     age = age_days(manifest.get("published"), now) if manifest else None
     # weekly core publishes keep `published` young, so the monthly full crawl keys off the last full publish
     full_age = age_days(manifest.get("full_published") or manifest.get("published"), now) if manifest else None
@@ -574,9 +580,9 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
         if not paused and (manifest is None or age is None):
             if not fresh_hold:                  # nothing published yet: a held first candidate keeps its window too
                 return "start-full"
-        elif not paused and all_due:
+        elif not paused and all_due and not awaiting:
             return "start-full"
-        elif not paused and due:
+        elif not paused and due and not awaiting:
             return "start-refresh"
     elif not fresh_hold:
         if not paused and (manifest is None or age is None or full_age is None or full_age > cfg["full_every_days"]):
@@ -972,7 +978,12 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
     now = utcnow()
     try:
         _ensure_sizing(wm, inp, now)
-        outcome = crawl.run(budget_min, wm=wm)
+        # between two departments the crawl asks whether to end there with what it has finished (finished_first)
+        crawl.ASK_BETWEEN = lambda st: bool(finished_first(st, inp.get("manifest"), inp["cfg"], utcnow(), paused=False))
+        try:
+            outcome = crawl.run(budget_min, wm=wm)
+        finally:
+            crawl.ASK_BETWEEN = None
         pace = (store.read_json(_state_path()) or {}).get("pace") or {}
         if pace.get("per_min") or pace.get("inferred"):
             inf = pace.get("inferred") or {}
@@ -1022,7 +1033,14 @@ def _crawl(budget_min, inp, start_plan=None, wm=None):
         if before:
             state["throttled_runs"] = 0
             _write_state(state)
-        if outcome in ("budget", "done"):
+        if outcome == "boundary":
+            # stale prices and a department boundary: the run ends with what it has finished, the next run builds it
+            if _finished_first(inp, utcnow(), paused=False):
+                outcome = "done"
+                set_out("next", "continue")
+            else:                       # the ask and the close disagreed: nothing is chained, the schedule goes on
+                summary("The crawl stopped between two departments and was not ended there; the next scheduled run goes on.")
+        elif outcome in ("budget", "done"):
             set_out("next", "continue")
             summary("Crawl paused on budget; chaining the next run." if outcome == "budget"
                     else "Crawl complete; chaining the next run to build and check the snapshot.")
@@ -1712,25 +1730,54 @@ def _lookup():
     return res
 
 
-def finished_first(state, manifest, cfg, now):
-    """Under Walmart's daily call limit a crawl of every department takes days. While the published prices are older
-    than `stale_days`, a crawl that is paused at the limit between two departments ends there, so what it has finished
-    is built, checked and published now and the rest is crawled as the next refresh. Returns the departments left for
-    later ([] = the run goes on as it is). Pure: crawl.can_close() decides whether anything would be lost."""
-    age = age_days(manifest.get("published"), now) if isinstance(manifest, dict) else None
-    if age is not None and age <= cfg.get("stale_days", 45):
+def published_price_age(manifest, name, now):
+    """Days since the published prices of one department were crawled, as due_departments() dates them: its own
+    `crawled`, else the last full publish. None when the list does not say (never published: as old as can be)."""
+    if not isinstance(manifest, dict):
+        return None
+    entry = (manifest.get("departments") or {}).get(name) if isinstance(manifest.get("departments"), dict) else None
+    when = entry.get("crawled") if isinstance(entry, dict) else None
+    return age_days(when or manifest.get("full_published") or manifest.get("published"), now)
+
+
+def finished_first(state, manifest, cfg, now, paused=True):
+    """Under Walmart's daily call limit a crawl of every department takes days. While the published prices of a
+    department this crawl has finished are older than `stale_days`, the crawl ends between two departments, so what it
+    has finished is built, checked and published now and the rest is crawled as the next refresh. Returns the
+    departments left for later ([] = the run goes on as it is). Pure: crawl.can_close() decides whether anything would
+    be lost.
+
+    The age is the department's own (published_price_age), not the list's: until 2026-12-24 it was the date of the last
+    publish, so one publish of any department (Pets alone, 2026-12-23) switched this off for a whole crawl while Food
+    was 72 days old. `paused`: the crawl waits for the call limit, so nothing is lost by ending it here. While it is
+    not paused it ends at a department boundary only when the last publish and the start of this crawl are both
+    `finished_first_hours` or more ago: a crawl that is catching up publishes about that often, not after every small
+    department."""
+    done = [d.get("name") for d in (state or {}).get("departments") or [] if isinstance(d, dict) and d.get("status") == "done"] \
+        if isinstance(state, dict) else []
+    ages = [published_price_age(manifest, n, now) for n in done]
+    limit = cfg.get("stale_days", 45)
+    if not any(a is None or a > limit for a in ages):
         return []
+    if not paused:
+        # neither a publish nor the start of this crawl is less than that long ago (the second also when a build was
+        # held and published nothing: the next one is not built after every small department either)
+        for stamp in (manifest.get("published") if isinstance(manifest, dict) else None, state.get("started")):
+            since = age_days(stamp, now)
+            if since is not None and since * 24 < cfg.get("finished_first_hours", 12):
+                return []
     return crawl.can_close(state)
 
 
-def _finished_first(inp, now):
-    later = finished_first(_read_state(), inp.get("manifest"), inp["cfg"], now)
+def _finished_first(inp, now, paused=True):
+    later = finished_first(_read_state(), inp.get("manifest"), inp["cfg"], now, paused)
     if not later or not crawl.close_done():
         return []
-    summary(f"**Publishing what is finished first.** The published prices are older than {inp['cfg'].get('stale_days', 45):g} days and the "
-            "crawl is paused at Walmart's daily call limit between two departments, so this run ends with the departments "
-            "it has finished: they are built, checked and published next. Crawled after that, as the next refresh: "
-            + ", ".join(later) + ".")
+    summary(f"**Publishing what is finished first.** The published prices of departments this crawl has finished are older than "
+            f"{inp['cfg'].get('stale_days', 45):g} days and the crawl is "
+            + ("paused at Walmart's daily call limit between two departments" if paused else "between two departments")
+            + ", so this run ends with the departments it has finished: they are built, checked and published next. "
+            "Crawled after that, as the next refresh: " + ", ".join(later) + ".")
     return later
 
 

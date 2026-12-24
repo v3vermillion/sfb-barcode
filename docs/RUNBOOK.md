@@ -296,8 +296,11 @@ from the e-mail; GitHub → the repository → Settings → Secrets and variable
 `FDC_API_KEY`, paste, Add secret.
 
 
-Publishing what is finished first: while the published prices are older than `stale_days`, a crawl that is paused at the limit
-between two departments (no unfinished department has a page or a cursor) ends there. `state/run.json` then lists only the
+Publishing what is finished first: while the published prices of a department the crawl has finished are older than
+`stale_days` (the department's own date in the published manifest, not the date of the last publish), a crawl ends
+between two departments (no unfinished department has a page or a cursor): when it is paused at the limit there, or,
+while it is running, when the last publish and the start of the crawl are both `finished_first_hours` (12, data/schedule.json) or more
+ago. `state/run.json` then lists only the
 finished departments (`deferred` names the others, `plan_was` the plan it began as), the next run builds, checks and publishes
 them, and the deferred departments are crawled as the next refresh. A department is not begun on less than `min_run_calls`
 of the day's calls, so the pause usually falls between departments.

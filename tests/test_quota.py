@@ -225,6 +225,48 @@ class CrawlStops(Base):
             self.assertEqual((st["status"], st["plan"], [d["name"] for d in st["departments"]], st["deferred"]), ("crawled", "refresh", ["Food"], ["Toys"]))
             self.assertEqual(self.crawl.close_done(), [], "a finished run is left alone")
 
+    def test_between_two_departments_the_crawl_asks_whether_to_end_there(self):
+        # crawler/ci.py finished_first answers: yes while the finished departments' published prices are stale
+        meter = self.meter({"per_day": 500, "reserve": 0, "min_run_calls": 1})
+        cfg = {"departments": [{"id": "1", "name": "Food"}, {"id": "2", "name": "Home", "split": [{"id": "21", "name": "Bath"}, {"id": "22", "name": "Bedding"}]},
+                               {"id": "3", "name": "Toys"}], "exclude_node_ids": []}
+
+        class Paged:
+            def __init__(self):
+                self.calls = 0; self.throttle_waited = 0; self.meter = meter
+
+            def get(self, path):
+                self.meter.spend()
+                self.calls += 1
+                n = int(path.split("page=")[1]) if "page=" in path else 1
+                cat = path.split("category=")[1].split("&")[0]
+                return {"items": [{"itemId": int(cat) * 1000 + n, "name": f"Item {n}, 10 oz", "salePrice": 1.0}], "totalPages": 2,
+                        "nextPage": None if n >= 2 else f"/api-proxy/service/affil/product/v2/paginated/items?category={cat}&soldByWmt=true&page={n + 1}",
+                        "nextPageExist": n < 2}
+
+        with mock.patch.object(self.store, "config", lambda: cfg), mock.patch.object(self.crawl, "_tolerance", lambda: 0.3):
+            self.crawl.start("full")
+            asked = []
+
+            def between(state):
+                asked.append([d["name"] for d in state["departments"] if d["status"] == "done"])
+                return len(asked[-1]) == 2
+            w = Paged()
+            self.assertEqual(self.crawl.run(5, wm=w, between=between), "boundary")
+            st = self.store.read_json(self.crawl.STATE)
+            self.assertEqual(asked, [["Food"], ["Food", "Home"]], "asked before Home and before Toys, never before the first "
+                             "department or between the parts of Home")
+            self.assertEqual([(d["name"], d["status"], d["pages"]) for d in st["departments"]],
+                             [("Food", "done", 2), ("Home", "done", 4), ("Toys", "pending", 0)])
+            self.assertEqual(st["status"], "crawling", "the crawl only stops; ci ends the run")
+            self.assertEqual(w.calls, 6)
+            # crawler/ci.py asks through the module's hook, for the length of one run
+            asked.clear()
+            with mock.patch.object(self.crawl, "ASK_BETWEEN", lambda state: asked.append("hook") or True):
+                self.assertEqual(self.crawl.run(5, wm=w), "boundary")
+            self.assertEqual((asked, w.calls), (["hook"], 6))
+            self.assertEqual(self.crawl.close_done(), ["Toys"])
+
 
 class LookupAllowance(Base):
     """The daily barcode lookup (crawler/lookup.py) has a small allowance of its own inside the same limit."""

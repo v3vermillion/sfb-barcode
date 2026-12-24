@@ -281,6 +281,38 @@ class Decide(unittest.TestCase):
         g2 = gates("hold"); g2["transient"] = False; g2["checked"] = iso(5)
         self.assertEqual(dec(state("needs_review"), g=g2), "none")
 
+    def test_no_crawl_starts_over_a_candidate_that_waits_for_its_live_check(self):
+        # a run that ended early leaves departments due at once. Starting their crawl would replace the run and its raw
+        # pages while the candidate only waits for Walmart to answer the live check again (found in review, 2026-12-24)
+        scope = [{"name": "Food", "consumable": True}, {"name": "Baby", "consumable": True}]
+        man = {**manifest(40), "full_published": iso(70), "departments": {"Food": {"crawled": iso(70)}, "Baby": {"crawled": iso(64)}}}
+        st = state("needs_review", run_id="run-2", departments=[{"name": "Food", "status": "done"}], deferred=["Baby"])
+        d = lambda g: ci.decide(st, man, None, {"checked": iso(1)}, g, CFG, NOW, current_hash=HASH, scope=scope,
+                                identify_latest={"refreshed": iso(1)}, store_latest=STORE_FRESH, rules=RULES)
+        g = gates("hold"); g["transient"] = True; g["checked"] = (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+        g["gates"] = {"live_match": {"pass": False, "detail": "live check unavailable after 12/50 rows: HTTP 503"}}
+        self.assertEqual(d(g), "none", "it waits for the check")
+        g["checked"] = (NOW - timedelta(hours=7)).isoformat(timespec="seconds")
+        self.assertEqual(d(g), "recheck")
+        g["checked"] = iso(8)                                                    # past the hold's window nothing waits any more
+        self.assertIn(d(g), ("recheck", "start-refresh"))
+        g2 = gates("hold"); g2["transient"] = False; g2["checked"] = (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+        g2["gates"] = {"live_match": {"pass": False, "detail": "92.0% of 500 sampled prices within 5%"}}
+        self.assertEqual(d(g2), "start-refresh", "a hold the gates decided stops nothing else (2026-12-22)")
+        g2["transient"] = True                                                   # a review that could not run: nothing waits for it
+        self.assertEqual(d(g2), "start-refresh")
+
+    def test_a_run_that_ended_early_is_not_a_full_publish(self):
+        from crawler import qa
+        every = {"Food", "Baby", "Toys"}
+        self.assertTrue(qa.covers_every_department("20261222-014336-full", {}, {"plan": "full"}, every, ["Food", "Baby", "Toys"]))
+        self.assertTrue(qa.covers_every_department("20261222-014336-full", {}, {}, set(), ["Food"]), "a full run, scope unreadable")
+        self.assertFalse(qa.covers_every_department("20261222-014336-full", {}, {"plan": "refresh", "deferred": ["Toys"]}, every, ["Food", "Baby"]),
+                         "it never crawled Toys: Toys keeps its old date and stays due")
+        self.assertFalse(qa.covers_every_department("20261222-014336-full", {"Baby": {}}, {}, every, ["Food", "Toys"]))
+        self.assertTrue(qa.covers_every_department("20261223-085243-refresh", {}, {}, every, ["Toys", "Baby", "Food"]))
+        self.assertFalse(qa.covers_every_department("20261223-085243-refresh", {}, None, every, ["Food"]))
+
     def test_unfinished_review_or_publish_is_rechecked(self):
         self.assertEqual(dec(state("built"), g=gates("review")), "recheck")
         self.assertEqual(dec(state("built"), g=gates("ready")), "recheck")
@@ -1953,6 +1985,72 @@ class CallLimit(PlanBase):
         self.assertIn("Publishing what is finished first", (self.tmp / "summary.md").read_text())
         o, text = self.run_plan("--plan", "peek")                       # next: the build, which waits for its own room
         self.assertEqual(o["work"], "none"); self.assertIn("work=build waits", text)
+
+    def test_one_departments_publish_does_not_hide_how_old_the_others_are(self):
+        # 2026-12-24: Pets alone was published on the 23rd, so the list was "one day old" and the rule was off for the
+        # whole crawl, while Food (72 days) and four more finished departments waited for nine others, days away
+        man = manifest(days_ago=1)
+        man.update(full_published=iso(72), departments={"Pets": {"crawled": iso(1)}, "Beauty": {"crawled": iso(64)}})
+        self.write("build/published/manifest.json", man)
+        self.write("state/run.json", self.paused(("Food", "done", 1593, None), ("Beauty", "done", 1040, None), ("Baby", "pending", 0, None)))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "crawl")
+        self.run_plan("--plan", "continue")
+        st = json.loads((self.store.ROOT / "state/run.json").read_text())
+        self.assertEqual((st["status"], [d["name"] for d in st["departments"]], st["deferred"]), ("crawled", ["Food", "Beauty"], ["Baby"]))
+        # the age is that of the departments the crawl has finished: fresh ones are not published again for an old one
+        st0 = self.paused(("Pets", "done", 700, None), ("Baby", "pending", 0, None))
+        self.assertEqual(ci.finished_first(st0, man, {"stale_days": 45}, NOW), [], "Pets is a day old; Baby is not crawled yet")
+        self.assertEqual(ci.published_price_age(man, "Food", NOW), 72); self.assertEqual(ci.published_price_age(man, "Pets", NOW), 1)
+        self.assertIsNone(ci.published_price_age(None, "Food", NOW))
+        self.assertEqual(ci.finished_first(self.paused(("New", "done", 5, None), ("Baby", "pending", 0, None)), None, {}, NOW), ["Baby"],
+                         "no published list: nothing is fresh")
+
+    def test_a_crawl_that_is_catching_up_ends_at_a_department_boundary_without_waiting_for_a_pause_to_fall_there(self):
+        # under a 24-hour window the crawl stops inside a department nearly every time, so "paused between two
+        # departments" was luck. Between two departments the crawl now asks; about twice a day is the most it publishes
+        man = manifest(published=(NOW - timedelta(hours=13)).isoformat())
+        man.update(full_published=iso(72), departments={"Pets": {"crawled": iso(1)}})
+        st = self.paused(("Food", "done", 1593, None), ("Baby", "pending", 0, None))
+        cfg = {"stale_days": 45, "finished_first_hours": 12}
+        self.assertEqual(ci.finished_first(st, man, cfg, NOW, paused=False), ["Baby"])
+        man["published"] = (NOW - timedelta(hours=11)).isoformat()
+        self.assertEqual(ci.finished_first(st, man, cfg, NOW, paused=False), [], "a list went out eleven hours ago: the crawl goes on")
+        self.assertEqual(ci.finished_first(st, man, cfg, NOW), ["Baby"], "paused at the limit there, nothing is gained by waiting")
+        man["published"] = (NOW - timedelta(hours=13)).isoformat()
+        young = dict(st, started=(NOW - timedelta(hours=3)).isoformat())
+        self.assertEqual(ci.finished_first(young, man, cfg, NOW, paused=False), [], "nor three hours into a crawl (a held build published nothing)")
+        mixed = self.paused(("Pets", "done", 700, None), ("Food", "done", 1593, None), ("Baby", "pending", 0, None))
+        self.assertEqual(ci.finished_first(mixed, man, cfg, NOW, paused=False), ["Baby"], "one finished department with old prices is enough")
+        self.write("build/published/manifest.json", man)
+        self.write("state/run.json", st)
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        asked = []
+
+        def crawl_run(budget, wm=None):
+            asked.append(self.crawl.ASK_BETWEEN(json.loads((self.store.ROOT / "state/run.json").read_text())))
+            return "boundary" if asked[-1] else "budget"
+        with mock.patch.object(self.crawl, "run", crawl_run):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(asked, [True]); self.assertEqual(o["next"], "continue", "the build follows at once")
+        self.assertIsNone(self.crawl.ASK_BETWEEN, "the question is asked for the length of that run only")
+        got = json.loads((self.store.ROOT / "state/run.json").read_text())
+        self.assertEqual((got["status"], [d["name"] for d in got["departments"]], got["deferred"]), ("crawled", ["Food"], ["Baby"]))
+        self.assertIn("between two departments, so this run ends with the departments it has finished", (self.tmp / "summary.md").read_text())
+        self.assertEqual(json.loads((REPO / "data" / "schedule.json").read_text())["finished_first_hours"], 12)
+        # a list that went out two hours ago: the running crawl is told to go on, and a stop there closes nothing
+        man["published"] = (NOW - timedelta(hours=2)).isoformat()
+        self.write("build/published/manifest.json", man)
+        self.write("state/run.json", st)
+        for answer in ("budget", "boundary"):
+            asked.clear()
+            with mock.patch.object(self.crawl, "run", lambda budget, wm=None, answer=answer: crawl_run(budget) and answer or answer):
+                o, _ = self.run_plan("--plan", "continue")
+            self.assertEqual(asked, [False], answer)
+            self.assertEqual(json.loads((self.store.ROOT / "state/run.json").read_text())["status"], "crawling", answer)
+            self.assertEqual(o["next"], "continue" if answer == "budget" else "", "a stop that closed nothing chains nothing")
 
     def test_a_department_in_progress_or_fresh_prices_keep_the_crawl_whole(self):
         self.write("sizing.json", sizing(1, depts=self.sized))

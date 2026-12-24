@@ -74,7 +74,14 @@ def start(plan: str, departments=None):
     return state
 
 
-def run(budget_min: float, wm: Walmart = None):
+ASK_BETWEEN = None      # set by crawler/ci.py for the length of one run: see run()
+
+
+def run(budget_min: float, wm: Walmart = None, between=None):
+    """Crawl the run in progress until it is done, the time budget or Walmart's call limit ends this invocation, or
+    `between(state)` (else ASK_BETWEEN) says, before a department is begun, that the run should end here with what it
+    has finished ("boundary"; asked only where can_close() would lose nothing)."""
+    between = between or ASK_BETWEEN
     state = store.read_json(STATE)
     if not state or state.get("status") != "crawling":
         print("no crawl in progress"); return "idle"
@@ -107,6 +114,9 @@ def run(budget_min: float, wm: Walmart = None):
                 # too little of the day's calls is left to be worth beginning this one: pause here, between
                 # departments, where the finished ones can be published first (ci._finished_first)
                 outcome = "quota"
+                break
+            if between is not None and unit is (d.get("units") or [None])[0] and can_close(state) and between(state):
+                outcome = "boundary"
                 break
             outcome, last_ckpt = _crawl_target(state, d, t, unit, wm, deadline, events, tol, last_ckpt)
             if outcome not in ("done", "truncated", "failed"):
