@@ -1954,6 +1954,59 @@ class CallLimit(PlanBase):
         o, text = self.run_plan("--plan", "peek")                       # next: the build, which waits for its own room
         self.assertEqual(o["work"], "none"); self.assertIn("work=build waits", text)
 
+    def test_one_departments_publish_does_not_hide_how_old_the_others_are(self):
+        # 2026-12-24: Pets alone was published on the 23rd, so the list was "one day old" and the rule was off for the
+        # whole crawl, while Food (72 days) and four more finished departments waited for nine others, days away
+        man = manifest(days_ago=1)
+        man.update(full_published=iso(72), departments={"Pets": {"crawled": iso(1)}, "Beauty": {"crawled": iso(64)}})
+        self.write("build/published/manifest.json", man)
+        self.write("state/run.json", self.paused(("Food", "done", 1593, None), ("Beauty", "done", 1040, None), ("Baby", "pending", 0, None)))
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        self.full_ledger()
+        o, _ = self.run_plan("--plan", "peek")
+        self.assertEqual(o["work"], "crawl")
+        self.run_plan("--plan", "continue")
+        st = json.loads((self.store.ROOT / "state/run.json").read_text())
+        self.assertEqual((st["status"], [d["name"] for d in st["departments"]], st["deferred"]), ("crawled", ["Food", "Beauty"], ["Baby"]))
+        # the age is that of the departments the crawl has finished: fresh ones are not published again for an old one
+        st0 = self.paused(("Pets", "done", 700, None), ("Baby", "pending", 0, None))
+        self.assertEqual(ci.finished_first(st0, man, {"stale_days": 45}, NOW), [], "Pets is a day old; Baby is not crawled yet")
+        self.assertEqual(ci.published_price_age(man, "Food", NOW), 72); self.assertEqual(ci.published_price_age(man, "Pets", NOW), 1)
+        self.assertIsNone(ci.published_price_age(None, "Food", NOW))
+        self.assertEqual(ci.finished_first(self.paused(("New", "done", 5, None), ("Baby", "pending", 0, None)), None, {}, NOW), ["Baby"],
+                         "no published list: nothing is fresh")
+
+    def test_a_crawl_that_is_catching_up_ends_at_a_department_boundary_without_waiting_for_a_pause_to_fall_there(self):
+        # under a 24-hour window the crawl stops inside a department nearly every time, so "paused between two
+        # departments" was luck. Between two departments the crawl now asks; about twice a day is the most it publishes
+        man = manifest(published=(NOW - timedelta(hours=13)).isoformat())
+        man.update(full_published=iso(72), departments={"Pets": {"crawled": iso(1)}})
+        st = self.paused(("Food", "done", 1593, None), ("Baby", "pending", 0, None))
+        cfg = {"stale_days": 45, "finished_first_hours": 12}
+        self.assertEqual(ci.finished_first(st, man, cfg, NOW, paused=False), ["Baby"])
+        man["published"] = (NOW - timedelta(hours=11)).isoformat()
+        self.assertEqual(ci.finished_first(st, man, cfg, NOW, paused=False), [], "a list went out eleven hours ago: the crawl goes on")
+        self.assertEqual(ci.finished_first(st, man, cfg, NOW), ["Baby"], "paused at the limit there, nothing is gained by waiting")
+        man["published"] = (NOW - timedelta(hours=13)).isoformat()
+        young = dict(st, started=(NOW - timedelta(hours=3)).isoformat())
+        self.assertEqual(ci.finished_first(young, man, cfg, NOW, paused=False), [], "nor three hours into a crawl (a held build published nothing)")
+        self.write("build/published/manifest.json", man)
+        self.write("state/run.json", st)
+        self.write("sizing.json", sizing(1, depts=self.sized))
+        asked = []
+
+        def crawl_run(budget, wm=None):
+            asked.append(self.crawl.ASK_BETWEEN(json.loads((self.store.ROOT / "state/run.json").read_text())))
+            return "boundary" if asked[-1] else "budget"
+        with mock.patch.object(self.crawl, "run", crawl_run):
+            o, _ = self.run_plan("--plan", "continue")
+        self.assertEqual(asked, [True]); self.assertEqual(o["next"], "continue", "the build follows at once")
+        self.assertIsNone(self.crawl.ASK_BETWEEN, "the question is asked for the length of that run only")
+        got = json.loads((self.store.ROOT / "state/run.json").read_text())
+        self.assertEqual((got["status"], [d["name"] for d in got["departments"]], got["deferred"]), ("crawled", ["Food"], ["Baby"]))
+        self.assertIn("between two departments, so this run ends with the departments it has finished", (self.tmp / "summary.md").read_text())
+        self.assertEqual(json.loads((REPO / "data" / "schedule.json").read_text())["finished_first_hours"], 12)
+
     def test_a_department_in_progress_or_fresh_prices_keep_the_crawl_whole(self):
         self.write("sizing.json", sizing(1, depts=self.sized))
         self.full_ledger()
