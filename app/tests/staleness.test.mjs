@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AMBER_DAYS, RED_DAYS, daysSince, stalenessLevel, stalenessText, ageText } from "../public/js/staleness.js";
+import { AMBER_DAYS, RED_DAYS, daysSince, stalenessLevel, stalenessText, ageText, ageWords } from "../public/js/staleness.js";
 
 const NOW = Date.UTC(2026, 9, 7, 15, 30);   // 2026-10-07 15:30 UTC, a weekday afternoon at the food bank
 const daysAgo = (n) => new Date(NOW - n * 86_400_000).toISOString().slice(0, 10);
@@ -58,6 +58,11 @@ test("stalenessText says it in plain words and is empty when fresh", () => {
   assert.equal(stalenessText("amber", 1), "Price list is 1 day old");          // grammar holds for any count
   assert.equal(stalenessText("red", 60), "Price list may be out of date");     // red says what it means; the date line says how old
   assert.equal(stalenessText("amber", "16"), "Price list is 16 days old");     // tolerant of a string count
+  // a new list that carries older prices: the headline speaks of those prices, not of the list
+  assert.equal(stalenessText("amber", 45, { some: true }), "Some prices are 45 days old");
+  assert.equal(stalenessText("red", 71, { some: true }), "Some prices may be out of date");
+  assert.equal(stalenessText("fresh", 3, { some: true }), "");
+  assert.equal(ageWords(71), "71 days old"); assert.equal(ageWords(1), "1 day old"); assert.equal(ageWords(-3), "0 days old");
   assert.equal(stalenessText("amber", undefined), "Price list is 0 days old"); // never throws, never NaN
 });
 

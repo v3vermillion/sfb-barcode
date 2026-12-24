@@ -31,11 +31,19 @@ export function stalenessLevel(priceDateISO, now = Date.now()) {
 }
 
 /** The banner's headline for a level; empty when fresh. Plain words, no jargon: amber says how old the price list is,
- * red says what that means (the banner's second line carries the date and the age). */
-export function stalenessText(level, days) {
+ * red says what that means (the banner's second line carries the date and the age). some: the price list itself is
+ * newer, and only some departments' prices are this old (a list published department by department, 2026-12-22):
+ * the headline then speaks of those prices, not of the list. */
+export function stalenessText(level, days, { some = false } = {}) {
   if (level !== "amber" && level !== "red") return "";
   const n = Math.max(0, Math.floor(Number(days) || 0));
+  if (some) return level === "red" ? "Some prices may be out of date" : `Some prices are ${n} ${n === 1 ? "day" : "days"} old`;
   return level === "red" ? "Price list may be out of date" : `Price list is ${n} ${n === 1 ? "day" : "days"} old`;
+}
+/** "71 days old", "1 day old": the age beside a date in Settings. */
+export function ageWords(days) {
+  const n = Math.max(0, Math.floor(Number(days) || 0));
+  return `${n} ${n === 1 ? "day" : "days"} old`;
 }
 /** "51 days ago", "1 day ago", "today" for the banner's second line. */
 export function ageText(days) {

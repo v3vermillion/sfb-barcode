@@ -359,7 +359,7 @@ nor first in line every run. Two whole chunks in a row failing on server errors 
 `Unavailable`, what it priced is saved, the run ends normally and the schedule retries later; it does not open an issue.
 
 ### Search gold set
-`data/gold-search.json` holds 382 queries as volunteers type them, each with the words the right item must contain (and a
+`data/gold-search.json` holds 385 queries as volunteers type them, each with the words the right item must contain (and a
 size when the query states one). An everyday word ("green beans", "tuna", "dish soap") also says what must lead: `top`
 (how high the right item must rank), `first` and `top3` (what the first result, or any of the first three, must not be:
 over `max_price`, a case or multipack with `single`, larger than `max_size`, carrying a word listed in `not`) and

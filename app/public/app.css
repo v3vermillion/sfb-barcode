@@ -4,8 +4,9 @@
    Typography: Geist (UI) + Geist Mono (codes); Manrope for the boot screen wordmark only. Numbers are always tabular.
    Themes: follows the system; `html[data-theme]` forces light/dark. The scanner is always dark.
    Colour scheme (owner, 2026-10-12): dark is neon green on black, the app icon's own green and gloss; light is warm
-   paper with the deep green and the same gloss. --glow is the dark theme's halo on the primary controls and the ready
-   dot; it is transparent in light. */
+   paper with the deep green and the same gloss. --glow is the dark theme's halo on a screen's main action (Scan, the
+   accent button) and --glow-dot the ready dot's; both are transparent in light. Since 2026-12-23 the halo is tight: it
+   ends inside the gap to the next control, so a button's edge stays an edge (docs/UI-AUDIT.md G1-G3). */
 
 @font-face { font-family: "Geist"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("./fonts/geist-latin-wght.woff2") format("woff2-variations"); }
 @font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("./fonts/geist-mono-latin-wght.woff2") format("woff2-variations"); }
@@ -43,10 +44,13 @@
   --danger: oklch(55% 0.19 25);
   --stale-red-text: oklch(44% 0.18 25);   /* the danger hue is tuned for the dot and button; a headline on the pink tint needs more */
   --toast-accent: oklch(82% 0.17 152);    /* toasts are inverted, so their accent is the other theme's */
+  --toast-warn: oklch(86% 0.16 78);       /* and their caution colour too (a number that is not a barcode, C3) */
   --gloss-hi: color-mix(in oklab, var(--accent) 78%, white);
   --gloss-lo: color-mix(in oklab, var(--accent) 80%, black);
   --glow: 0 0 0 0 transparent;
   --glow-dot: 0 0 0 0 transparent;
+  /* the switch: its knob stands out from the track in both positions, and the off track from the sheet (G9) */
+  --switch-off: var(--ink-3); --switch-knob: #fff; --switch-knob-on: #fff;
   --shadow: 0 1px 2px oklch(20% 0.02 70 / .06), 0 8px 24px -12px oklch(20% 0.02 70 / .18);
   --shadow-lg: 0 -1px 0 oklch(20% 0.02 70 / .04), 0 -24px 60px -24px oklch(20% 0.02 70 / .35);
   /* boot screen (and the iOS launch image rendered from it): the page background at the top edge, a mint floor, the
@@ -80,11 +84,12 @@
     --accent-ink: oklch(15% 0.05 150); --accent-soft: oklch(24% 0.07 150); --accent-line: oklch(50% 0.15 150);
     --label: oklch(80% 0.13 250); --plu: oklch(88% 0.17 125); --equiv: oklch(86% 0.16 78); --closest: oklch(78% 0.16 35); --live: oklch(82% 0.13 205); --danger: oklch(72% 0.19 25);
     --stale-red-text: var(--danger);
-    --toast-accent: var(--accent); --toast-bg: oklch(25% 0.02 150); --toast-ink: var(--ink);   /* a raised dark surface, not an inverted slab */
+    --toast-accent: var(--accent); --toast-warn: var(--equiv); --toast-bg: oklch(25% 0.02 150); --toast-ink: var(--ink);   /* a raised dark surface, not an inverted slab */
     --gloss-hi: color-mix(in oklab, var(--accent) 70%, white);
-    --gloss-lo: color-mix(in oklab, var(--accent) 72%, black);
-    --glow: 0 0 30px -6px color-mix(in oklab, var(--accent) 65%, transparent);
-    --glow-dot: 0 0 12px 1px color-mix(in oklab, var(--accent) 55%, transparent);
+    --gloss-lo: color-mix(in oklab, var(--accent) 80%, black);
+    --glow: 0 0 14px -4px color-mix(in oklab, var(--accent) 45%, transparent);
+    --glow-dot: 0 0 8px 0 color-mix(in oklab, var(--accent) 45%, transparent);
+    --switch-off: oklch(52% 0.03 150); --switch-knob: oklch(96% 0.01 150); --switch-knob-on: var(--accent-ink);
     --shadow: 0 1px 2px oklch(0% 0 0 / .5), 0 8px 24px -12px oklch(0% 0 0 / .7);
     --shadow-lg: 0 -1px 0 oklch(100% 0 0 / .06), 0 -24px 60px -24px oklch(0% 0 0 / .8);
   --boot-top: #073e11; --boot-low: oklch(20.5% 0.085 143); --boot-deep: oklch(24% 0.095 143); --boot-vignette: oklch(0% 0 0 / .72);
@@ -93,7 +98,11 @@
   --boot-shadow: 0 30px 50px -14px oklch(0% 0 0 / .8);
   }
 }
+/* a theme chosen in Settings also turns the browser's own parts (scrollbars, the caret, autofill) its way: with only
+   `light dark` they followed the system, so a dark app on a light computer kept a white scrollbar (D1) */
+:root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: oklch(11.5% 0.012 150); --bg-2: oklch(9% 0.01 150);
   --surface: oklch(16% 0.014 150); --surface-2: oklch(21.5% 0.018 150);
   --line: oklch(26% 0.022 150); --line-2: oklch(34% 0.03 150);
@@ -102,11 +111,12 @@
   --accent-ink: oklch(15% 0.05 150); --accent-soft: oklch(24% 0.07 150); --accent-line: oklch(50% 0.15 150);
   --label: oklch(80% 0.13 250); --plu: oklch(88% 0.17 125); --equiv: oklch(86% 0.16 78); --closest: oklch(78% 0.16 35); --live: oklch(82% 0.13 205); --danger: oklch(72% 0.19 25);
   --stale-red-text: var(--danger);
-  --toast-accent: var(--accent); --toast-bg: oklch(25% 0.02 150); --toast-ink: var(--ink);
+  --toast-accent: var(--accent); --toast-warn: var(--equiv); --toast-bg: oklch(25% 0.02 150); --toast-ink: var(--ink);
   --gloss-hi: color-mix(in oklab, var(--accent) 70%, white);
-  --gloss-lo: color-mix(in oklab, var(--accent) 72%, black);
-  --glow: 0 0 30px -6px color-mix(in oklab, var(--accent) 65%, transparent);
-  --glow-dot: 0 0 12px 1px color-mix(in oklab, var(--accent) 55%, transparent);
+  --gloss-lo: color-mix(in oklab, var(--accent) 80%, black);
+  --glow: 0 0 14px -4px color-mix(in oklab, var(--accent) 45%, transparent);
+  --glow-dot: 0 0 8px 0 color-mix(in oklab, var(--accent) 45%, transparent);
+    --switch-off: oklch(52% 0.03 150); --switch-knob: oklch(96% 0.01 150); --switch-knob-on: var(--accent-ink);
   --shadow: 0 1px 2px oklch(0% 0 0 / .5), 0 8px 24px -12px oklch(0% 0 0 / .7);
   --shadow-lg: 0 -1px 0 oklch(100% 0 0 / .06), 0 -24px 60px -24px oklch(0% 0 0 / .8);
   --boot-top: #073e11; --boot-low: oklch(20.5% 0.085 143); --boot-deep: oklch(24% 0.095 143); --boot-vignette: oklch(0% 0 0 / .72);
@@ -125,6 +135,10 @@ html[data-kb] body { touch-action: none; }
 html[data-kb] .main, html[data-kb] .results, html[data-kb] .sheet-inner { touch-action: pan-y; }
 /* the overscroll area is never white; a sheet, the tally, settings or the scanner open: the page behind never scrolls */
 html { height: 100%; background: var(--bg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-gutter: stable;
+  /* where a scrollbar is drawn at all (a mouse; phones overlay theirs) it is the theme's own tone on no track, and
+     thin on the app's own scrollers (.main, .results, .sheet-inner), which keep its room free so nothing shifts when
+     it appears (D1, D2) */
+  scrollbar-color: color-mix(in oklab, var(--ink-3) 55%, transparent) transparent;
   /* the page never bounces: on iOS a rubber-band of the page drags the fixed header and search bar with it. Only the
      root element's value reaches the viewport (body's does not propagate); the lists keep their own scrolling */
   overscroll-behavior: none; }
@@ -203,7 +217,9 @@ input::-webkit-search-decoration, input::-webkit-search-cancel-button { -webkit-
    (boot-grain.png, tiled) hide the steps in the layer and in the launch images */
 .boot::after { content: ""; position: absolute; inset: 0; background: url("./boot-grain.png") 0 0 / 128px 128px repeat; opacity: var(--boot-grain); mix-blend-mode: overlay; pointer-events: none; }
 .boot.is-out { opacity: 0; pointer-events: none; transition: opacity .42s ease-out; }
-.boot.is-out .boot-stack { transform: scale(1.035); transition: transform .42s var(--ease-out); }
+/* the icon, the bar and the name leave first: through the whole cross-fade they stood, half transparent, on top of the
+   home screen's cards (L7) */
+.boot.is-out .boot-stack { transform: scale(1.035); opacity: 0; transition: transform .42s var(--ease-out), opacity .16s ease-out; }
 /* the stack hangs from the icon's centre, which the lift token places (make_splash.py and the splash test rely on it) */
 .boot-stack { position: absolute; left: 0; right: 0; top: calc(50% - var(--boot-lift) - var(--boot-icon) / 2); display: flex; flex-direction: column; align-items: center; will-change: transform; }
 /* the bloom: a wide soft halo and a tighter one, centred on the icon */
@@ -228,9 +244,11 @@ input::-webkit-search-decoration, input::-webkit-search-cancel-button { -webkit-
 }
 .boot-bar { position: relative; width: 148px; height: 4px; margin-top: 34px; border-radius: 999px; background: var(--boot-track); overflow: hidden; }
 /* the lit segment is the real progress: the launch image draws it at 40% (the shell is up); the script moves it on as
-   the price list's shards open (app.js setBootFill) and fills it before the fade */
+   the price list's shards open (app.js setBootFill) and fills it before the fade. The ease is short: at .4s every step
+   restarted it and the bar trailed the real progress, and the fade began before the last step was drawn (L2, L3;
+   app.js BOOT_FILL_MS waits this long) */
 .boot-bar i {
-  position: absolute; inset: 0 auto 0 0; width: var(--boot-fill, 40%); border-radius: 999px; transition: width .4s ease-out;
+  position: absolute; inset: 0 auto 0 0; width: var(--boot-fill, 40%); border-radius: 999px; transition: width .18s ease-out;
   background: linear-gradient(90deg, color-mix(in oklab, var(--boot-bar) 70%, transparent), var(--boot-bar) 55%, var(--boot-bar-hi));
   box-shadow: 0 0 12px color-mix(in oklab, var(--boot-bar) 70%, transparent);
 }
@@ -286,6 +304,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .tally-pill {
   display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 12px 0 10px; border-radius: 999px; flex: none;
   font-size: 14px; font-weight: 700;
+  --halo: 0 0 0 0 transparent;   /* gloss, no halo: the screen's main action is Scan (buttons section) */
 }
 .tally-pill .ico { width: 18px; height: 18px; color: var(--accent-ink); }
 .tally-pill b { font-weight: 700; }
@@ -337,6 +356,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
      against the visible area (--vv-top, --kb), so the pan moves nothing a volunteer can see (keyboard-check S2-S5) */
   position: fixed; left: 0; right: 0; top: calc(var(--vv-top) + var(--top-h) + var(--banner-h)); bottom: calc(var(--dock-h) + var(--kb));
   display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin; scrollbar-gutter: stable both-edges;
   padding: 16px 16px 20px;
 }
 .home { display: flex; flex-direction: column; flex: 1; gap: 14px; }
@@ -367,7 +387,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 /* the donation tally: what this donation is worth so far, at a glance; a button that opens the tally */
 .tally-card {
   display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center; width: 100%; text-align: left;
-  padding: 16px 12px 16px 16px; border-radius: var(--r-l); border: 1px solid var(--line); background: var(--surface);
+  padding: 16px 12px 16px 14px; border-radius: var(--r-l); border: 1px solid var(--line); background: var(--surface);   /* 14px: the status card's left edge, so the three cards' icons and text share one line each (H1) */
   box-shadow: var(--shadow); color: var(--ink); transition: transform .15s var(--ease-out);
 }
 .tally-card:active { transform: scale(.985); }
@@ -378,14 +398,13 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .tally-card[data-empty="true"] .tc-total { color: var(--ink-3); }
 
 /* the Home Screen card (browser only): the same shape as the status card, quieter */
-.install { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; padding: 12px 8px 12px 12px; border-radius: var(--r-l); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); color: var(--ink-2); font-size: 14px; line-height: 1.45; }
+.install { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: start; padding: 14px 8px 14px 14px; border-radius: var(--r-l); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); color: var(--ink-2); font-size: 14px; line-height: 1.45; }
 .install > div { min-width: 0; }
 .install > div > b { display: block; color: var(--ink); font-size: 16px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.25; }
 .install .sub { display: block; font-size: 13.5px; color: var(--ink-2); margin-top: 3px; line-height: 1.38; }
 .install .sub b { color: var(--ink); font-weight: 600; }
 .install .sub .ico { width: 16px; height: 16px; vertical-align: -3px; }
-.install .sc-ico { width: 40px; height: 40px; border-radius: 13px; background: var(--accent-soft); color: var(--accent); }
-.install .sc-ico .ico { width: 20px; height: 20px; }
+.install .sc-ico { background: var(--accent-soft); color: var(--accent); }
 .install .btn--sm { grid-column: 2; justify-self: start; margin-top: 6px; }
 .install .x-btn { grid-column: 3; grid-row: 1; background: transparent; }
 /* the other departments waiting for a go-ahead (2026-12-22): the same card, its two answers under the text */
@@ -418,14 +437,16 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
    the best match by the search box and scrolling up goes negative. */
 .results {
   position: fixed; left: 0; right: 0; top: calc(var(--vv-top) + var(--top-h) + var(--banner-h)); bottom: calc(var(--dock-h) + var(--kb));
-  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
-  display: flex; flex-direction: column-reverse; justify-content: flex-start; padding: 12px 16px 44px; margin: 0;   /* 44px: the count line's strip */
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin;
+  /* the room under the last row is the count line's strip: its measured height (app.js, --meta-h) and a gap, so a
+     message that wraps to two lines never covers the best match (S7) */
+  display: flex; flex-direction: column-reverse; justify-content: flex-start; padding: 12px 16px calc(var(--meta-h, 34px) + 10px); margin: 0;
 }
 /* the result count / "Closest matches" flag sits at the thumb end of the list and stays visible while scrolling */
 /* whole-pixel line boxes: a fractional height left the bottom-anchored list 1px short of its best match */
 /* the count / "Closest matches" line: a strip of its own just above the dock, outside the scroller (a sticky element at
    the bottom of a column-reverse scroller does not stay put in WebKit); the list keeps room for it under its last row */
-.results-meta { position: fixed; left: 0; right: 0; bottom: calc(var(--dock-h) + var(--kb)); z-index: 1; padding: 8px 20px 6px; min-height: 34px; box-sizing: border-box; font-size: 14px; line-height: 20px; color: var(--ink-3); background: color-mix(in oklab, var(--bg) 94%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.results-meta { position: fixed; left: 0; right: 0; bottom: calc(var(--dock-h) + var(--kb)); z-index: 1; padding: 8px 20px 6px; min-height: 34px; box-sizing: border-box; font-size: 14px; line-height: 20px; color: var(--ink-3); background: var(--bg); }   /* solid: at 94% the rows passing under it showed through as ghost text (G5) */
 .results-meta b { color: var(--ink-2); font-weight: 600; }
 .results-meta .warn { color: var(--closest); font-weight: 600; }
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column-reverse; gap: 6px; }
@@ -485,7 +506,8 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
   /* the field's edge at >= 3:1 against the dock */
   background: var(--surface); border: 1.5px solid color-mix(in oklab, var(--ink-3) 72%, var(--surface)); transition: border-color .15s, box-shadow .15s;
 }
-.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 18%, transparent), var(--glow-dot); }
+/* the focused field: the accent edge and one band, the same on the quantity box (.qty-input); no halo (G8) */
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent); }
 .search-ico { color: var(--ink-3); }
 .q { flex: 1; min-width: 0; height: 48px; border: 0; background: transparent; outline: none; font-size: 17px; font-weight: 500; -webkit-appearance: none; appearance: none; }
 .q::placeholder { color: var(--ink-3); font-weight: 450; }
@@ -522,12 +544,15 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .btn .ico { width: 20px; height: 20px; }
 .btn:disabled, .switch:disabled { opacity: .4; pointer-events: none; }
 .btn[aria-disabled="true"] { opacity: .55; }   /* busy but still focusable (a disabled button would drop the focus) */
-/* gloss on the primary controls: a lit top edge, a deeper foot, a halo in the dark */
+/* gloss on the primary controls: a lit top edge, a deeper foot. The halo (--halo) is the main action's alone (Scan, the
+   accent button): it reaches 10px, less than the gap to any neighbour, so the button's edge stays an edge and nothing
+   beside it is tinted. The tally pill and the walkthrough's picture of a button keep the gloss and set --halo to nothing
+   (G1-G3; before: a 24px halo and a 20px green drop shadow on all four, which read as blur). */
 .scan-btn, .btn--accent, .tally-pill, .td-btn {
   background-color: var(--accent); background-image: linear-gradient(180deg, var(--gloss-hi) 0%, var(--accent) 46%, var(--gloss-lo) 100%);
   color: var(--accent-ink); border: 0;
   box-shadow: inset 0 1px 0 color-mix(in oklab, white 40%, transparent), inset 0 -1px 0 color-mix(in oklab, black 22%, transparent),
-              0 8px 22px -10px color-mix(in oklab, var(--accent) 70%, transparent), var(--glow);
+              var(--halo, 0 4px 10px -6px color-mix(in oklab, var(--accent) 50%, transparent), var(--glow));
 }
 
 /* ---------- bottom sheet (result, tally, settings) ---------- */
@@ -540,8 +565,15 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .sheet:not([open]), .panel:not([open]) { display: none; }
 /* a sheet opens with the focus on the sheet itself (app.js focusSheet): no ring for a touch, an inner ring for a keyboard */
 .sheet:focus, .panel:focus { outline: none; }
-:root[data-kbd] .sheet:focus-visible, :root[data-kbd] .panel:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
-.sheet::backdrop, .panel::backdrop { background: oklch(10% 0.01 70 / .45); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); }
+/* drawn as a layer over the sheet's content: an inner outline was painted under the sticky header, which hid its top
+   edge and both top corners (D3) */
+:root[data-kbd] .sheet:focus-visible::after, :root[data-kbd] .panel:focus-visible::after { content: ""; position: absolute; inset: 0; z-index: 6; border: 3px solid var(--accent); border-radius: inherit; pointer-events: none; }
+/* the page behind a sheet: a plain dim and no blur (2px of blur smeared the rows without hiding them, and cost a
+     full-screen filter on every frame of the sheet's entry); on black 45% barely showed, so the dark themes dim deeper
+     (G4). Written out per theme: ::backdrop does not inherit the page's tokens in every browser the app supports. */
+.sheet::backdrop, .panel::backdrop { background: oklch(10% 0.01 70 / .5); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .sheet::backdrop, :root:not([data-theme="light"]) .panel::backdrop { background: oklch(0% 0 0 / .72); } }
+:root[data-theme="dark"] .sheet::backdrop, :root[data-theme="dark"] .panel::backdrop { background: oklch(0% 0 0 / .72); }
 @media (prefers-reduced-motion: no-preference) {
   .sheet[open], .panel[open] { animation: sheet-in .5s var(--spring); }
   .sheet[open]::backdrop, .panel[open]::backdrop { animation: fade .3s ease-out; }
@@ -550,7 +582,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes sheet-out { to { transform: translateY(100%); } }
 @keyframes fade { from { opacity: 0; } }
-.sheet-inner { max-height: calc(92vh - var(--kb)); max-height: calc(92dvh - var(--kb)); overflow-y: auto; overscroll-behavior: contain; padding: 0 20px calc(20px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
+.sheet-inner { max-height: calc(92vh - var(--kb)); max-height: calc(92dvh - var(--kb)); overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; padding: 0 20px calc(20px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
 /* the handle and the head (label or title, close button) stay at the top while the sheet scrolls */
 /* the whole header drags the sheet down (app.js sheetDrag): the page must not take that gesture for a scroll */
 .sheet-top { position: sticky; top: 0; z-index: 3; margin: 0 -20px; padding: 0 20px 2px; background: var(--surface); touch-action: none; }
@@ -585,13 +617,16 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .facts li { display: flex; justify-content: space-between; gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
 .facts li span:first-child { color: var(--ink-3); flex: none; }
 .facts li span:last-child { text-align: right; color: var(--ink); font-weight: 500; }
-.live-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 12px 14px; border-radius: var(--r-s); border: 1px dashed var(--line-2); font-size: 14.5px; color: var(--ink-2); min-height: 48px; }
+/* 70px from the moment it appears: the height of its tallest state (the 44px "Use $1.00" button, the padding and the
+   border), so the answer arriving never moves the quantity or the Add button under a thumb (P4) */
+.live-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 12px 14px; border-radius: var(--r-s); border: 1px dashed var(--line-2); font-size: 14.5px; line-height: 1.4; color: var(--ink-2); min-height: 70px; box-sizing: border-box; }
+.live-row > span { flex: 1; min-width: 0; }
 .live-row .ico { width: 18px; height: 18px; color: var(--live); flex: none; }
 .live-row[data-state="checking"] .ico { animation: spin 1s linear infinite; }
 .live-row b { color: var(--ink); }
-.live-row .delta { margin-left: auto; font-weight: 700; white-space: nowrap; }
+.live-row .delta { font-weight: 700; white-space: nowrap; }
 .live-row .delta.up { color: var(--closest); } .live-row .delta.down { color: var(--exact); }
-.live-row .btn--sm { margin-left: 6px; min-height: 44px; }
+.live-row .btn--sm { flex: none; min-height: 44px; white-space: nowrap; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
 /* a phone held sideways: the result sheet puts the item (price, title, notes) beside the quantity and the actions, so
@@ -603,10 +638,13 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
   .sheet-side > :first-child { margin-top: 14px; }
   .sheet-side .actions { margin-top: 12px; }
 }
-@media (max-height: 600px) {
-  #tallySheet .sheet-inner > .actions { position: sticky; bottom: calc(-20px - var(--safe-b)); z-index: 2; margin: 18px -20px 0; padding: 12px 20px calc(12px + var(--safe-b)); background: var(--surface); }
-  #tallySheet .sheet-inner > .actions::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 12px; background: linear-gradient(transparent, var(--surface)); pointer-events: none; }
-}
+/* the tally's total, Share and Clear stay at the sheet's foot while its lines scroll, on every screen: on a long tally
+   the total was the last thing in the list, several screens down (P10; before, only a phone held sideways kept the two
+   buttons). The offset undoes the scroller's own bottom padding, which a sticky edge is measured inside. */
+.tally-foot { position: sticky; bottom: calc(-20px - var(--safe-b)); z-index: 2; margin: 8px -20px 0; padding: 0 20px calc(12px + var(--safe-b)); background: var(--surface); }
+.tally-foot::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 12px; background: linear-gradient(transparent, var(--surface)); pointer-events: none; }
+.tally-foot .actions { margin-top: 10px; }
+@media (max-height: 600px) { .tally-foot .tally-total-row { padding: 6px 0 0; } .tally-foot .tally-total-row b { font-size: 24px; } }
 .actions .btn--block { grid-column: 1 / -1; }
 /* how a keyboard adds the item (Tab, then Enter): only where there is a keyboard and a mouse, never on a phone */
 .kbd-hint { display: none; margin-top: 10px; text-align: center; }
@@ -623,7 +661,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
   width: 3.4em; height: 44px; padding: 0 4px; text-align: center; font: inherit; color: var(--ink); background: var(--surface);
   border: 1.5px solid var(--line-2); border-radius: 8px; -webkit-appearance: none; appearance: none; outline: none;
 }
-.qty-input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 18%, transparent); }
+.qty-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent); }
 .also { margin-top: 18px; }
 .also .h2 { margin-bottom: 6px; }
 .basis-card { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left; margin-top: 10px; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--surface); }
@@ -639,6 +677,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 :root[data-kbd] .tally-list li:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .tally-list .tn { font-size: 15px; line-height: 1.3; }
 .tally-list .tn small { display: block; color: var(--ink-3); font-size: 13px; }
+.tally-list .tn-live { color: var(--live); font-weight: 600; }
 .tally-list .tp { font-weight: 650; align-self: start; }
 .stepper--line { justify-self: start; margin-top: 0; padding: 4px; gap: 4px; }
 .stepper--line .st-btn { width: 44px; height: 44px; }
@@ -646,7 +685,7 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .stepper--line .qty-input { width: 3.3em; }
 .tally-list li > .x-btn { justify-self: end; }
 .tally-list .ask-row { grid-column: 1 / -1; margin-top: 2px; }
-.tally-total-row { display: flex; justify-content: space-between; align-items: baseline; padding: 16px 0 4px; font-size: 16px; color: var(--ink-2); }
+.tally-total-row { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 0 4px; font-size: 16px; color: var(--ink-2); }
 .tally-total-row b { font-size: 32px; color: var(--ink); letter-spacing: -0.03em; }
 .verse { margin: 18px 0 0; text-align: center; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
 
@@ -664,11 +703,12 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .seg button { min-height: 44px; padding: 0 14px; border-radius: 9px; color: var(--ink-2); font-weight: 600; font-size: 14px; }
 /* the pressed segment: surface, accent text and an accent edge (>= 3:1 against the track) */
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: var(--shadow), inset 0 0 0 1.5px var(--accent); }
-.switch { position: relative; width: 52px; height: 32px; border-radius: 16px; background: var(--ink-3); transition: background .2s; flex: none; }
+.switch { position: relative; width: 52px; height: 32px; border-radius: 16px; background: var(--switch-off); transition: background .2s; flex: none; }
 .switch::before { content: ""; position: absolute; inset: -8px -6px; }   /* 48px hit area, 32px visual */
-.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s var(--ease-out); }
-.switch[aria-checked="true"] { background-color: var(--accent); background-image: linear-gradient(180deg, var(--gloss-hi), var(--accent) 60%); box-shadow: var(--glow-dot); }
-.switch[aria-checked="true"]::after { transform: translateX(20px); }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: var(--switch-knob); box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s var(--ease-out), background .2s; }
+.switch[aria-checked="true"] { background-color: var(--accent); background-image: linear-gradient(180deg, var(--gloss-hi), var(--accent) 60%); }
+/* on: in the dark themes the knob is the accent's own ink, since white on neon green was 1.4:1 (G9) */
+.switch[aria-checked="true"]::after { transform: translateX(20px); background: var(--switch-knob-on); }
 .fine { font-size: 13.5px; color: var(--ink-3); line-height: 1.5; margin: 14px 0 0; }
 .fine a { color: var(--ink-2); }
 .howto { margin: 4px 0 0; padding-left: 22px; color: var(--ink-2); font-size: 15px; line-height: 1.45; }
@@ -678,6 +718,16 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .data-head { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; }
 .data-ico { width: 40px; height: 40px; padding: 8px; border-radius: 13px; background: var(--accent-soft); color: var(--accent); }
 .data-head--warn .data-ico { background: color-mix(in oklab, var(--equiv) 18%, transparent); color: var(--equiv); }
+.data-head--old .data-ico { background: color-mix(in oklab, var(--danger) 16%, transparent); color: var(--danger); }
+/* every date the list's prices are from, newest first: the date, then its departments; an old one says its age in
+   words under the date, in the banner's colour */
+.data-dates { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.data-dates li { display: grid; grid-template-columns: 7.2em 1fr; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; line-height: 1.4; }
+.dd-date { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dd-date small { display: block; font-size: 12.5px; font-weight: 600; }
+.data-dates li[data-age="amber"] .dd-date small { color: var(--equiv); }
+.data-dates li[data-age="red"] .dd-date small { color: var(--stale-red-text); }
+.dd-depts { color: var(--ink-2); }
 .data-title { margin: 2px 0 0; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.25; }
 .data-sub { margin: 4px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.4; }
 .data-note { margin: 10px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); }
@@ -698,7 +748,13 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .about { margin-top: 14px; border-top: 1px solid var(--line); }
 .about summary { list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 6px 0; font-size: 16px; font-weight: 500; cursor: pointer; }
 .about summary::-webkit-details-marker { display: none; }
-.diag { margin-top: 10px; } .diag summary { font-size: 13.5px; color: var(--ink-3); cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.about-h { margin: 16px 0 0; font-size: 13.5px; font-weight: 650; color: var(--ink-2); }
+.about .about-h + .fine { margin-top: 4px; }
+/* a fold like About: its arrow says that it opens (it read as a caption, W2); 44px to tap */
+.diag { margin-top: 10px; } .diag summary { font-size: 13.5px; color: var(--ink-3); cursor: pointer; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; }
+.diag summary::-webkit-details-marker { display: none; }
+.diag summary .chev { width: 18px; height: 18px; color: var(--ink-3); transform: rotate(180deg); transition: transform .2s var(--ease-out); }
+.diag[open] summary .chev { transform: rotate(270deg); }
 .diag-log { margin: 6px 0 8px; padding: 8px 10px; max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.4; background: var(--surface-2); border-radius: var(--r-m); }
 .about summary .chev { transition: transform .2s var(--ease-out); }
 .about[open] summary .chev { transform: rotate(270deg); }
@@ -744,20 +800,26 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 @keyframes breathe { 50% { opacity: .6; } }
 .scanner.is-hit .laser { opacity: 0; }
 .scan-bottom { position: relative; z-index: 2; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px max(20px, env(safe-area-inset-right, 0px)) calc(24px + var(--dock-safe-b, var(--safe-b))) max(20px, env(safe-area-inset-left, 0px)); background: linear-gradient(transparent, rgba(0,0,0,.6)); }
+/* the block under the frame is as tall as it gets with a two-line hint, and its parts hang from its foot: the frame
+   above it shifted 11px every time the hint changed between one line and two (C2). Not on a phone held sideways,
+   where every pixel of height is the frame's. */
+@media (min-height: 600px) { .scan-bottom { min-height: calc(156px + var(--dock-safe-b, var(--safe-b))); justify-content: flex-end; } }
 /* the hint sits on its own dark pill, readable over a bright camera frame */
 .scan-hint { margin: 0; padding: 6px 14px; border-radius: 999px; background: rgba(0,0,0,.6); font-size: 16px; font-weight: 500; color: #fff; text-align: center; }
 .scanner .btn--ghost { color: #fff; border-color: rgba(255,255,255,.35); background: rgba(0,0,0,.35); backdrop-filter: blur(10px); }
 .scan-type { display: flex; gap: 8px; width: 100%; max-width: 440px; }
-.scan-type .q { width: 0; min-width: 0; height: 52px; background: rgba(255,255,255,.12); border-radius: var(--r-m); padding: 0 14px; color: #fff; font-family: var(--mono); letter-spacing: .06em; }
-.scan-type .q:focus-visible { box-shadow: 0 0 0 3px var(--accent); }
-.scan-type .q::placeholder { color: rgba(255,255,255,.6); font-family: var(--font); letter-spacing: 0; }
+/* a dark box with a light edge: at 12% white and no border it was 1.1:1 against the camera view around it (C1) */
+.scan-type .q { width: 0; min-width: 0; height: 52px; background: rgba(0,0,0,.62); border: 1.5px solid rgba(255,255,255,.72); border-radius: var(--r-m); padding: 0 14px; color: #fff; font-family: var(--mono); letter-spacing: .06em; }
+.scan-type .q:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
+.scan-type .q::placeholder { color: rgba(255,255,255,.72); font-family: var(--font); letter-spacing: 0; }
 .scan-denied { position: relative; z-index: 2; align-self: center; justify-self: center; max-width: 360px; padding: 20px; text-align: center; color: #fff; }
 .scan-denied p { margin: 0 0 12px; color: rgba(255,255,255,.8); line-height: 1.45; }
 
 /* ---------- toasts: under the header, so they never cover the best result or the dock ---------- */
 .toasts { position: fixed; left: 50%; top: calc(var(--vv-top) + var(--top-h) + var(--banner-h) + 10px); bottom: auto; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; gap: 8px; width: min(92vw, 420px); pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 14px; background: var(--toast-bg, var(--ink)); color: var(--toast-ink, var(--bg)); font-size: 14.5px; font-weight: 500; box-shadow: var(--shadow); animation: toast-in .35s var(--spring); }
-.toast .ico { width: 18px; height: 18px; color: var(--toast-accent); }
+.toast .ico { width: 18px; height: 18px; flex: none; color: var(--toast-accent); }
+.toast--warn .ico { color: var(--toast-warn); }
 .toast button { min-height: 44px; padding: 8px 10px; margin: -8px -4px -8px auto; color: var(--toast-accent); font-weight: 700; }
 .toast.is-out { animation: toast-out .2s ease-in forwards; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-10px) scale(.98); } }
@@ -777,7 +839,8 @@ html:not([data-splash]) .boot { animation: boot-expire .5s ease 12s forwards; }
 .tour.is-free { background: var(--tour-dim); }
 /* the empty-state prompt would peek half-covered past the card; while the walkthrough runs it is the prompt */
 body:has(.tour:not([hidden])) .home-empty { visibility: hidden; }
-.tour-spot { position: fixed; border-radius: 22px; box-shadow: 0 0 0 200vmax var(--tour-dim), 0 0 0 3px var(--accent), 0 0 22px color-mix(in oklab, var(--accent) 55%, transparent); pointer-events: none; transition: top .25s var(--ease-out), left .25s var(--ease-out), width .25s var(--ease-out), height .25s var(--ease-out); }
+/* the ring first: shadows paint in order, first on top, and with the dim first the ring came out dimmed (G6) */
+.tour-spot { position: fixed; border-radius: 22px; box-shadow: 0 0 0 3px var(--accent), 0 0 0 200vmax var(--tour-dim); pointer-events: none; transition: top .25s var(--ease-out), left .25s var(--ease-out), width .25s var(--ease-out), height .25s var(--ease-out); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tour { --tour-dim: oklch(0% 0 0 / .66); } }
 :root[data-theme="dark"] .tour { --tour-dim: oklch(0% 0 0 / .66); }
 /* on black the dim alone cannot lift the card: it gets an edge */
@@ -801,7 +864,8 @@ body:has(.tour:not([hidden])) .home-empty { visibility: hidden; }
 .td-bar--price { width: 68px; height: 22px; border-radius: 7px; background: color-mix(in oklab, var(--ink) 16%, transparent); }
 .td-bar--title { width: 84%; }
 .td-bar--sub { width: 48%; background: color-mix(in oklab, var(--ink) 7%, transparent); }
-.td-btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; margin-top: 4px; padding: 0 14px; border-radius: 12px; font-size: 15px; font-weight: 650; }
+/* a picture of the button, not a button: smaller than Next, no halo, so the card's one action is plain (H4) */
+.td-btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; margin-top: 4px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 650; --halo: 0 0 0 0 transparent; }
 .td-btn .ico { width: 18px; height: 18px; }
 /* the step count and its dots share the top line; Skip sits on the left of the button row (its label on the card's text
    edge) and Back and Next on the right, so Next and the dots never move between steps */

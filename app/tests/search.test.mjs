@@ -117,6 +117,24 @@ const ROWS = [
   row("Great Value Paprika, 2.5 oz", "Great Value", 1.08, { size: 2.5, unit: "oz", cat: "28", store_brand: true }),
   // ... and the words themselves as common as in the price list (a word is read as a misspelling by listing counts)
   ...Array.from({ length: 520 }, (_, i) => row(`Fridge Fun Kitchen Magnet: Butter, Spaghetti, Paper, Design ${i + 1}`, "Fridge Fun", 3, { cat: "18", dept: "Home", stock: "Not available" })),
+  // the fresh aisles (review of 2026-12-23, S1): Walmart ships nothing from them, so every listing there is "Not available"
+  row("Great Value Large White Eggs, 12 Count", "Great Value", 1.97, { size: 12, unit: "ct", cat: "2", store_brand: true, stock: "Not available" }),
+  row("Marketside Cage Free Large Brown Eggs, 18 Count", "Marketside", 3.93, { size: 18, unit: "ct", cat: "2", stock: "Not available" }),
+  row("Reese's Peanut Butter Eggs, 7.2 oz", "Reese's", 4.56, { size: 7.2, unit: "oz", cat: "9" }),
+  row("Dubble Bubble Eggs, 5 oz Bag", "Dubble Bubble", 0.98, { size: 5, unit: "oz", cat: "9" }),
+  row("Way To Celebrate Plastic Easter Eggs, 48 Count", "Way To Celebrate", 2.98, { size: 48, unit: "ct", cat: "22", dept: "Party & Occasions" }),
+  row("Organic Bananas, Bunch", "Fresh Produce", 0.98, { cat: "1", stock: "Not available" }),
+  row("Wyler's Light Banana Drink Mix, 8 Count", "Wyler's Light", 1.98, { size: 8, unit: "ct", cat: "10" }),
+  row("Gerber 2nd Foods Bananas, 4 oz", "Gerber", 0.98, { size: 4, unit: "oz", cat: "13", dept: "Baby" }),
+  row("Red Seedless Grapes, Bag", "Fresh Produce", 4.43, { cat: "1", stock: "Not available" }),
+  row("Big Shot Grape, 16 fl oz", "Big Shot", 1.25, { size: 16, unit: "fl oz", cat: "10" }),
+  row("Zipfizz Grape, 3 Count", "Zipfizz", 4.88, { size: 3, unit: "ct", cat: "10" }),
+  // ... and a word the cans own: four cans of peas to one fresh listing
+  row("Great Value Sweet Peas, 15 oz Can", "Great Value", 0.6, { size: 15, unit: "oz", cat: "6", store_brand: true, stock: "Not available" }),
+  row("Del Monte Sweet Peas, 15 oz Can", "Del Monte", 1.28, { size: 15, unit: "oz", cat: "6", stock: "Not available" }),
+  row("Libby's Sweet Peas, 15 oz Can", "Libby's", 0.98, { size: 15, unit: "oz", cat: "6", stock: "Not available" }),
+  row("Green Giant Sweet Peas, 8.5 oz Can", "Green Giant", 1.08, { size: 8.5, unit: "oz", cat: "6", stock: "Not available" }),
+  row("Marketside Sugar Snap Peas, 8 oz", "Marketside", 3.77, { size: 8, unit: "oz", cat: "1", stock: "Not available" }),
 ];
 
 let db, packDir;
@@ -310,6 +328,20 @@ test("what the store can sell today, at an ordinary price, before a listing nobo
   assert.ok(r.items.slice(0, 3).every((it) => price(it) < 8 && !it.unavailable), "ordinary bags first");
   const names = r.items.map((it) => it.name);
   assert.ok(names.indexOf("The Original Donut Shop Coffee") >= 5 && names.indexOf("Hualalai Estate Kona Coffee") >= 5);
+});
+
+test("the fresh aisles: eggs are eggs before candy eggs, bananas before a banana drink, and a word the cans own stays with them", () => {
+  // Walmart ships nothing from Produce and Dairy & Eggs, so "Not available" is not counted against a listing there
+  assert.equal(top("eggs").items[0].name, "Great Value Large White Eggs, 12 Count");
+  assert.ok(top("eggs").items.findIndex((it) => it.cat === 22) > top("eggs").items.findIndex((it) => it.name.startsWith("Marketside")), "the other carton before the plastic eggs");
+  assert.equal(top("bananas").items[0].name, "Organic Bananas, Bunch");
+  assert.equal(top("grapes").items[0].name, "Red Seedless Grapes, Bag", "the plural typed is the fruit, not a Grape drink");
+  // four cans of peas to one fresh listing: the can a food bank is given stays first
+  assert.equal(top("peas").items[0].cat, 6);
+  assert.match(top("peas").items[0].name, /Sweet Peas/);
+  // elsewhere a listing nobody can buy today still goes after one in stock (the rule of 2026-12-22 stands)
+  assert.ok(!top("coffee").items[0].unavailable);
+  assert.match(top("peanut butter eggs").items[0].name, /^Reese's Peanut Butter Eggs/, "named, the candy is still first");
 });
 
 test("word order: dish soap is a soap, a soap dish a dish", () => {
