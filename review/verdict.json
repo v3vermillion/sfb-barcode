@@ -1,0 +1,454 @@
+{
+ "version": "20261224-122050-refresh",
+ "sample_sha256": "4e401754597c0883a471a01f07c7ffc69dab84cd9096a2e038e2c154a9368b5f",
+ "batches": [
+  {
+   "rows": 300,
+   "systematic_junk": false,
+   "junk_rate": 0.04,
+   "junk_examples": [
+    {
+     "id": 1504773090,
+     "why": "apparel: tee shirt gift set"
+    },
+    {
+     "id": 16670752839,
+     "why": "set count taken twice: size and pack both carry it"
+    },
+    {
+     "id": 17524851048,
+     "why": "set count taken twice: size and pack both carry it"
+    },
+    {
+     "id": 181283373,
+     "why": "single 32.5 fl oz bottle, pack parsed as 2; unit price halved"
+    },
+    {
+     "id": 184569865,
+     "why": "2 ft TV power cord at $34 under a costume brand: implausible price"
+    },
+    {
+     "id": 191754832,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 20037716984,
+     "why": "name is a SKU abbreviation, not a shelf label"
+    },
+    {
+     "id": 20216158483,
+     "why": "mini fridge: '6 Cans' capacity parsed as pack 6"
+    },
+    {
+     "id": 2025962741,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 20844997,
+     "why": "commercial supply: McKesson case of 45 gal can liners, $47.50"
+    },
+    {
+     "id": 21269223147,
+     "why": "name is a SKU abbreviation, not a shelf label"
+    },
+    {
+     "id": 21270566986,
+     "why": "name is a SKU abbreviation, not a shelf label"
+    }
+   ],
+   "notes": "Mostly real home, kitchen, party and household goods. Isolated faults only: two vehicle hoses from the Appliance Hoses node, three SKU-abbreviation names, two sets counted in both size and pack, one apparel set. Walmart's 'Outdoor Christmas Wreaths' path carries about 60 unrelated outdoor items (pillows, rugs, covers), real products but often labelled oddly.",
+   "miscategorized_rate": 0.0867,
+   "miscategorized_examples": [
+    {
+     "id": 111979617,
+     "category": "Kitchen & Dining",
+     "should_be": "Home"
+    },
+    {
+     "id": 145877577,
+     "category": "Toys, Books & Games",
+     "should_be": "Auto"
+    },
+    {
+     "id": 180873384,
+     "category": "Hardware & Tools",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 191754832,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 19671718819,
+     "category": "Home",
+     "should_be": "Household Supplies"
+    },
+    {
+     "id": 19994166126,
+     "category": "Toys, Books & Games",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 20067304804,
+     "category": "Jewelry & Accessories",
+     "should_be": "Home"
+    },
+    {
+     "id": 20216158483,
+     "category": "Sports & Outdoors",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 2025962741,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 20844997,
+     "category": "Personal Care",
+     "should_be": "Household Supplies"
+    },
+    {
+     "id": 21053764418,
+     "category": "Home",
+     "should_be": "Household Supplies"
+    },
+    {
+     "id": 21088551096,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21139701800,
+     "category": "Household Supplies",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21154401668,
+     "category": "Hardware & Tools",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21162103967,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21185656610,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21204752214,
+     "category": "Hardware & Tools",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21208421332,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21236563430,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21252222462,
+     "category": "Hardware & Tools",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21291405731,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21318914296,
+     "category": "Hardware & Tools",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21331003216,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21357704492,
+     "category": "Household Supplies",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21371024740,
+     "category": "Personal Care",
+     "should_be": "Home"
+    }
+   ]
+  },
+  {
+   "rows": 300,
+   "systematic_junk": true,
+   "junk_rate": 0.1067,
+   "junk_examples": [
+    {
+     "id": 21435173238,
+     "why": "set count taken twice: size and pack both carry it"
+    },
+    {
+     "id": 21560216758,
+     "why": "set count taken twice: size and pack both carry it"
+    },
+    {
+     "id": 21745616346,
+     "why": "set count taken twice: size and pack both carry it"
+    },
+    {
+     "id": 21812102341,
+     "why": "set count taken twice: size and pack both carry it"
+    },
+    {
+     "id": 21836972,
+     "why": "costume (apparel), SKU-style name, $67.50"
+    },
+    {
+     "id": 27112682,
+     "why": "costume (apparel)"
+    },
+    {
+     "id": 285742112,
+     "why": "priced as one unit of a pack listing but pack still says the whole pack"
+    },
+    {
+     "id": 285781431,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 327479143,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 352518332,
+     "why": "one 56-tissue cube priced $26.00: implausible"
+    },
+    {
+     "id": 366786097,
+     "why": "placeholder listing: name 'retire'"
+    },
+    {
+     "id": 369607916,
+     "why": "restaurant supply plate at $97.77: implausible price"
+    },
+    {
+     "id": 37662865,
+     "why": "book (cookbook)"
+    },
+    {
+     "id": 434649455,
+     "why": "priced as one unit of a pack listing but pack still says the whole pack"
+    },
+    {
+     "id": 462705053,
+     "why": "12 steel wool pads at $0.24: implausible price"
+    },
+    {
+     "id": 475901284,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 479329744,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 498639580,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 500489584,
+     "why": "priced as one unit of a pack listing but pack still says the whole pack"
+    },
+    {
+     "id": 553501696,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 55508142,
+     "why": "name is a SKU abbreviation, not a shelf label"
+    },
+    {
+     "id": 573848236,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 636604556,
+     "why": "size parsed as 7700 lb from the rope's breaking strength"
+    },
+    {
+     "id": 686202107,
+     "why": "priced as one unit of a pack listing but pack still says the whole pack"
+    },
+    {
+     "id": 694050068,
+     "why": "vehicle part: projector headlights"
+    },
+    {
+     "id": 756169321,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 771271631,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 828882122,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 874355496,
+     "why": "name is a SKU line ('12pc30 Oz Pop Light'), no brand, case of 12 at $83.76"
+    },
+    {
+     "id": 895863418,
+     "why": "priced as one unit of a pack listing but pack still says the whole pack"
+    },
+    {
+     "id": 921025530,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    },
+    {
+     "id": 928143500,
+     "why": "vehicle part (heater or A/C hose) filed under Appliance Hoses"
+    }
+   ],
+   "notes": "Repeating classes: 12 vehicle heater and A/C hoses from Walmart's Appliance Hoses node plus one headlight set (auto parts, labelled Lawn, Garden & Floral); 5 pack_listing rows named '(Pack of N)' priced as one unit while pack stays N; 4 sets counted in both size and pack. Also two costumes, a cookbook, a placeholder 'retire' row and three implausible prices.",
+   "miscategorized_rate": 0.13,
+   "miscategorized_examples": [
+    {
+     "id": 21433106911,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21439270278,
+     "category": "Household Supplies",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21509768904,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 21759159494,
+     "category": "Toys, Books & Games",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 21836972,
+     "category": "Pet Food & Supplies",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 21854599,
+     "category": "Seasonal & Party",
+     "should_be": "Sports & Outdoors"
+    },
+    {
+     "id": 2186002451,
+     "category": "School, Office & Crafts",
+     "should_be": "Household Supplies"
+    },
+    {
+     "id": 285781431,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 29447914,
+     "category": "Seasonal & Party",
+     "should_be": "Sports & Outdoors"
+    },
+    {
+     "id": 308328134,
+     "category": "Hardware & Tools",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 311551298,
+     "category": "Sports & Outdoors",
+     "should_be": "Home"
+    },
+    {
+     "id": 327479143,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 327992192,
+     "category": "Beauty",
+     "should_be": "Household Supplies"
+    },
+    {
+     "id": 332764967,
+     "category": "Seasonal & Party",
+     "should_be": "Electronics"
+    },
+    {
+     "id": 37850140,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 392608490,
+     "category": "Toys, Books & Games",
+     "should_be": "Auto"
+    },
+    {
+     "id": 475901284,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 479329744,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 498639580,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 513120543,
+     "category": "Toys, Books & Games",
+     "should_be": "Sports & Outdoors"
+    },
+    {
+     "id": 540826267,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 55279871,
+     "category": "Seasonal & Party",
+     "should_be": "Household Supplies"
+    },
+    {
+     "id": 553501696,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 573848236,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Auto"
+    },
+    {
+     "id": 6008995336,
+     "category": "Hardware & Tools",
+     "should_be": "Household Supplies"
+    }
+   ]
+  }
+ ]
+}
