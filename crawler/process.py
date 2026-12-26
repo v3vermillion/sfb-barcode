@@ -245,6 +245,10 @@ def build():
     for iid, dept_name in superseded:      # an unlisted plain row whose bundle Walmart sells today: the bundle's unit is the row
         rejects[dept_name]["unlisted_bundle_sold"] += 1
 
+    # a marketplace seller's listing the feed returns as Walmart's own: the copies of one title under several shop names
+    for iid, dept_name in seller_listings(rows):
+        rejects[dept_name]["seller_listing"] += 1
+
     names_filled = fill_placeholder_names(rows)
 
     # Walmart's size field says "fl oz" on goods their aisle sells by weight (a can of green beans): ounces (2026-12-22)
@@ -666,6 +670,62 @@ def drop_redundant_pack_listings(rows, superseded=None):
 
 NAME_NOT_PROVIDED = "(name not provided)"
 PSEUDO_BRANDS = valuation.PSEUDO_BRANDS
+
+# A marketplace seller's listing that Walmart's feed returns as its own (2026-12-26, issue #84). Once such a listing has
+# no offer left, the feed's `marketplace` flag is false and no seller is named, so junk_reason() sees a Walmart listing
+# at its last price. What still tells it apart is its title: sellers copy one title word for word under their own shop
+# names ("Bike Back Rear Bag Pannier Rack Bicycle Seat Post Frame Carrier Holder" by Holley, FEELFW, Sunrain, ...),
+# while a product Walmart stocks carries its maker's name, in the brand field or in the title.
+SELLER_DEPTS = ("Toys",)        # the departments the rule is applied in (measured there; elsewhere it is the owner's call)
+SELLER_MIN_WORDS = 6            # a shorter title ("Doll Clothing") can be shared honestly
+SELLER_MIN_BRANDS = 3           # unrelated brand names under one title
+SELLER_SHOP_MIN = 20            # a brand name with this many copied titles ...
+SELLER_SHOP_SHARE = 0.3         # ... making up this share of its listings is a shop's name, not a maker's
+NOT_A_SHOP = PSEUDO_BRANDS | normalize_rules.STORE_BRANDS | {"walmart"}
+_WORD_RX = re.compile(r"[a-z0-9]+")
+
+
+def seller_listings(rows, depts=SELLER_DEPTS):
+    """Remove the marketplace sellers' listings of `depts`. rows is a dict id -> row, changed in place; returns the
+    (id, department) pairs removed. Two steps, both read from the list itself:
+      1. a title that stands, word for word, under SELLER_MIN_BRANDS or more brand names, none of them named in it, is one
+         seller listing and its copies. A title that any listing's own brand is named in belongs to that brand and
+         stays whole ("My Life As Doll Clothing" by My Life As, Funrise and Walmart);
+      2. a brand name that step 1 finds on SELLER_SHOP_MIN titles or more, SELLER_SHOP_SHARE of its listings, is a shop's
+         name ("Sunrain", "LESHP", "Dodomore"): its other listings go too, unless their title names it.
+    "Generic" and the like, Walmart and its store brands are never a brand name here; placeholders and titles under
+    SELLER_MIN_WORDS words are not read; a row Walmart or the store sells today always stays."""
+    read, brands = {}, {}         # row id -> (title, brand, brand named in title); title -> brand names, None once one is named
+    for iid, r in rows.items():
+        if r.get("dept") not in depts or "placeholder" in (r.get("flags") or ()):
+            continue
+        words = _WORD_RX.findall((r.get("name") or "").lower())
+        if len(words) < SELLER_MIN_WORDS:
+            continue
+        title, brand = " ".join(words), (r.get("brand") or "").strip().lower()
+        b = "" if brand in NOT_A_SHOP else " ".join(_WORD_RX.findall(brand))
+        named = bool(b) and (b in title or any(w in words for w in b.split() if len(w) > 3))
+        read[iid] = (title, b, named)
+        if named:
+            brands[title] = None
+        elif b and brands.get(title, ()) is not None:
+            brands.setdefault(title, set()).add(b)
+    copied = {t for t, bs in brands.items() if bs and len(bs) >= SELLER_MIN_BRANDS}
+    listed, hits = Counter(), Counter()
+    for title, b, _ in read.values():
+        if b:
+            listed[b] += 1
+            hits[b] += title in copied
+    shops = {b for b, n in hits.items() if n >= SELLER_SHOP_MIN and n >= SELLER_SHOP_SHARE * listed[b]}
+    dropped = []
+    for iid, (title, b, named) in read.items():
+        r = rows[iid]
+        if ((title in copied or (b in shops and not named)) and r.get("online") is not True
+                and "store_price" not in (r.get("flags") or ())):
+            dropped.append((iid, r.get("dept")))
+    for iid, _ in dropped:
+        del rows[iid]
+    return dropped
 
 
 def fill_placeholder_names(rows):
