@@ -206,7 +206,8 @@ PLACEHOLDER_RX = re.compile(
     r"\*+\s*(?:holiday|parent)\b|^\W*(?:\*+[^*]*\*+\s*)+\w*\s*$|\bcoming\s+soon\b|\bdo\s+not\s+(?:use|sell|order|buy|purchase)\b|"
     r"^\W*delete\b|\*+\s*to\s+be\s+deleted\s*\*+|^\W*(?:placeholder|tbd)\W*$|\bcvp\b.*\bitem\b|\bnon-tax\b.*\bitem\b|"
     r"\bfy\d\d\s+wk\d+\b|^\W*services?\b.*\bprogram\b|\bextended\s+(?:warranty|service)\b|\bprotection\s+plan\b|"
-    r"\bnon[\s-]*tech\b|\bfitting\s+sku\b|^\W*smartnet\W*$",          # a Cisco support contract listed in Baby and Health
+    r"\bnon[\s-]*tech\b|\bfitting\s+sku\b|^\W*smartnet\W*$|"         # a Cisco support contract listed in Baby and Health
+    r"^\W*retired?\W*$",                 # "retire", "Retired": what a seller renames a withdrawn listing (2026-12-25, issue #82)
     re.I)
 # store display units (PDQ trays, shippers, pallets, planogram modules): a whole display priced as one listing. Only a
 # display with a piece count or a display-sized price counts ("Tones T Grnd Sage Pdq" at $1.20 is one jar of sage)
@@ -912,7 +913,15 @@ AUTO_PART_RX = re.compile(
     r"engine\s+water\s+pumps?)\b|"
     # Walmart's own fitment clause on parts catalogue listings: "Rein Cooling Hose Fits select: 2011-2013 BMW X5" filed
     # under Pets/Horses (2026-12-23, issue #77; 420 rows of the published list, 313 of them in Toys)
-    r"\bfits\s+select\s*:", re.I)
+    r"\bfits\s+select\s*:|"
+    # vehicle hoses under Walmart's "Appliance Hoses" node ("Gates 12441 Premium Molded Heater Hose", "A/C Refrigerant
+    # Discharge Hose -- Discharge Line", "Nichirin Line Assembly - Suction P/S Return Hose"): 2026-12-25, issue #82. A
+    # washer's drain hose, a dryer vent hose and a propane hose name no such part and stay
+    r"\b(?:(?<!mr\.\s)(?<!mr\s)heater|coolant|cooling|radiator|breather|emission|expansion\s+tank|power\s+steering|p/s\s+(?:return|pressure))\s+"
+    r"(?:(?:inlet|outlet|return|bypass)\s+)?hoses?\b|\ba/c\s+(?:refrigerant\s+)?(?:(?:discharge|suction|liquid)\s+)?hoses?\b|"
+    r"\brefrigerant\s+(?:discharge|suction|liquid)\b|\bhose\s+discharge\s+line\b|\bdischarge\s+line\s+hose\b|"
+    r"\b(?:suction|liquid)\s+line\s+hose\b|\bair\s+conditioner\s+hose\s+assembl(?:y|ies)\b|"
+    r"\b(?:vapor\s+canister|crankcase\s+ventilation|emission\s+control)\b|\bp/s\s+(?:[\w-]+\s+){0,2}hoses?\b", re.I)
 AUTO_PART_EXEMPT_RX = re.compile(r"\b(?:die-?cast|diecast|1:\d+|toy|rc|remote\s+control|lego|hot\s+wheels|matchbox|t-shirt|tee|"
                                  r"poster|decal|sticker|keychain|key\s+chain|air\s+freshener|plush|puzzle|book|hoodie|blanket|"
                                  r"ride-?on|power\s+wheels|bike|bicycle|stroller|wagon|scooter)\b", re.I)
@@ -924,6 +933,15 @@ CASE_OF_PACKS_RX = re.compile(r"\b(?:[2-9]\d|\d{3,})\s*(?:pc|pcs|ct|count|pk|pac
                               r"\bcase\s+of\s+\d+\b.*\b(?:[2-9]\d|\d{3,})\s*(?:pc|pcs|ct|count|pk|pack)\b", re.I)
 COMMERCIAL_EXEMPT_RX = re.compile(r"\b(?:mah|watts?|lumens?|thread\s+count|sq\s*ft|square\s+feet|piece\s+puzzle|pc\s+puzzle|"
                                   r"beads|sequins|rhinestones|stickers|confetti)\b", re.I)
+
+
+# Walmart's costume aisles are named "Halloween Costumes", "Men's Costumes", "Other Women's Halloween Costumes", never the
+# bare "/Costumes" the path rule above knows, and their listings are named by the character alone ("Mad Doctor Adult
+# Xxl", "WIZ OF OZ DOROTHY AD SMALL"): under such an aisle, or "Halloween Themed Clothing", a name that names
+# no product is the costume, and so is one that names a food and no count ("CO-DEVILED EGG"), a suit or a garment
+# (2026-12-25, issue #82). A wig, a mask, makeup, a decoration or a toy names itself and stays
+COSTUME_SUIT_RX = re.compile(r"\b(?:skin|body|cat|jump|morph)?[\s-]?suits?\b", re.I)
+COSTUME_PATH_RX = re.compile(r"/[^/]*\bcostumes?(?=/|$)|/[^/]*\bthemed\s+clothing(?=/|$)")
 
 
 def exclusion(name, brand, path, dept_name, upc=None, price=None):
@@ -961,6 +979,11 @@ def exclusion(name, brand, path, dept_name, upc=None, price=None):
                 return "alcohol"
     if any(k in p for k in ("/clothing", "apparel", "/shoes", "/costumes")) and not PET_RX.search(n):
         return "footwear" if "/shoes" in p else "apparel"
+    if COSTUME_PATH_RX.search(p) and not PET_RX.search(n) and not PET_RX.search(p):
+        pn = product_noun(n)
+        if (pn is None or (pn[0] in FOOD_CATS and not UNIT_RX.search(n)) or COSTUME_SUIT_RX.search(n)
+                or (APPAREL_RX.search(n) and not APPAREL_EXEMPT_RX.search(n))):
+            return "apparel"                             # "Plum Pixie Child", "CO-DEVILED EGG", "Men's Green Inflatable Skin Suit"
     is_pet = bool(PET_RX.search(n)) or "/pets/" in p or p.startswith("pets/")
     if (PET_BED_RX.search(n) or any(k in p for k in PET_BED_PATHS)) and is_pet and not PET_BED_EXEMPT_RX.search(n):
         noun = product_noun(n)

@@ -226,7 +226,7 @@ def build():
                 rejudged[why] += 1
                 continue
             rejudged["placeholder"] += not was_placeholder and "placeholder" in (r.get("flags") or ())
-            rejudged["pack_reread"] += bool(rejudge and reread_stated_pack(r))
+            rejudged["pack_reread"] += bool(rejudge and (reread_stated_pack(r) or reread_restated_count(r)))
             if "carried_over" not in r.setdefault("flags", []):
                 r["flags"].append("carried_over")          # once, however many builds carry the row
             rows[iid] = r; carried += 1
@@ -460,6 +460,31 @@ def reread_stated_pack(r):
     if not pack or pack <= 1 or size != r["size"] or unit != r.get("unit"):
         return False
     r["pack"] = pack
+    _reprice_unit(r)
+    return True
+
+
+def reread_restated_count(r):
+    """A carried-over row that states one count twice, read before the rules of 2026-12-25 (issue #82), in place: the
+    unit of a bundle listing whose name still starts with the bundle's own "(Pack of N)" (normalize.pack_listing strips
+    it today: the name without it and pack 1, unless the rest of the name states a pack of its own, which the next
+    crawl reads), and a count that is both the size and the pack
+    (normalize.count_read_twice: pack 1). Never a row the build resolved or withheld; the price is not changed, the
+    per-unit price follows and is judged again by the outlier pass. True when the row changed."""
+    fl = r.get("flags") or []
+    name, pack = r.get("name") or "", r.get("pack")
+    if isinstance(pack, bool) or not isinstance(pack, int) or pack <= 1 or "pack_resolved" in fl or "price_withheld" in fl or r.get("price_withheld"):
+        return False
+    m = normalize_rules.RESTATED_WRAPPER_RX.match(name)
+    if "pack_listing" in fl and m and int(m.group(1)) == pack == r.get("listing_pack") and name[m.end():].strip():
+        rest = name[m.end():].strip()
+        if parse_quantity(rest, extended=False)[2] or (r.get("size") is None and parse_quantity(rest)[2]):
+            return False              # "3.7 Ounce, 8 Bar Pack": the unit's own pack is read at its next crawl
+        r["name"], r["pack"] = rest, 1
+    elif normalize_rules.count_read_twice(name, r.get("size"), r.get("unit"), pack):
+        r["pack"] = 1
+    else:
+        return False
     _reprice_unit(r)
     return True
 
