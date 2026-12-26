@@ -1,0 +1,29 @@
+{
+  "checked": "2026-12-26T02:52:17+00:00",
+  "followed": 0,
+  "found": {
+    "equiv": 0,
+    "item": 0,
+    "name": 0,
+    "none": 0,
+    "pending": 0
+  },
+  "gave_way": 0,
+  "log": {
+    "gen": 1,
+    "seq": 0
+  },
+  "looked_up": 0,
+  "matches": 0,
+  "not_taken": 0,
+  "notes": [],
+  "open_facts_calls": 0,
+  "published": 0,
+  "reported": 0,
+  "status": "ok",
+  "usda_calls": 0,
+  "waiting": 0,
+  "waiting_for_walmart": 0,
+  "walmart_calls": 0,
+  "worker": "https://sfb-valuation.forgetraining.workers.dev"
+}

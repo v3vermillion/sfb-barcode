@@ -1,0 +1,100 @@
+{
+  "approved_manually": false,
+  "departments": {
+    "Baby": {
+      "crawled": "2026-12-24T11:55:34+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Beauty": {
+      "crawled": "2026-12-24T08:26:58+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Food": {
+      "crawled": "2026-12-23T12:58:53+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Health and Medicine": {
+      "crawled": "2026-12-23T15:12:59+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Home": {
+      "crawled": "2026-12-25T19:38:00+00:00",
+      "run_id": "20261224-122050-refresh"
+    },
+    "Household Essentials": {
+      "crawled": "2026-12-24T13:20:58+00:00",
+      "run_id": "20261224-122050-refresh"
+    },
+    "Party & Occasions": {
+      "crawled": "2026-12-24T16:34:51+00:00",
+      "run_id": "20261224-122050-refresh"
+    },
+    "Personal Care": {
+      "crawled": "2026-12-23T16:18:46+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Pets": {
+      "crawled": "2026-12-23T07:57:58+00:00",
+      "run_id": "20261223-045243-refresh"
+    },
+    "Pharmacy": {
+      "crawled": "2026-12-23T15:13:22+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Premium Beauty": {
+      "crawled": "2026-12-24T09:09:57+00:00",
+      "run_id": "20261223-085243-refresh"
+    },
+    "Seasonal": {
+      "crawled": "2026-10-21T02:20:59+00:00",
+      "run_id": "20261020-172046-refresh"
+    },
+    "Toys": {
+      "crawled": "2026-12-26T15:42:32+00:00",
+      "run_id": "20261225-202626-refresh"
+    }
+  },
+  "file": "items.jsonl.gz",
+  "full_published": "2026-10-13T15:31:00+00:00",
+  "gates": {
+    "checked": "2026-12-26T16:09:33+00:00",
+    "config_hash": "217b422d4590b4342ddb7443d90f258baccac4af67b6f70222d86e413779875e",
+    "failed": [],
+    "passed_deterministic": true,
+    "review_grace": null,
+    "sample_review": {
+      "detail": "not required (sample_review.required is false)",
+      "pass": true,
+      "threshold": 0.05,
+      "value": null
+    },
+    "status": "ready"
+  },
+  "gates_passed": true,
+  "held": {
+    "Pets": {
+      "gate": "sample_review",
+      "rules": "3c333b9a718b712e",
+      "run_id": "20261223-045243-refresh",
+      "since": "2026-12-23T08:46:36+00:00"
+    },
+    "Seasonal": {
+      "detail": "1835 of 4606 published rows came back without Walmart's own price (40%, more than unlisted_rule.max_share): none kept",
+      "gate": "departments_complete",
+      "rules": "82842cd51c7f1c1f",
+      "run_id": "20261224-122050-refresh",
+      "since": "2026-12-25T20:00:47+00:00"
+    }
+  },
+  "history": {
+    "date": "2026-12-26",
+    "file": "changes-20261225-202626-refresh.jsonl.gz",
+    "kind": "changes",
+    "rows": 31605,
+    "run_id": "20261225-202626-refresh"
+  },
+  "items": 2383812,
+  "published": "2026-12-26T16:10:26+00:00",
+  "upcs": 2247152,
+  "version": "20261225-202626-refresh"
+}

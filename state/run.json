@@ -1,0 +1,58 @@
+{
+  "calls": 2625,
+  "calls_base": 2505,
+  "crawled": "2026-12-26T15:42:35+00:00",
+  "deferred": [
+    "Office Supplies",
+    "Home Improvement"
+  ],
+  "departments": [
+    {
+      "done_at": "2026-12-26T15:42:32+00:00",
+      "id": "4171",
+      "items": 519561,
+      "name": "Toys",
+      "next": null,
+      "pages": 2598,
+      "parts": 29,
+      "status": "done",
+      "total_pages": 2598
+    }
+  ],
+  "held_over": {
+    "Pets": {
+      "gate": "sample_review",
+      "rules": "3c333b9a718b712e",
+      "run_id": "20261223-045243-refresh",
+      "since": "2026-12-23T08:46:36+00:00"
+    }
+  },
+  "pace": {
+    "inferred": {
+      "consistent": true,
+      "limit_from_429s": 7,
+      "limit_per_min": 7,
+      "limit_per_min_median": 7.0,
+      "ok": 118,
+      "ok_per_min": 6.51,
+      "pattern": "per-minute",
+      "reason": "2 x 429 cost 1.0% of the run: incidental",
+      "requests": 120,
+      "safe_per_min": 7,
+      "sleep_s": 11.3,
+      "span_s": 1086.9,
+      "status_429": 2
+    },
+    "per_min": 8,
+    "run_id": "20261225-202626-refresh",
+    "updated": "2026-12-26T15:42:34+00:00"
+  },
+  "plan": "refresh",
+  "plan_was": "refresh",
+  "run_id": "20261225-202626-refresh",
+  "started": "2026-12-25T20:26:26+00:00",
+  "status": "published",
+  "throttle_base": 144,
+  "throttle_wait_s": 155,
+  "updated": "2026-12-26T15:42:34+00:00"
+}

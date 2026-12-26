@@ -1,0 +1,44 @@
+[
+  {
+    "date": "2026-10-13",
+    "file": "baseline-20261007-182439-full.jsonl.gz",
+    "kind": "baseline",
+    "rows": 2566573,
+    "run_id": "20261007-182439-full"
+  },
+  {
+    "date": "2026-10-21",
+    "file": "changes-20261020-172046-refresh.jsonl.gz",
+    "kind": "changes",
+    "rows": 268301,
+    "run_id": "20261020-172046-refresh"
+  },
+  {
+    "date": "2026-12-23",
+    "file": "changes-20261223-045243-refresh.jsonl.gz",
+    "kind": "changes",
+    "rows": 36225,
+    "run_id": "20261223-045243-refresh"
+  },
+  {
+    "date": "2026-12-24",
+    "file": "changes-20261223-085243-refresh.jsonl.gz",
+    "kind": "changes",
+    "rows": 87447,
+    "run_id": "20261223-085243-refresh"
+  },
+  {
+    "date": "2026-12-25",
+    "file": "changes-20261224-122050-refresh.jsonl.gz",
+    "kind": "changes",
+    "rows": 99448,
+    "run_id": "20261224-122050-refresh"
+  },
+  {
+    "date": "2026-12-26",
+    "file": "changes-20261225-202626-refresh.jsonl.gz",
+    "kind": "changes",
+    "rows": 31605,
+    "run_id": "20261225-202626-refresh"
+  }
+]

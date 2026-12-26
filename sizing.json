@@ -1,0 +1,167 @@
+{
+  "1005862": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 85200,
+    "first_page_items": 200,
+    "name": "Personal Care",
+    "total_pages": 426
+  },
+  "1072864": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 14200,
+    "first_page_items": 400,
+    "name": "Home Improvement",
+    "total_pages": 71,
+    "units": [
+      "1072864_8036850",
+      "1072864_6610571"
+    ]
+  },
+  "1072864_6610571": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 5600,
+    "first_page_items": 200,
+    "name": "Water Purification",
+    "total_pages": 28
+  },
+  "1072864_8036850": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 8600,
+    "first_page_items": 200,
+    "name": "Emergency Prep",
+    "total_pages": 43
+  },
+  "1085632": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 7800,
+    "first_page_items": 200,
+    "name": "Seasonal",
+    "total_pages": 39
+  },
+  "1085666": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 208000,
+    "first_page_items": 200,
+    "name": "Beauty",
+    "total_pages": 1040
+  },
+  "1115193": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 77600,
+    "first_page_items": 200,
+    "name": "Household Essentials",
+    "total_pages": 388
+  },
+  "1229749": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 677800,
+    "first_page_items": 200,
+    "name": "Office Supplies",
+    "total_pages": 3389
+  },
+  "2637": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 250800,
+    "first_page_items": 200,
+    "name": "Party & Occasions",
+    "total_pages": 1254
+  },
+  "4044": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 987400,
+    "first_page_items": 1000,
+    "name": "Home",
+    "total_pages": 4937,
+    "units": [
+      "4044_623679",
+      "4044_539103",
+      "4044_539095",
+      "4044_90828",
+      "4044_90548"
+    ]
+  },
+  "4044_539095": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 125600,
+    "first_page_items": 200,
+    "name": "Bath",
+    "total_pages": 628
+  },
+  "4044_539103": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 230400,
+    "first_page_items": 200,
+    "name": "Bedding",
+    "total_pages": 1152
+  },
+  "4044_623679": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 456600,
+    "first_page_items": 200,
+    "name": "Kitchen & Dining",
+    "total_pages": 2283
+  },
+  "4044_90548": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 76600,
+    "first_page_items": 200,
+    "name": "Appliances",
+    "total_pages": 383
+  },
+  "4044_90828": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 98200,
+    "first_page_items": 200,
+    "name": "Storage & Organization",
+    "total_pages": 491
+  },
+  "4171": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 519400,
+    "first_page_items": 200,
+    "name": "Toys",
+    "total_pages": 2597
+  },
+  "5427": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 179800,
+    "first_page_items": 200,
+    "name": "Baby",
+    "total_pages": 899
+  },
+  "5431": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 200,
+    "first_page_items": 11,
+    "name": "Pharmacy",
+    "total_pages": 1
+  },
+  "5440": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 240000,
+    "first_page_items": 200,
+    "name": "Pets",
+    "total_pages": 1200
+  },
+  "7924299": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 55000,
+    "first_page_items": 200,
+    "name": "Premium Beauty",
+    "total_pages": 275
+  },
+  "976759": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 318600,
+    "first_page_items": 200,
+    "name": "Food",
+    "total_pages": 1593
+  },
+  "976760": {
+    "checked": "2026-12-22T01:43:39+00:00",
+    "est_items": 171800,
+    "first_page_items": 200,
+    "name": "Health and Medicine",
+    "total_pages": 859
+  }
+}
