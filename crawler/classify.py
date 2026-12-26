@@ -43,6 +43,7 @@ GARMENTS = [
     r"leotards?", r"outfits?", r"layette", r"sweater\s+vests?", r"windbreakers?", r"turtle\s?necks?", r"polos?", r"henleys?",
     r"capri\s+(?:pants|leggings)", r"culottes?", r"slips", r"garters?", r"suspenders", r"balaclavas?", r"neck\s+gaiters?",
     r"gloves?", r"belts?", r"wigs?", r"cape", r"capes", r"tiaras?", r"scrunchie", r"hoods?", r"pup\s+tanks?",
+    r"labcoats?", r"lab\s+coats?(?=,?\s+size\b)",      # "NCAA Southeastern - Short White Labcoat" under Toys (2026-12-26, issue #84)
 ]
 APPAREL_RX = _wrx(GARMENTS)
 # worn but not clothing, or a garment word inside another product's name
@@ -126,6 +127,8 @@ TOBACCO_RX = re.compile(r"\b(?:cigarettes?|cigars?|cigarillos?|chewing\s+tobacco
 STOP_SMOKING_RX = re.compile(r"\b(?:nicotine\s+(?:gum|patch(?:es)?|lozenges?|mini\s+lozenges?|polacrilex|transdermal)|"
                              r"stop\s+smoking|quit\s+smoking|smoking\s+cessation|candy\s+cigarettes?|bubble\s+gum\s+cigars?)\b",
                              re.I)
+GAME_CONSOLES = (r"nintendo\s+(?:3?ds|switch(?:\s+2)?|wii(?:\s+u)?|64|gamecube)|playstation(?:\s*[1-5])?|ps[1-5]|psp|ps\s+vita|"
+                 r"xbox(?:\s+(?:360|one|series\s+[xs]))?|wii(?:\s+u)?|game\s?boy(?:\s+(?:advance|color))?|sega\s+genesis")
 MEDIA_RX = re.compile(
     r"\((?:paperback|hardcover|other|audio\s*cd|cd|vinyl|dvd|blu-ray|board\s+book|mass\s+market\s+paperback|library\s+binding|"
     r"spiral[- ]bound|kindle|audiobook|cassette|vhs|lp|book|full\s+frame|widescreen)\)|,\s*\((?:paperback|hardcover)|"
@@ -136,6 +139,11 @@ MEDIA_RX = re.compile(
     r"\bhardcover\b|\bpaperback\b|\bboard\s+book\b|\bpicture\s+book\b|\bcoloring\s+book\b(?=.*\bby\b)|"
     # software on disc is media too ("JumpStart Advanced Preschool - Box pack - 1 user - CD - Win")
     r"\bcd-?roms?\b|\bbox\s+pack\b.*\b\d+\s+users?\b|\s-\s(?:cd|dvd)\s+-\s+(?:win|mac)\b|\(pc\)\s*$|\bpc\s+(?:game|software)\b", re.I)
+# a video game is named by its title and its console, in brackets or as the last word: "Ener-G Dance Squad (Nintendo
+# DS)", "Rebel Street Racing: London PlayStation" (2026-12-26, issue #84). A controller or a case "for Nintendo Switch"
+# names itself first and stays, and so does what is played with beside a game (an amiibo, a figure, an inflatable car)
+GAME_RX = re.compile(r"\((?:" + GAME_CONSOLES + r")\)|:\s[^,()]*\s(?:" + GAME_CONSOLES + r")\s*$", re.I)
+GAME_EXTRA_RX = re.compile(r"\b(?:amiibo|single\s+character|controllers?|inflatable|sports\s+pak)\b", re.I)
 MEDIA_EXEMPT_RX = re.compile(r"\b(?:dvd\s+(?:player|case|rack|storage|holder)|blu-ray\s+player|cd\s+(?:player|case|rack|"
                              r"holder|storage)|recipe\s+(?:box|cards?|card\s+box|holder|book\s+stand|binder))\b", re.I)
 PUBLISHER_RX = re.compile(r"\b(?:publishing|publishers|press|books|cookbooks|records|music|entertainment|umgd|sony\s+music|"
@@ -191,7 +199,8 @@ def large_equipment(name, price=None):
 # too: normalize.INTERNAL_UPC)
 TEST_RX = re.compile(
     r"\bsigning\s+test\b|\bstress\s+test\b|\btest\s+(?:item|product|brand|listing|sku)\b|^\W*test(?:ing)?\W*$|"
-    r"\bdummy\s+(?:item|test|product|sku)\b", re.I)
+    r"\bdummy\s+(?:item|test|product|sku)\b|"
+    r"dummy\s*stress\s*test", re.I)      # "DummyStressTest2021T10", written as one word (2026-12-26, issue #84)
 # a name that identifies no product but may still be a real item's barcode: kept for barcode lookup only
 PLACEHOLDER_RX = re.compile(
     r"^\W*(?:merchandise|item|items|product|products|sample|n/?a|unknown|"
@@ -207,7 +216,10 @@ PLACEHOLDER_RX = re.compile(
     r"^\W*delete\b|\*+\s*to\s+be\s+deleted\s*\*+|^\W*(?:placeholder|tbd)\W*$|\bcvp\b.*\bitem\b|\bnon-tax\b.*\bitem\b|"
     r"\bfy\d\d\s+wk\d+\b|^\W*services?\b.*\bprogram\b|\bextended\s+(?:warranty|service)\b|\bprotection\s+plan\b|"
     r"\bnon[\s-]*tech\b|\bfitting\s+sku\b|^\W*smartnet\W*$|"         # a Cisco support contract listed in Baby and Health
-    r"^\W*retired?\W*$",                 # "retire", "Retired": what a seller renames a withdrawn listing (2026-12-25, issue #82)
+    r"^\W*retired?\W*$|"                # "retire", "Retired": what a seller renames a withdrawn listing (2026-12-25, issue #82)
+    # "retail", "11": a word of the trade or a bare number as the whole name; "CANCEL/DROP Rebel Street Racing": a
+    # listing its supplier withdrew (2026-12-26, issue #84)
+    r"^\W*retail\W*$|^\W*\d{1,4}\W*$|^\W*cancel\s*/\s*drop\b",
     re.I)
 # store display units (PDQ trays, shippers, pallets, planogram modules): a whole display priced as one listing. Only a
 # display with a piece count or a display-sized price counts ("Tones T Grnd Sage Pdq" at $1.20 is one jar of sage)
@@ -902,6 +914,15 @@ AUTO_MAKES = (r"dodge|ford|chevy|chevrolet|toyota|honda|nissan|jeep|gmc|ram|hyun
               r"audi|volkswagen|vw|lexus|acura|buick|cadillac|chrysler|lincoln|tesla|infiniti|mitsubishi|volvo|pontiac|saturn|"
               r"silverado|f-?150|f-?250|sienna|camry|civic|accord|corolla|tacoma|tundra|wrangler|cherokee|explorer|escape|"
               r"equinox|malibu|altima|sentra|elantra|sonata|highlander|rav4|cr-v|odyssey|pilot|mustang")
+# a parts catalogue names the years before the make ("Tailgate Molding, 1999-2004 Ford F-250", "Windshield Trim For
+# 1996-2013 Harley-Davidson", "Oil Pan for Select 1983-1996 Ford F-Series") or names a part only a road vehicle has,
+# after the maker's part number ("LKQ FO1250138 Fender Splash Shield", "TrailFX WSP001KIT Nerf Bar Step Pad"): 15 of the
+# 169 rows of issue #84, all under Toys / All Toys & Games (2026-12-26). A model kit or a toy names a single year
+AUTO_YEARS_RX = r"(?:19|20)\d\d\s*-\s*(?:19|20)\d\d\s+(?:" + AUTO_MAKES + r"|harley(?:-|\s)?davidson)\b"
+AUTO_NOUNS_RX = (r"\b(?:tailgate\s+(?:moldings?|hinges?|handles?)|fender\s+(?:splash\s+)?shields?|splash\s+shield\s+hardware|nerf\s+bars?|"
+                 r"(?:reman(?:ufactured)?\s+)?(?:brake\s+)?calipers?\s+w/|piston\s+rings?|engine\s+oil\s+pans?|"
+                 r"glass\s+run\s+channels?|antenna\s+base\s+covers?|aftermarket\b.*\bantennas?|trailer\s+steps?|"
+                 r"tow(?:er)?\s+base\s*plates?|bed\s+side\s+molle\s+panels?|windshield\s+trim)\b")
 AUTO_PART_RX = re.compile(
     r"\b(?:compatible\s+with|fits?|for|replacement\s+for)\s+(?:(?:19|20)\d\d(?:\s*-\s*(?:19|20)\d\d)?\s+)?(?:" + AUTO_MAKES + r")\b|"
     r"\b(?:" + AUTO_MAKES + r")\s+(?:19|20)\d\d(?:\s*-\s*(?:19|20)\d\d)?\b|"
@@ -921,10 +942,11 @@ AUTO_PART_RX = re.compile(
     r"(?:(?:inlet|outlet|return|bypass)\s+)?hoses?\b|\ba/c\s+(?:refrigerant\s+)?(?:(?:discharge|suction|liquid)\s+)?hoses?\b|"
     r"\brefrigerant\s+(?:discharge|suction|liquid)\b|\bhose\s+discharge\s+line\b|\bdischarge\s+line\s+hose\b|"
     r"\b(?:suction|liquid)\s+line\s+hose\b|\bair\s+conditioner\s+hose\s+assembl(?:y|ies)\b|"
-    r"\b(?:vapor\s+canister|crankcase\s+ventilation|emission\s+control)\b|\bp/s\s+(?:[\w-]+\s+){0,2}hoses?\b", re.I)
+    r"\b(?:vapor\s+canister|crankcase\s+ventilation|emission\s+control)\b|\bp/s\s+(?:[\w-]+\s+){0,2}hoses?\b|"
+    + AUTO_YEARS_RX + "|" + AUTO_NOUNS_RX, re.I)
 AUTO_PART_EXEMPT_RX = re.compile(r"\b(?:die-?cast|diecast|1:\d+|toy|rc|remote\s+control|lego|hot\s+wheels|matchbox|t-shirt|tee|"
                                  r"poster|decal|sticker|keychain|key\s+chain|air\s+freshener|plush|puzzle|book|hoodie|blanket|"
-                                 r"ride-?on|power\s+wheels|bike|bicycle|stroller|wagon|scooter)\b", re.I)
+                                 r"ride-?on|power\s+wheels|bike|bicycle|stroller|wagon|scooter|model\s+kits?|scale)\b", re.I)
 # wholesale and commercial lots that no donor brings in: a pack of a thousand, a case of multipacks, government-supply
 # brands ("Dart Dome Cold Cup Lids, Pack Of 1,000", "72 PC 2\" RUBBER TURTLE MIX, Case of 3", "Skilcraft Microfiber Mop Heads")
 COMMERCIAL_RX = re.compile(r"\b(?:pack|box|case|carton|lot)\s+of\s+[1-9],?\d{3,}\b|\b[1-9],?\d{3,}\s*(?:ct|count|pcs?|pieces|pack|pk|"
@@ -966,6 +988,8 @@ def exclusion(name, brand, path, dept_name, upc=None, price=None):
             return "media"
         if dept_name != "Books" and SUBTITLE_RX.search(n) and PERSON_BRAND_RX.search(b.strip()) and not UNIT_RX.search(n):
             return "media"                               # "High-Hanging Fruit: Build Something Great..." by Mark Rampolla
+    if dept_name != "Books" and GAME_RX.search(n) and not GAME_EXTRA_RX.search(n):
+        return "media"
     if TOBACCO_RX.search(n) and not STOP_SMOKING_RX.search(n) or "/tobacco" in p:
         if not STOP_SMOKING_RX.search(n):
             return "tobacco"

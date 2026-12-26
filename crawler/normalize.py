@@ -102,8 +102,9 @@ REWRITES = [
     # a body-weight range or a load rating is never the net quantity: "Diaper L 22-37 lbs" is not 22 x 37 lb, "Sling
     # Straps, 450 lb. Weight Capacity" does not weigh 450 lb
     (re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*(?:-|\u2013|to)\s*\d+(?:\.\d+)?\s*(?:lbs?|pounds?)\b\.?", re.I), lambda m: " "),
+    # ... in kilograms too ("Bike Storage Wall Mounted Rack ... Capacity Up To 30kg": 2026-12-26, issue #84)
     (re.compile(r"\b(?:up\s+to|holds?|supports?|capacity(?:\s+of)?|max(?:imum)?(?:\s+weight)?(?:\s+of)?)\s+\d+(?:\.\d+)?\s*"
-                r"(?:lbs?|pounds?)\b\.?|(?<![\w.])\d+(?:\.\d+)?\s*(?:lbs?|pounds?)\.?\s*(?:weight\s+)?(?:capacity|max(?:imum)?|"
+                r"(?:lbs?|pounds?|kgs?)\b\.?|(?<![\w.])\d+(?:\.\d+)?\s*(?:lbs?|pounds?|kgs?)\.?\s*(?:weight\s+)?(?:capacity|max(?:imum)?|"
                 r"limit|rated|rating)\b", re.I), lambda m: " "),
 ]
 # "11.5z" for oz is read only in the extended pass (a stated size anywhere wins) and never above 200: "Nissan 350z"

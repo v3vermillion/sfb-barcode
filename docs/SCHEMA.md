@@ -59,7 +59,7 @@ A candidate's `stats.json` states `build_hash` (the rules and code that built it
 
 Not carried at all (rejected with a reason in `stats.json` `rejects_by_department`; `unlisted_bundle_sold`: a row kept
 `unlisted` while a bundle listing with the same barcode is priced today, so the bundle's unit is the item's row): `apparel`, `footwear`, `pet_bed`,
-`alcohol`, `tobacco`, `media`, `large_equipment`, `test_listing`, `store_display`, `marketplace`,
+`alcohol`, `tobacco`, `media`, `large_equipment`, `test_listing`, `store_display`, `marketplace`, `seller_listing` (a marketplace seller's listing the feed returns as Walmart's own: one title under several shop names, process.`seller_listings`, Toys only; docs/DECISIONS.md 2026-12-26),
 `third_party_seller`, `no_price`, `no_name`, `duplicate`, `excluded_category` (a Walmart path in `exclude_path_keywords`: tobacco, baby furniture and gear), `food_without_upc_or_size`, `durable_without_upc`, `durable_over_cap`
 (durable departments: no barcode, or priced above `durable_rules.max_price` in data/categories.json), `consumable_over_cap`
 (priced above `consumable_rules.max_price`, $150 since 2026-10-19; the live check covers such an item online), `placeholder_no_barcode`,
