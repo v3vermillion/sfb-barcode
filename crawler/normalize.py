@@ -82,6 +82,8 @@ WRAPPER = re.compile(r"^\s*\((\d+)\s*pack\)", re.I)       # Walmart's multipack 
 # `listing_price` and `listing_pack`), and process.build() drops it when a plain listing of the same item exists.
 PACK_LISTING_RX = re.compile(r"^\s*(?:\(\s*\d+\s*-?\s*(?:pack|pk)\s*\)\s*)+", re.I)
 PACK_LISTING_N_RX = re.compile(r"\(\s*(\d+)\s*-?\s*(?:pack|pk)\s*\)", re.I)
+# "(3 pack) (Pack of 3) Hero ... Garbage Bags, 48 Count": the wrapper once more in other words, as "(3 pack) (3 Pack)" is
+RESTATED_WRAPPER_RX = re.compile(r"^\(\s*pack\s+of\s+(\d+)\s*\)\s*", re.I)
 DOZEN = re.compile(r"\b(?:(\d+|a|one|two|three|four|five|six)\s+)?dozen\b", re.I)
 POUND_SIGN = re.compile(r"(?<![\w.#])(\d+(?:\.\d+)?)#(?![\w#])")                  # "Strawberries 1#" = 1 lb
 BARE_VOLUME = re.compile(r"\b(half[\s-]+gallon|gallon|quart|pint)\b(?!\s+glass)", re.I)  # "Eggnog, Quart"
@@ -388,13 +390,29 @@ def pack_options(text: str):
 def pack_listing(name: str):
     """(the item's own name, N) for a bundle listing "(N pack) <name>", else (name, None). Repeated wrappers count once
     ("(3 pack) (3 Pack) X" is 3); when they differ the largest is the bundle ("(2 pack) (6 Pack) Crest 4.8 oz" at
-    $20.88 is six tubes); "(0 pack)" and "(1 pack)" are feed artifacts and only stripped."""
+    $20.88 is six tubes); "(0 pack)" and "(1 pack)" are feed artifacts and only stripped. A "(Pack of N)" with the
+    bundle's own count right behind the wrappers repeats them too and is stripped ("(2 pack) (Pack of 2) Glad ... 34
+    Count" at $9.27 is two boxes: it was read as a unit that is itself a pack of two, at the price of one box)."""
     m = PACK_LISTING_RX.match(name or "")
     if not m:
         return name, None
     counts = [int(x) for x in PACK_LISTING_N_RX.findall(m.group(0))]
     n = max(counts) if counts else 0
-    return name[m.end():].strip(), (n if n > 1 else None)
+    inner = name[m.end():].strip()
+    again = RESTATED_WRAPPER_RX.match(inner)
+    if again and n > 1 and int(again.group(1)) == n:
+        inner = inner[again.end():].strip()
+    return inner, (n if n > 1 else None)
+
+
+def count_read_twice(name, size, unit, pack) -> bool:
+    """True when one stated count became both the size and the pack: "BIC Soleil ... Razors, 4 Count" beside a size
+    field of "4 Pack" was 4 ct in a pack of 4 (sixteen razors at the price of four), "Hand Towel Set of 6" six sets
+    of six. A count the name states once is the size, in a pack of one. A name that states the number twice
+    ("Cereal Bar, 6 ct (Pack of 6)") may mean both and is left to process.resolve_packs()."""
+    if unit != "ct" or not size or not pack or pack <= 1 or size != pack:
+        return False
+    return len(re.findall(r"(?<![\d.])%d(?![\d.])" % int(pack), name or "")) <= 1
 
 
 def sold_each(name: str, size_field, path) -> bool:
@@ -514,6 +532,8 @@ def normalize(item: dict, dept: dict, cfg: dict):
             flags.append("size_conflict")
     if pack is None:
         pack = fp or 1
+    if count_read_twice(name, size, unit, pack):
+        pack = 1
     basis = "lb" if PER_LB.search(name) or PER_LB.search(item.get("size") or "") else "each"
     base, dim = to_base(size, unit)
     nn = classify.noun(name, item.get("categoryPath"), dept, cfg)
