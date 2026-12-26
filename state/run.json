@@ -1,32 +1,49 @@
 {
-  "calls": 2625,
-  "calls_base": 2505,
-  "crawled": "2026-12-26T15:42:35+00:00",
-  "deferred": [
-    "Office Supplies",
-    "Home Improvement"
-  ],
+  "calls": 0,
   "departments": [
     {
-      "done_at": "2026-12-26T15:42:32+00:00",
-      "id": "4171",
-      "items": 519561,
-      "name": "Toys",
+      "id": "1229749",
+      "items": 0,
+      "name": "Office Supplies",
       "next": null,
-      "pages": 2598,
-      "parts": 29,
-      "status": "done",
-      "total_pages": 2598
+      "pages": 0,
+      "parts": 0,
+      "status": "pending",
+      "total_pages": null
+    },
+    {
+      "id": "1072864",
+      "items": 0,
+      "name": "Home Improvement",
+      "next": null,
+      "pages": 0,
+      "parts": 0,
+      "status": "pending",
+      "total_pages": null,
+      "units": [
+        {
+          "id": "1072864_8036850",
+          "items": 0,
+          "name": "Emergency Prep",
+          "next": null,
+          "pages": 0,
+          "parts": 0,
+          "status": "pending",
+          "total_pages": null
+        },
+        {
+          "id": "1072864_6610571",
+          "items": 0,
+          "name": "Water Purification",
+          "next": null,
+          "pages": 0,
+          "parts": 0,
+          "status": "pending",
+          "total_pages": null
+        }
+      ]
     }
   ],
-  "held_over": {
-    "Pets": {
-      "gate": "sample_review",
-      "rules": "3c333b9a718b712e",
-      "run_id": "20261223-045243-refresh",
-      "since": "2026-12-23T08:46:36+00:00"
-    }
-  },
   "pace": {
     "inferred": {
       "consistent": true,
@@ -48,11 +65,9 @@
     "updated": "2026-12-26T15:42:34+00:00"
   },
   "plan": "refresh",
-  "plan_was": "refresh",
-  "run_id": "20261225-202626-refresh",
-  "started": "2026-12-25T20:26:26+00:00",
-  "status": "published",
-  "throttle_base": 144,
-  "throttle_wait_s": 155,
-  "updated": "2026-12-26T15:42:34+00:00"
+  "run_id": "20261226-161123-refresh",
+  "started": "2026-12-26T16:11:23+00:00",
+  "status": "crawling",
+  "throttle_wait_s": 0,
+  "updated": "2026-12-26T16:11:23+00:00"
 }
