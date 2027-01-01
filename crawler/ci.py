@@ -397,6 +397,17 @@ def failed_gates(hold):
     return [g.strip() for g in str(hold.get("gate") or "").split(",") if g.strip()]
 
 
+def walmart_cut_short(gates):
+    """True when a candidate's only failed gate is departments_complete and nothing in it is the build's to decide:
+    Walmart cut the crawl short, and building the same pages again changes nothing. Not so when the gate names a
+    department refused for coming back without Walmart's own price (qa.department_problems): process.build decides
+    that from the pipeline's records of earlier crawls (refusal_confirmed, docs/DECISIONS.md 2027-01-01)."""
+    if failed_gates(gates) != ["departments_complete"]:
+        return False
+    g = gates["gates"].get("departments_complete") if isinstance(gates.get("gates"), dict) else None
+    return "came back without Walmart's own price" not in str((g or {}).get("detail") or "")
+
+
 def released(hold, rules):
     """True when a hold's departments need not wait out hold_recrawl_days: every gate it failed is one the build decides
     (BUILD_GATES) and the build rules have changed since (rules_changed), so the next crawl is judged differently. A
@@ -546,9 +557,9 @@ def decide(state, manifest, sizing, audit_latest, gates, cfg, now, *, current_ha
                 return "recheck"
             # held by build rules that have changed since: build the same crawl again from its raw pages, once (a
             # candidate whose pages are gone keeps its old rules; its departments are then due for a fresh crawl).
-            # Not a hold only Walmart's cutting the crawl short caused: no build changes that
+            # Not a hold only Walmart's cutting the crawl short caused: no build changes that (walmart_cut_short)
             if gates.get("status") == "hold" and rules_changed(gates.get("rules"), rules) and gates.get("rules_checked") != rules \
-                    and failed_gates(gates) != ["departments_complete"]:
+                    and not walmart_cut_short(gates):
                 return "recheck"
             if gates.get("status") not in HOLD_STATUSES:
                 return "recheck"

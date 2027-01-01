@@ -43,7 +43,9 @@ another seller's offer, so the row keeps its last Walmart price, `priced` says f
 kept for `unlisted_rule.keep_days` of data/categories.json after that day, process.keep_unlisted; a row the crawl does not
 return at all is not kept, and none is kept in a department where more than `max_share` of the rows Walmart had priced come
 back that way in one crawl; `stats.json` `unlisted`: `kept`, `expired`, `reasons`, `departments`, `shares` (per department
-crawled: the share of the rows Walmart had priced that came back so), `refused` (departments past `max_share`), `line_priced`,
+crawled: the share of the rows Walmart had priced that came back so), `refused` (departments past `max_share`), `confirmed`
+(only when there is one: a department past `max_share` whose rows are kept because an earlier, separate crawl was refused for
+about the same share, process.refusal_confirmed, docs/DECISIONS.md 2027-01-01), `line_priced`,
 `in_list`, `in_list_by_department`), `pack_resolved` (the
 pack is another count the name states, chosen because the default reading was far from the aisle's per-unit price, or one piece of a bundle listing whose wrapper only repeated the name's own count, `settle_pack_listings`, 2026-12-23:
 process.resolve_packs), `unit_by_aisle` (Walmart's size field said fl oz in an aisle whose named sizes are weights: `unit` is oz),

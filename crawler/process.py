@@ -42,6 +42,15 @@ UNLISTED_WHY = ("no_price", "marketplace", "third_party_seller")
 UNLISTED_KEEP_DAYS = 365
 UNLISTED_MAX_SHARE = 0.35
 UNLISTED_MIN_ROWS = 200
+# A department past `max_share` is kept after all when an earlier, separate crawl was refused for the same thing
+# (docs/DECISIONS.md 2027-01-01): a crawl made after the department's published prices, `confirm_days` or more before
+# this one, found about the same share (today's is at most `confirm_margin` above it). Walmart answering without prices
+# for a while does not come back the same a week later; stock that ran out does. Seasonal, published in October and
+# crawled on 2026-12-25 and 2027-01-01, lost 1,835 and then 1,840 of about 4,600 rows (Easter, Valentine's Day and
+# graduation stock, "Not available") and was refused both times; refused every time, its prices never moved again.
+UNLISTED_CONFIRM_DAYS = 3
+UNLISTED_CONFIRM_MARGIN = 0.05
+_REFUSED_DETAIL = re.compile(r"(\d+) of (\d+) published rows came back without Walmart's own price")
 
 
 def _day(s):
@@ -62,6 +71,47 @@ def last_priced(r, manifest):
         d = _day(v) if v else None
         if d:
             return d
+    return None
+
+
+def earlier_refusals(dept, run_id, manifest, candidate_stats):
+    """What the pipeline's own records say of earlier crawls of `dept` that were refused for coming back past
+    `max_share` without Walmart's own price: [{"run_id", "share", "day"}]. Two records: the stats.json of the candidate
+    still on disk (`unlisted.refused`, dated `built`) and the published manifest's `held` entry (gate
+    departments_complete, the count in its detail, dated `since`). Never this run's own (`run_id`), never an entry
+    without a run, a share or a day."""
+    out = []
+    st = candidate_stats if isinstance(candidate_stats, dict) else {}
+    un = st.get("unlisted") if isinstance(st.get("unlisted"), dict) else {}
+    ref = (un.get("refused") or {}).get(dept) if isinstance(un.get("refused"), dict) else None
+    if isinstance(ref, dict):
+        out.append({"run_id": st.get("run_id"), "share": ref.get("share"), "day": _day(st.get("built"))})
+    held = (manifest.get("held") or {}).get(dept) if isinstance(manifest, dict) and isinstance(manifest.get("held"), dict) else None
+    if isinstance(held, dict) and "departments_complete" in str(held.get("gate") or ""):
+        m = _REFUSED_DETAIL.search(str(held.get("detail") or ""))
+        if m and int(m.group(2)) > 0:
+            out.append({"run_id": held.get("run_id"), "share": round(int(m.group(1)) / int(m.group(2)), 4), "day": _day(held.get("since"))})
+    return [e for e in out if e["run_id"] and e["run_id"] != run_id and e["day"]
+            and isinstance(e["share"], (int, float)) and not isinstance(e["share"], bool)]
+
+
+def refusal_confirmed(dept, share, crawled, earlier, manifest, rule):
+    """The earlier refusal (earlier_refusals) that confirms today's share of `dept` as stock that ran out, else None:
+    it was found by a crawl made after the department's published prices and `confirm_days` or more before this one
+    (`crawled`: a date), it was itself past `max_share`, and today's share is at most `confirm_margin` above it. A share
+    that has grown further since is not the same finding; neither is one of the same day. `confirm_days` that is no
+    positive number switches this off."""
+    days, margin = rule.get("confirm_days", UNLISTED_CONFIRM_DAYS), rule.get("confirm_margin", UNLISTED_CONFIRM_MARGIN)
+    max_share = rule.get("max_share", UNLISTED_MAX_SHARE)
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (days, margin, max_share)) or days <= 0 or margin < 0 \
+            or crawled is None:
+        return None
+    dept_man = ((manifest.get("departments") or {}).get(dept) if isinstance(manifest, dict) else None) or {}
+    published = _day(dept_man.get("crawled")) if isinstance(dept_man, dict) and dept_man.get("crawled") else None
+    for e in sorted(earlier, key=lambda e: e["day"], reverse=True):
+        if (crawled - e["day"]).days >= days and (published is None or e["day"] > published) \
+                and e["share"] > max_share and share <= e["share"] + margin:
+            return e
     return None
 
 
@@ -177,9 +227,12 @@ def build():
     rule = cfg.get("unlisted_rule") or {}
     keep_days = rule.get("keep_days", UNLISTED_KEEP_DAYS)
     max_share, min_rows = rule.get("max_share", UNLISTED_MAX_SHARE), rule.get("min_rows", UNLISTED_MIN_ROWS)
-    unlisted = {"kept": 0, "expired": 0, "reasons": Counter(), "departments": Counter(), "shares": {}, "refused": {}}
+    unlisted = {"kept": 0, "expired": 0, "reasons": Counter(), "departments": Counter(), "shares": {}, "refused": {}, "confirmed": {}}
     if lost and isinstance(keep_days, (int, float)) and keep_days > 0:
         manifest, today = store.read_json(BUILD / "published" / "manifest.json"), datetime.now(timezone.utc).date()
+        # read before this build replaces it: what the candidate on disk, an earlier crawl's, was refused for
+        earlier_stats = store.read_json(BUILD / "candidate" / "stats.json")
+        crawled = _day(state.get("crawled") or state.get("started") or "") or today
         found, fresh = defaultdict(list), Counter()        # by department: the rows to keep, and how many came back so for the first time
         for r in store.iter_jsonl_gz(prev_path):
             why = lost.get(r["id"])
@@ -200,6 +253,14 @@ def build():
             # candidate as they did before the rule, and item_count / category_counts judge the crawl. The rows kept
             # by earlier builds are not part of the share and stay
             refuse = isinstance(max_share, (int, float)) and pub >= (min_rows or 0) and share > max_share
+            if refuse:
+                # the same finding as an earlier, separate crawl's: stock that ran out, kept like any other
+                same = refusal_confirmed(dept_name, share, crawled,
+                                         earlier_refusals(dept_name, state.get("run_id"), manifest, earlier_stats), manifest, rule)
+                if same:
+                    refuse = False
+                    unlisted["confirmed"][dept_name] = {"published": pub, "unlisted": n, "share": share, "earlier_run": same["run_id"],
+                                                        "earlier_share": same["share"], "earlier_day": same["day"].isoformat()}
             if refuse:
                 unlisted["refused"][dept_name] = {"published": pub, "unlisted": n, "share": share}
             for kept, why, first in found.get(dept_name, ()):
@@ -366,6 +427,8 @@ def build():
                      # per department crawled: the share of the published rows Walmart had priced that came back
                      # without its own price, and the departments where that was more than max_share (none of those kept)
                      "shares": unlisted["shares"], "refused": unlisted["refused"], "line_priced": family_unlisted,
+                     # past max_share and kept all the same: an earlier, separate crawl found the same (refusal_confirmed)
+                     **({"confirmed": unlisted["confirmed"]} if unlisted["confirmed"] else {}),
                      "in_list": sum(1 for r in rows.values() if "unlisted" in r["flags"]),
                      "in_list_by_department": dict(Counter(r.get("dept") for r in rows.values() if "unlisted" in r["flags"]))},
         "carried_rejudged": {"carried": carried + sum(v for k, v in rejudged.items() if k not in IN_PLACE), "judged": rejudge,
