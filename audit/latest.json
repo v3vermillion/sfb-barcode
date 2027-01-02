@@ -1,0 +1,739 @@
+{
+  "alert": false,
+  "audit_match_min": null,
+  "by_dept": {
+    "Baby": {
+      "age_days": 3.1,
+      "close": 44,
+      "close_rate": 1.0,
+      "found": 44,
+      "missing": 0,
+      "rows": 96866
+    },
+    "Beauty": {
+      "age_days": 3.3,
+      "close": 65,
+      "close_rate": 0.9701,
+      "found": 67,
+      "missing": 3,
+      "other_seller": 2,
+      "rows": 181787
+    },
+    "Food": {
+      "age_days": 4.1,
+      "close": 42,
+      "close_rate": 0.9767,
+      "found": 43,
+      "missing": 0,
+      "other_seller": 13,
+      "rows": 253338
+    },
+    "Health and Medicine": {
+      "age_days": 4.0,
+      "close": 57,
+      "close_rate": 1.0,
+      "found": 57,
+      "missing": 1,
+      "other_seller": 6,
+      "rows": 136288
+    },
+    "Home": {
+      "age_days": 1.8,
+      "close": 195,
+      "close_rate": 0.9653,
+      "found": 202,
+      "missing": 11,
+      "other_seller": 4,
+      "rows": 752562
+    },
+    "Home Improvement": {
+      "age_days": 75.0,
+      "close": 18,
+      "close_rate": 0.75,
+      "found": 24,
+      "missing": 2,
+      "other_seller": 6,
+      "rows": 7863
+    },
+    "Household Essentials": {
+      "age_days": 3.1,
+      "close": 45,
+      "close_rate": 1.0,
+      "found": 45,
+      "missing": 1,
+      "other_seller": 6,
+      "rows": 63555
+    },
+    "Office Supplies": {
+      "age_days": 0.0,
+      "close": 73,
+      "close_rate": 0.9733,
+      "found": 75,
+      "missing": 2,
+      "other_seller": 3,
+      "rows": 180588
+    },
+    "Party & Occasions": {
+      "age_days": 2.9,
+      "close": 52,
+      "close_rate": 0.8966,
+      "found": 58,
+      "missing": 0,
+      "other_seller": 1,
+      "rows": 143128
+    },
+    "Personal Care": {
+      "age_days": 3.9,
+      "close": 39,
+      "close_rate": 1.0,
+      "found": 39,
+      "missing": 1,
+      "other_seller": 7,
+      "rows": 63066
+    },
+    "Pets": {
+      "age_days": 4.3,
+      "close": 58,
+      "close_rate": 1.0,
+      "found": 58,
+      "missing": 0,
+      "other_seller": 2,
+      "rows": 139346
+    },
+    "Premium Beauty": {
+      "age_days": 3.2,
+      "close": 21,
+      "close_rate": 0.9545,
+      "found": 22,
+      "missing": 1,
+      "other_seller": 9,
+      "rows": 49198
+    },
+    "Seasonal": {
+      "age_days": 67.5,
+      "close": 22,
+      "close_rate": 0.9565,
+      "found": 23,
+      "missing": 6,
+      "other_seller": 1,
+      "rows": 4591
+    },
+    "Toys": {
+      "age_days": 1.0,
+      "close": 52,
+      "close_rate": 0.9455,
+      "found": 55,
+      "missing": 9,
+      "other_seller": 11,
+      "rows": 290324
+    }
+  },
+  "by_tier": {
+    "consumable": {
+      "close": 162,
+      "close_rate": 0.9939,
+      "exact": 159,
+      "found": 163,
+      "missing": 6
+    },
+    "durable": {
+      "close": 278,
+      "close_rate": 0.9619,
+      "exact": 272,
+      "found": 289,
+      "missing": 12
+    }
+  },
+  "cadence": {
+    "budget_calls_per_day": 2250.0,
+    "calls_per_day": 4500.0,
+    "computed": "2026-12-27T14:55:09+00:00",
+    "cost_calls_per_day": 1517.4,
+    "departments": {
+      "Baby": {
+        "calls_per_day": 71.9,
+        "drift_per_day": 0.0164,
+        "evidence_row_days": 507.4,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 899,
+        "rows": 96866
+      },
+      "Beauty": {
+        "calls_per_day": 83.2,
+        "drift_per_day": 0.02237,
+        "evidence_row_days": 676.1,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 1040,
+        "rows": 181787
+      },
+      "Food": {
+        "calls_per_day": 127.4,
+        "drift_per_day": 0.01672,
+        "evidence_row_days": 673.3,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 1593,
+        "rows": 253338
+      },
+      "Health and Medicine": {
+        "calls_per_day": 68.7,
+        "drift_per_day": 0.01753,
+        "evidence_row_days": 690.0,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 859,
+        "rows": 136288
+      },
+      "Home": {
+        "calls_per_day": 395.0,
+        "drift_per_day": 0.01616,
+        "evidence_row_days": 1693.6,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 4937,
+        "rows": 752562
+      },
+      "Home Improvement": {
+        "calls_per_day": 5.7,
+        "drift_per_day": 0.00535,
+        "evidence_row_days": 1968.0,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 71,
+        "rows": 7863
+      },
+      "Household Essentials": {
+        "calls_per_day": 31.0,
+        "drift_per_day": 0.01792,
+        "evidence_row_days": 391.5,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 388,
+        "rows": 63555
+      },
+      "Office Supplies": {
+        "calls_per_day": 271.1,
+        "drift_per_day": 0.02095,
+        "evidence_row_days": 497.0,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 3389,
+        "rows": 180588
+      },
+      "Party & Occasions": {
+        "calls_per_day": 100.3,
+        "drift_per_day": 0.01994,
+        "evidence_row_days": 532.2,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 1254,
+        "rows": 143128
+      },
+      "Personal Care": {
+        "calls_per_day": 34.1,
+        "drift_per_day": 0.01276,
+        "evidence_row_days": 474.1,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 426,
+        "rows": 63066
+      },
+      "Pets": {
+        "calls_per_day": 96.0,
+        "drift_per_day": 0.01022,
+        "evidence_row_days": 739.4,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 1200,
+        "rows": 139346
+      },
+      "Pharmacy": {
+        "calls_per_day": 0.1,
+        "drift_per_day": 0.023,
+        "evidence_row_days": 0.0,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 1,
+        "rows": 11
+      },
+      "Premium Beauty": {
+        "calls_per_day": 22.0,
+        "drift_per_day": 0.03155,
+        "evidence_row_days": 294.4,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 275,
+        "rows": 49198
+      },
+      "Seasonal": {
+        "calls_per_day": 3.1,
+        "drift_per_day": 0.00542,
+        "evidence_row_days": 1755.5,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 39,
+        "rows": 4591
+      },
+      "Toys": {
+        "calls_per_day": 207.8,
+        "drift_per_day": 0.02438,
+        "evidence_row_days": 440.0,
+        "ideal_days": 30,
+        "interval_days": 30,
+        "pages": 2597,
+        "rows": 290324
+      }
+    },
+    "expected_close_rate": 0.7261,
+    "expected_close_rate_measured": 0.7261,
+    "fits": true,
+    "fixed_days": 30,
+    "measured_departments": [
+      "Food",
+      "Health and Medicine",
+      "Personal Care",
+      "Beauty",
+      "Premium Beauty",
+      "Baby",
+      "Pets",
+      "Household Essentials",
+      "Party & Occasions",
+      "Seasonal",
+      "Home",
+      "Toys",
+      "Office Supplies",
+      "Home Improvement"
+    ],
+    "per_min": 8.0,
+    "target_close_rate": 0.92
+  },
+  "calls": 46,
+  "checked": "2026-12-27T14:55:09+00:00",
+  "checked_rows": 500,
+  "close_rate": 0.9735,
+  "date": "2026-12-27",
+  "drift_examples": [
+    {
+      "id": 14944216118,
+      "live": null,
+      "name": "Pen+Gear Fine Line Classic Markers, Assorted Colors, 10 Count",
+      "snapshot": 0.98
+    },
+    {
+      "id": 200860496,
+      "live": null,
+      "name": "LOLA Variety Pack - Light and Super Plus Tampons, Compact Applicator, 16ct",
+      "snapshot": 5.96
+    },
+    {
+      "id": 963436044,
+      "live": null,
+      "name": "When life happens, we're ready with Scotchgard",
+      "snapshot": 5.69
+    },
+    {
+      "id": 190851522,
+      "live": null,
+      "name": "Carolines Treasures CJ1070-DPTHD Letter D Football Cardinal and Gold Pair of Pot Holders, 7.5HX7.5W, multicolor",
+      "snapshot": 23.99
+    },
+    {
+      "id": 441198663,
+      "live": null,
+      "name": "Smell ready for anything.",
+      "snapshot": 5.47
+    },
+    {
+      "id": 189688635,
+      "live": null,
+      "name": "Carolines Treasures CJ1066-APTHD Letter A Football Orange, Blue and white Pair of Pot Holders, 7.5HX7.5W, multicolor",
+      "snapshot": 17.99
+    },
+    {
+      "id": 811789337,
+      "live": null,
+      "name": "Duck Brand Duct Tape, Red (2 pack)",
+      "snapshot": 8.97
+    },
+    {
+      "id": 903615160,
+      "live": null,
+      "name": "Damaged hair, meet avocado.",
+      "snapshot": 9.88
+    },
+    {
+      "id": 1712485026,
+      "live": null,
+      "name": "Carolines Treasures CK9335WTKT 28 x 19 in. Unisex Schnauzer Salt & Pepper No.3 Happy Holidays White Dish Towels Kitchen Towel - Set of 2",
+      "snapshot": 20.2
+    },
+    {
+      "id": 469988993,
+      "live": null,
+      "name": "Add Some Color to Your Day with Maybelline",
+      "snapshot": 3.25
+    },
+    {
+      "id": 18531903798,
+      "live": null,
+      "name": "Lammaloe 4 Pack Extra Deep Pocket Twin Fitted Sheet Only, Fits 18\" to 24\" Mattress, Soft Microfiber Fitted Bed Sheet, Sage Green",
+      "snapshot": 54.99
+    },
+    {
+      "id": 768580016,
+      "live": null,
+      "name": "BaBylissPRO\u00ae Replacement Foils & Cutter for FOILFX\u212202 (GOLD) [FXRF2G]",
+      "snapshot": 34.99
+    },
+    {
+      "id": 17490654253,
+      "live": null,
+      "name": "Superior Carmen 100% Cotton Relaxed Wash Bed Sheet Set, Queen, Taupe",
+      "snapshot": 56.0
+    },
+    {
+      "id": 15546601448,
+      "live": null,
+      "name": "Unique Bargains Set of 6 Silicone Placemats for Kitchen Dining Table Decor Light Blue",
+      "snapshot": 22.09
+    },
+    {
+      "id": 752815567,
+      "live": null,
+      "name": "MegaChef Enameled Round 8 Inch PreSeasoned Cast Iron Frying Pan in Red",
+      "snapshot": 19.79
+    },
+    {
+      "id": 20674271017,
+      "live": null,
+      "name": "Unique Bargains 6Pcs Reusable Stainless Steel Straws for Daily Use Silver",
+      "snapshot": 17.79
+    },
+    {
+      "id": 5316226070,
+      "live": null,
+      "name": "Vital Proteins Hair Complex Powder Vitamin Drink Mix for Women with 10,000mcg Biotin Vitamins, 11.4 oz",
+      "snapshot": 25.0
+    },
+    {
+      "id": 634195879,
+      "live": null,
+      "name": "Sweet Home Collection Contemporary 1800 Thread Count 5 Piece Bed-in-a-Bag, Queen",
+      "snapshot": 43.42
+    },
+    {
+      "id": 5235432530,
+      "live": 45.99,
+      "name": "Unique Bargains Set of 6 Heat Resistant Faux Leather Placemats for Kitchen Dining Room Champagne",
+      "snapshot": 24.99
+    },
+    {
+      "id": 1840596330,
+      "live": 11.63,
+      "name": "Summer Sunflowers Red and White Shih Tzu Kitchen Towel",
+      "snapshot": 17.99
+    },
+    {
+      "id": 5063892296,
+      "live": 17.32,
+      "name": "White Poodle and Flowers Pair of Pot Holders",
+      "snapshot": 24.99
+    },
+    {
+      "id": 600517050,
+      "live": 25.25,
+      "name": "Carolines Treasures PPP3020LCB Bichon Frise Boo Halloween Glass Cutting Board Large, 12H x 16W, multicolor",
+      "snapshot": 35.34
+    },
+    {
+      "id": 34765936,
+      "live": 29.99,
+      "name": "TDC Games The Game of Baloney Board Game - 2-6 Players",
+      "snapshot": 24.99
+    },
+    {
+      "id": 545196746,
+      "live": 14.47,
+      "name": "Thanksgiving Turkey Fleur de lis on Faux Burlap Greeting Cards and Envelopes Pack of 8",
+      "snapshot": 17.99
+    },
+    {
+      "id": 2667830910,
+      "live": 25.0,
+      "name": "Carolines Treasures WDK3140WTKT 28 x 19 in. Unisex Rottweiler Black & Rust Christmas White Dish Towels Kitchen Towel - Set of 2",
+      "snapshot": 29.98
+    }
+  ],
+  "exact": 431,
+  "found": 452,
+  "live_error": null,
+  "match_rate": 0.9535,
+  "missing": 18,
+  "other_seller": 30,
+  "outlier_examples": [
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 755549754,
+      "median": 3.6789,
+      "name": "Vitry Nail Care Anti-Bite Nail Varnish, 0.34 Fl Oz",
+      "ratio": 11.19246,
+      "unit": "fl oz",
+      "unit_price": 41.1765
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 120905011,
+      "median": 3.6789,
+      "name": "Revlon ColorStay Overtime Moisture Stain 015 Barcelona Nights .27 fl oz with Bonus Lipcolor 470 All Night Fuchsia .07 fl oz",
+      "ratio": 11.063945,
+      "unit": "fl oz",
+      "unit_price": 40.7037
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17512219007,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 002 Fill Her Up, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17516101557,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 004 Bring the Zing, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17544752227,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 008 SpiceShow, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17546363159,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 006 Youth Boost, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17551170134,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 005 Heatonist, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17551170718,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 010 Jumbo Juice, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17554515469,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 003 Magically Inflated, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17557268834,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum Lip Gloss, Plumping & Hydrating, 007 Fill Fantasy, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17568006446,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 001 Needleless To Say, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 17570564190,
+      "median": 3.6789,
+      "name": "Revlon PhotoReady Instant Plump Serum, Lip Gloss, Plumping & Hydrating, 009 Lip Floaties, 0.25 fl oz",
+      "ratio": 10.840049,
+      "unit": "fl oz",
+      "unit_price": 39.88
+    },
+    {
+      "cat": "30",
+      "group": "p:Beauty by Top Brands/Burt's Bees",
+      "id": 781412248,
+      "median": 2.4425,
+      "name": "Burts Bees Micellar 3 in 1 Facial Towelettes, Pink Grapefruit, 36 ct",
+      "ratio": 0.092897,
+      "unit": "ct",
+      "unit_price": 0.2269
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 101841974,
+      "median": 3.6789,
+      "name": "Eye Luminizer Brightener - Light by Max Factor for Women - 15 ml Brightener",
+      "ratio": 10.686174,
+      "unit": "fl oz",
+      "unit_price": 39.3139
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 440588741,
+      "median": 3.6789,
+      "name": "Kokie Be Bright Liquid Concealer, 766 Golden Tan, 0.21 Fl. Oz.",
+      "ratio": 10.329034,
+      "unit": "fl oz",
+      "unit_price": 38.0
+    },
+    {
+      "cat": "9",
+      "group": "p:Candy/Chocolate",
+      "id": 37018485,
+      "median": 1.1654,
+      "name": "SKITTLES, STARBURST, LIFESAVERS, HUBBA BUBBA Grab Bag Mix, Variety Halloween Candy Bag | Contains 92 Pieces | SKITTLES Original, STARBURST Original, LIFESAVERS, HUBBA BUBBA",
+      "ratio": 0.096967,
+      "unit": "ct",
+      "unit_price": 0.113
+    },
+    {
+      "cat": "10",
+      "group": "p:Equate",
+      "id": 17324971,
+      "median": 12.94,
+      "name": "Equate Meal Replacement Shake, Creamy Milk Chocolate, 11 fl oz, 12 Ct",
+      "ratio": 0.098215,
+      "unit": "fl oz",
+      "unit_price": 1.2709
+    },
+    {
+      "cat": "10",
+      "group": "p:Equate",
+      "id": 17994223730,
+      "median": 12.94,
+      "name": "Equate Meal Replacement Shake, Creamy Milk Chocolate, 11 fl oz, 12 Count",
+      "ratio": 0.098215,
+      "unit": "fl oz",
+      "unit_price": 1.2709
+    },
+    {
+      "cat": "10",
+      "group": "p:Equate",
+      "id": 18003272070,
+      "median": 12.94,
+      "name": "Equate Meal Replacement Shake, French Vanilla, 11 fl oz, 12 Count",
+      "ratio": 0.098215,
+      "unit": "fl oz",
+      "unit_price": 1.2709
+    },
+    {
+      "cat": "10",
+      "group": "p:Equate",
+      "id": 18027300847,
+      "median": 12.94,
+      "name": "Equate Meal Replacement Shake, Strawberries and Cream, 11 fl oz, 12 Count",
+      "ratio": 0.098215,
+      "unit": "fl oz",
+      "unit_price": 1.2709
+    },
+    {
+      "cat": "30",
+      "group": "p:Shop All Beauty",
+      "id": 749055931,
+      "median": 3.6789,
+      "name": "L'Oreal Paris True Match Pure Hyaluronic Acid Eye Concealer, C1-2 Fair, 0.4 fl oz",
+      "ratio": 10.165944,
+      "unit": "fl oz",
+      "unit_price": 37.4
+    },
+    {
+      "cat": "30",
+      "group": "p:Skincare/Dermatologist Recommended Skincare",
+      "id": 43172717,
+      "median": 3.866,
+      "name": "Neutrogena Long Wear Eye Shadow/Built-in Primer, Mink Brown,.24 oz",
+      "ratio": 10.141826,
+      "unit": "oz",
+      "unit_price": 39.2083
+    },
+    {
+      "cat": "30",
+      "group": "p:Skincare/Dermatologist Recommended Skincare",
+      "id": 43172718,
+      "median": 3.866,
+      "name": "Neutrogena Long Wear Eye Shadow/Built-in Primer, 20 Soft Taupe,.24 oz",
+      "ratio": 10.141826,
+      "unit": "oz",
+      "unit_price": 39.2083
+    },
+    {
+      "cat": "30",
+      "group": "p:Skincare/Dermatologist Recommended Skincare",
+      "id": 43172719,
+      "median": 3.866,
+      "name": "Neutrogena Long Wear Eye Shadow/Built-in Primer, Smokey Steel,.24 oz",
+      "ratio": 10.141826,
+      "unit": "oz",
+      "unit_price": 39.2083
+    },
+    {
+      "cat": "30",
+      "group": "p:Skincare/Dermatologist Recommended Skincare",
+      "id": 43172721,
+      "median": 3.866,
+      "name": "Neutrogena Long Wear Eye Shadow/Built-in Primer, Cool Plum,.24 oz",
+      "ratio": 10.141826,
+      "unit": "oz",
+      "unit_price": 39.2083
+    }
+  ],
+  "outlier_rows": 33,
+  "outlier_share": 6e-05,
+  "published": "2026-12-27T14:30:29+00:00",
+  "recrawl": [],
+  "sample": 500,
+  "status": "ok",
+  "stratified_calls": 21,
+  "stratified_rows": 420,
+  "tolerance": 0.05,
+  "unit_priced_rows": 523978,
+  "version": "20261226-161123-refresh",
+  "within_5pct": 0.9735
+}

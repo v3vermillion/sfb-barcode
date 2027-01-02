@@ -1,0 +1,84 @@
+{
+  "by_dept": {
+    "Food": {
+      "checked": 3187,
+      "compared": 483,
+      "error": 0,
+      "gone": 2704,
+      "higher": 44,
+      "lower": 18,
+      "not_walmart": 463,
+      "out_of_stock": 281,
+      "priced": 483,
+      "same": 421,
+      "within_5pct": 443
+    },
+    "Health and Medicine": {
+      "checked": 1782,
+      "compared": 240,
+      "error": 0,
+      "gone": 1542,
+      "higher": 13,
+      "lower": 8,
+      "not_walmart": 208,
+      "out_of_stock": 104,
+      "priced": 240,
+      "same": 219,
+      "within_5pct": 224
+    },
+    "Household Essentials": {
+      "checked": 896,
+      "compared": 135,
+      "error": 0,
+      "gone": 761,
+      "higher": 8,
+      "lower": 9,
+      "not_walmart": 211,
+      "out_of_stock": 45,
+      "priced": 135,
+      "same": 118,
+      "within_5pct": 124
+    },
+    "Personal Care": {
+      "checked": 875,
+      "compared": 111,
+      "error": 0,
+      "gone": 764,
+      "higher": 5,
+      "lower": 11,
+      "not_walmart": 134,
+      "out_of_stock": 55,
+      "priced": 111,
+      "same": 95,
+      "within_5pct": 97
+    }
+  },
+  "checked": "2027-01-01T21:51:51+00:00",
+  "due": 531802,
+  "next_due": "2026-11-11",
+  "records": 410220,
+  "scope": [
+    {
+      "departments": [
+        "Food",
+        "Health and Medicine",
+        "Household Essentials",
+        "Personal Care"
+      ],
+      "max_age_days": 42,
+      "refresh_every_days": 28
+    },
+    {
+      "departments": [
+        "Baby",
+        "Beauty",
+        "Pets",
+        "Pharmacy",
+        "Premium Beauty"
+      ],
+      "max_age_days": 70,
+      "refresh_every_days": 56
+    }
+  ],
+  "store_id": "2266"
+}

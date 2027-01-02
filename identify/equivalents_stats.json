@@ -1,0 +1,10 @@
+{
+  "exact_in_walmart": 100800,
+  "matched_high": 100425,
+  "matched_low": 19182,
+  "matched_medium": 40522,
+  "matched_usda": 39321,
+  "no_equivalent": 27739,
+  "store_tier_applied": 13867,
+  "unparseable": 653943
+}

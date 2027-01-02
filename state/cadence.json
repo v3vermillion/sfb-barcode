@@ -1,0 +1,165 @@
+{
+  "budget_calls_per_day": 2250.0,
+  "calls_per_day": 4500.0,
+  "computed": "2026-12-27T14:55:09+00:00",
+  "cost_calls_per_day": 1517.4,
+  "departments": {
+    "Baby": {
+      "calls_per_day": 71.9,
+      "drift_per_day": 0.0164,
+      "evidence_row_days": 507.4,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 899,
+      "rows": 96866
+    },
+    "Beauty": {
+      "calls_per_day": 83.2,
+      "drift_per_day": 0.02237,
+      "evidence_row_days": 676.1,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 1040,
+      "rows": 181787
+    },
+    "Food": {
+      "calls_per_day": 127.4,
+      "drift_per_day": 0.01672,
+      "evidence_row_days": 673.3,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 1593,
+      "rows": 253338
+    },
+    "Health and Medicine": {
+      "calls_per_day": 68.7,
+      "drift_per_day": 0.01753,
+      "evidence_row_days": 690.0,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 859,
+      "rows": 136288
+    },
+    "Home": {
+      "calls_per_day": 395.0,
+      "drift_per_day": 0.01616,
+      "evidence_row_days": 1693.6,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 4937,
+      "rows": 752562
+    },
+    "Home Improvement": {
+      "calls_per_day": 5.7,
+      "drift_per_day": 0.00535,
+      "evidence_row_days": 1968.0,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 71,
+      "rows": 7863
+    },
+    "Household Essentials": {
+      "calls_per_day": 31.0,
+      "drift_per_day": 0.01792,
+      "evidence_row_days": 391.5,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 388,
+      "rows": 63555
+    },
+    "Office Supplies": {
+      "calls_per_day": 271.1,
+      "drift_per_day": 0.02095,
+      "evidence_row_days": 497.0,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 3389,
+      "rows": 180588
+    },
+    "Party & Occasions": {
+      "calls_per_day": 100.3,
+      "drift_per_day": 0.01994,
+      "evidence_row_days": 532.2,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 1254,
+      "rows": 143128
+    },
+    "Personal Care": {
+      "calls_per_day": 34.1,
+      "drift_per_day": 0.01276,
+      "evidence_row_days": 474.1,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 426,
+      "rows": 63066
+    },
+    "Pets": {
+      "calls_per_day": 96.0,
+      "drift_per_day": 0.01022,
+      "evidence_row_days": 739.4,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 1200,
+      "rows": 139346
+    },
+    "Pharmacy": {
+      "calls_per_day": 0.1,
+      "drift_per_day": 0.023,
+      "evidence_row_days": 0.0,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 1,
+      "rows": 11
+    },
+    "Premium Beauty": {
+      "calls_per_day": 22.0,
+      "drift_per_day": 0.03155,
+      "evidence_row_days": 294.4,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 275,
+      "rows": 49198
+    },
+    "Seasonal": {
+      "calls_per_day": 3.1,
+      "drift_per_day": 0.00542,
+      "evidence_row_days": 1755.5,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 39,
+      "rows": 4591
+    },
+    "Toys": {
+      "calls_per_day": 207.8,
+      "drift_per_day": 0.02438,
+      "evidence_row_days": 440.0,
+      "ideal_days": 30,
+      "interval_days": 30,
+      "pages": 2597,
+      "rows": 290324
+    }
+  },
+  "expected_close_rate": 0.7261,
+  "expected_close_rate_measured": 0.7261,
+  "fits": true,
+  "fixed_days": 30,
+  "measured_departments": [
+    "Food",
+    "Health and Medicine",
+    "Personal Care",
+    "Beauty",
+    "Premium Beauty",
+    "Baby",
+    "Pets",
+    "Household Essentials",
+    "Party & Occasions",
+    "Seasonal",
+    "Home",
+    "Toys",
+    "Office Supplies",
+    "Home Improvement"
+  ],
+  "per_min": 8.0,
+  "target_close_rate": 0.92
+}

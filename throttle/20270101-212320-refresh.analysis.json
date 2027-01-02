@@ -1,0 +1,82 @@
+{
+  "invocations": [
+    {
+      "analyzed": "2027-01-01T21:29:29+00:00",
+      "cap": 8,
+      "client": {
+        "cap_wait_s": 303.4,
+        "max_per_min": 6,
+        "min_interval": 1.438,
+        "requests": 40,
+        "sleep_s": 6.0,
+        "status_429": 1
+      },
+      "consistent": true,
+      "events": 41,
+      "gap_s": null,
+      "limit_from_429s": 7,
+      "limit_per_min": 7,
+      "limit_per_min_median": 7,
+      "limit_per_s": null,
+      "lost_share": 0.0165,
+      "network_errors": 0,
+      "ok": 39,
+      "ok_per_min": 6.41,
+      "pattern": "per-minute",
+      "per_429": [
+        {
+          "ok_60s": 7,
+          "req_10s": 7,
+          "req_1s": 0,
+          "req_300s": 7,
+          "req_60s": 7,
+          "since_prev_s": null,
+          "t": 1798838611.042
+        }
+      ],
+      "per_min": null,
+      "reason": "1 x 429 cost 1.6% of the run: incidental",
+      "requests": 40,
+      "run_id": "20270101-212320-refresh",
+      "safe_per_min": 6,
+      "sleep_s": 6.0,
+      "span_s": 364.8,
+      "status_429": 1,
+      "status_5xx": 0,
+      "windows": {
+        "10s": {
+          "max": 7,
+          "median": 7,
+          "min": 7
+        },
+        "1s": {
+          "max": 0,
+          "median": 0,
+          "min": 0
+        },
+        "300s": {
+          "max": 7,
+          "median": 7,
+          "min": 7
+        },
+        "60s": {
+          "max": 7,
+          "median": 7,
+          "min": 7
+        }
+      }
+    }
+  ],
+  "run_id": "20270101-212320-refresh",
+  "totals": {
+    "invocations": 1,
+    "network_errors": 0,
+    "ok": 39,
+    "ok_per_min": 6.41,
+    "requests": 40,
+    "sleep_s": 6.0,
+    "span_s": 364.8,
+    "status_429": 1,
+    "status_5xx": 0
+  }
+}

@@ -1,0 +1,257 @@
+{
+  "points": [
+    {
+      "age_days": 7.0,
+      "close": 46,
+      "date": "2026-10-20",
+      "dept": "Baby",
+      "found": 53,
+      "missing": 3,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 52,
+      "date": "2026-10-20",
+      "dept": "Beauty",
+      "found": 65,
+      "missing": 4,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 62,
+      "date": "2026-10-20",
+      "dept": "Food",
+      "found": 71,
+      "missing": 4,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 55,
+      "date": "2026-10-20",
+      "dept": "Health and Medicine",
+      "found": 66,
+      "missing": 6,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 171,
+      "date": "2026-10-20",
+      "dept": "Home",
+      "found": 190,
+      "missing": 18,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 23,
+      "date": "2026-10-20",
+      "dept": "Home Improvement",
+      "found": 24,
+      "missing": 7,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 30,
+      "date": "2026-10-20",
+      "dept": "Household Essentials",
+      "found": 36,
+      "missing": 2,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 61,
+      "date": "2026-10-20",
+      "dept": "Office Supplies",
+      "found": 71,
+      "missing": 4,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 48,
+      "date": "2026-10-20",
+      "dept": "Party & Occasions",
+      "found": 52,
+      "missing": 6,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 42,
+      "date": "2026-10-20",
+      "dept": "Personal Care",
+      "found": 46,
+      "missing": 0,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 65,
+      "date": "2026-10-20",
+      "dept": "Pets",
+      "found": 70,
+      "missing": 1,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 22,
+      "date": "2026-10-20",
+      "dept": "Premium Beauty",
+      "found": 32,
+      "missing": 0,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 24,
+      "date": "2026-10-20",
+      "dept": "Seasonal",
+      "found": 29,
+      "missing": 1,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 7.0,
+      "close": 47,
+      "date": "2026-10-20",
+      "dept": "Toys",
+      "found": 55,
+      "missing": 4,
+      "version": "20261007-182439-full"
+    },
+    {
+      "age_days": 3.1,
+      "close": 44,
+      "date": "2026-12-27",
+      "dept": "Baby",
+      "found": 44,
+      "missing": 0,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 3.3,
+      "close": 65,
+      "date": "2026-12-27",
+      "dept": "Beauty",
+      "found": 67,
+      "missing": 3,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 4.1,
+      "close": 42,
+      "date": "2026-12-27",
+      "dept": "Food",
+      "found": 43,
+      "missing": 0,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 4.0,
+      "close": 57,
+      "date": "2026-12-27",
+      "dept": "Health and Medicine",
+      "found": 57,
+      "missing": 1,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 1.8,
+      "close": 195,
+      "date": "2026-12-27",
+      "dept": "Home",
+      "found": 202,
+      "missing": 11,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 75.0,
+      "close": 18,
+      "date": "2026-12-27",
+      "dept": "Home Improvement",
+      "found": 24,
+      "missing": 2,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 3.1,
+      "close": 45,
+      "date": "2026-12-27",
+      "dept": "Household Essentials",
+      "found": 45,
+      "missing": 1,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 0.0,
+      "close": 73,
+      "date": "2026-12-27",
+      "dept": "Office Supplies",
+      "found": 75,
+      "missing": 2,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 2.9,
+      "close": 52,
+      "date": "2026-12-27",
+      "dept": "Party & Occasions",
+      "found": 58,
+      "missing": 0,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 3.9,
+      "close": 39,
+      "date": "2026-12-27",
+      "dept": "Personal Care",
+      "found": 39,
+      "missing": 1,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 4.3,
+      "close": 58,
+      "date": "2026-12-27",
+      "dept": "Pets",
+      "found": 58,
+      "missing": 0,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 3.2,
+      "close": 21,
+      "date": "2026-12-27",
+      "dept": "Premium Beauty",
+      "found": 22,
+      "missing": 1,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 67.5,
+      "close": 22,
+      "date": "2026-12-27",
+      "dept": "Seasonal",
+      "found": 23,
+      "missing": 6,
+      "version": "20261226-161123-refresh"
+    },
+    {
+      "age_days": 1.0,
+      "close": 52,
+      "date": "2026-12-27",
+      "dept": "Toys",
+      "found": 55,
+      "missing": 9,
+      "version": "20261226-161123-refresh"
+    }
+  ],
+  "updated": "2026-12-27T14:55:09+00:00"
+}

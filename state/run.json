@@ -1,0 +1,45 @@
+{
+  "calls": 40,
+  "calls_base": 0,
+  "crawled": "2027-01-01T21:29:29+00:00",
+  "departments": [
+    {
+      "done_at": "2027-01-01T21:29:28+00:00",
+      "id": "1085632",
+      "items": 7782,
+      "name": "Seasonal",
+      "next": null,
+      "pages": 39,
+      "parts": 1,
+      "status": "done",
+      "total_pages": 39
+    }
+  ],
+  "pace": {
+    "inferred": {
+      "consistent": true,
+      "limit_from_429s": 7,
+      "limit_per_min": 7,
+      "limit_per_min_median": 7,
+      "ok": 39,
+      "ok_per_min": 6.41,
+      "pattern": "per-minute",
+      "reason": "1 x 429 cost 1.6% of the run: incidental",
+      "requests": 40,
+      "safe_per_min": 6,
+      "sleep_s": 6.0,
+      "span_s": 364.8,
+      "status_429": 1
+    },
+    "per_min": 8,
+    "run_id": "20270101-212320-refresh",
+    "updated": "2027-01-01T21:29:29+00:00"
+  },
+  "plan": "refresh",
+  "run_id": "20270101-212320-refresh",
+  "started": "2027-01-01T21:23:20+00:00",
+  "status": "published",
+  "throttle_base": 0,
+  "throttle_wait_s": 6,
+  "updated": "2027-01-01T21:29:29+00:00"
+}
