@@ -1,62 +1,62 @@
 {
   "by_dept": {
     "Food": {
-      "checked": 1251,
-      "compared": 201,
+      "checked": 1341,
+      "compared": 211,
       "error": 0,
-      "gone": 1050,
+      "gone": 1130,
       "higher": 28,
-      "lower": 18,
-      "not_walmart": 182,
-      "out_of_stock": 98,
-      "priced": 201,
-      "same": 155,
-      "within_5pct": 165
+      "lower": 19,
+      "not_walmart": 194,
+      "out_of_stock": 106,
+      "priced": 211,
+      "same": 164,
+      "within_5pct": 174
     },
     "Health and Medicine": {
-      "checked": 1088,
-      "compared": 105,
+      "checked": 1175,
+      "compared": 110,
       "error": 0,
-      "gone": 983,
-      "higher": 6,
+      "gone": 1065,
+      "higher": 7,
       "lower": 3,
-      "not_walmart": 123,
+      "not_walmart": 138,
       "out_of_stock": 38,
-      "priced": 105,
-      "same": 96,
-      "within_5pct": 96
+      "priced": 110,
+      "same": 100,
+      "within_5pct": 101
     },
     "Household Essentials": {
-      "checked": 537,
-      "compared": 75,
+      "checked": 570,
+      "compared": 78,
       "error": 0,
-      "gone": 462,
+      "gone": 492,
       "higher": 5,
       "lower": 8,
-      "not_walmart": 89,
-      "out_of_stock": 31,
-      "priced": 75,
-      "same": 62,
-      "within_5pct": 64
+      "not_walmart": 95,
+      "out_of_stock": 33,
+      "priced": 78,
+      "same": 65,
+      "within_5pct": 67
     },
     "Personal Care": {
-      "checked": 444,
-      "compared": 49,
+      "checked": 474,
+      "compared": 54,
       "error": 0,
-      "gone": 395,
+      "gone": 420,
       "higher": 2,
-      "lower": 4,
-      "not_walmart": 58,
-      "out_of_stock": 22,
-      "priced": 49,
-      "same": 43,
-      "within_5pct": 45
+      "lower": 5,
+      "not_walmart": 63,
+      "out_of_stock": 24,
+      "priced": 54,
+      "same": 47,
+      "within_5pct": 49
     }
   },
   "checked": "2027-01-02T16:23:20+00:00",
-  "due": 489791,
+  "due": 489551,
   "next_due": "2026-11-11",
-  "records": 452220,
+  "records": 452460,
   "scope": [
     {
       "departments": [
