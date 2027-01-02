@@ -55,8 +55,8 @@
     },
     "2027-01-02": {
       "gate": 25,
-      "store": 2227,
-      "total": 2252
+      "store": 2352,
+      "total": 2377
     }
   },
   "hours": {
@@ -529,13 +529,13 @@
       "store": 25
     },
     "2027-01-02T16": {
-      "store": 100
+      "store": 225
     }
   },
   "limit": 4500,
   "note": "Walmart calls made by the pipeline, per UTC hour and kind of work (crawler/quota.py). Every HTTP attempt counts. The app's live check and manual probes are not in here.",
   "per_day": 5000,
   "reserve": 500,
-  "updated": "2027-01-02T16:35:38+00:00",
+  "updated": "2027-01-02T16:51:34+00:00",
   "window_hours": 24
 }
