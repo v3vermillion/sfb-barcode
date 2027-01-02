@@ -1,0 +1,370 @@
+{
+ "version": "20270101-212320-refresh",
+ "sample_sha256": "3711b4139e1e8fc3170edf3e7b50c78d38f293e0cbe0cdbc94671b0d64158cdf",
+ "batches": [
+  {
+   "rows": 300,
+   "systematic_junk": true,
+   "junk_rate": 0.0167,
+   "junk_examples": [
+    {
+     "id": 136417110,
+     "why": "video game (Nintendo Switch software): media"
+    },
+    {
+     "id": 143619228,
+     "why": "car headlamp bulb kit filed under graduation decorations: auto part, name is a keyword dump"
+    },
+    {
+     "id": 1760590933,
+     "why": "video game (Nintendo Switch software): media"
+    },
+    {
+     "id": 18683922264,
+     "why": "digital membership code (Xbox Game Pass, 1 month)"
+    },
+    {
+     "id": 203844248,
+     "why": "'Plush In Mug Asmt2' at $29.88: assortment listing priced like a case, not one plush in a mug"
+    }
+   ],
+   "notes": "All rows are Seasonal. Media and digital goods reach the list through the Seasonal gift shelves (two Switch games and an Xbox membership code under Valentines Day Gifts), which the media exclusion should remove everywhere; otherwise one auto part and one assortment priced like a case. Many gift sets carry unrelated categories (Pet Food, Household Supplies, Hardware & Tools, Lawn & Garden).",
+   "miscategorized_rate": 0.0833,
+   "miscategorized_examples": [
+    {
+     "id": 1083266923,
+     "category": "Sports & Outdoors",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 112276940,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 118788621,
+     "category": "Home",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 120819653,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 1307343949,
+     "category": "Seasonal & Party",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 136624385,
+     "category": "Seasonal & Party",
+     "should_be": "Snacks & Candy"
+    },
+    {
+     "id": 14175818856,
+     "category": "Seasonal & Party",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 14252914701,
+     "category": "Seasonal & Party",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 15121522531,
+     "category": "Seasonal & Party",
+     "should_be": "Toys, Books & Games"
+    },
+    {
+     "id": 15180260401,
+     "category": "Kitchen & Dining",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 1574904614,
+     "category": "Seasonal & Party",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 17242764,
+     "category": "Toys, Books & Games",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 17776402042,
+     "category": "Hardware & Tools",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 17898270969,
+     "category": "Seasonal & Party",
+     "should_be": "Toys, Books & Games"
+    },
+    {
+     "id": 180201099,
+     "category": "Home",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 18651912465,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 18979052576,
+     "category": "Hardware & Tools",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 18998612735,
+     "category": "Seasonal & Party",
+     "should_be": "Toys, Books & Games"
+    },
+    {
+     "id": 20096617567,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 20177307926,
+     "category": "Seasonal & Party",
+     "should_be": "Beauty"
+    },
+    {
+     "id": 20185364798,
+     "category": "Seasonal & Party",
+     "should_be": "Toys, Books & Games"
+    },
+    {
+     "id": 20411116668,
+     "category": "Pet Food & Supplies",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 20478503556,
+     "category": "Household Supplies",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 20528522777,
+     "category": "Seasonal & Party",
+     "should_be": "Beauty"
+    },
+    {
+     "id": 206829037,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    }
+   ]
+  },
+  {
+   "rows": 300,
+   "systematic_junk": true,
+   "junk_rate": 0.06,
+   "junk_examples": [
+    {
+     "id": 282921028,
+     "why": "'MTech USA Gift Sets & Promo's': a catalogue line, names no product"
+    },
+    {
+     "id": 321091195,
+     "why": "JBL Charge 4 speaker at $4.40: implausible price"
+    },
+    {
+     "id": 354393370,
+     "why": "paper weight '65lb' of cardstock bookmarks parsed as a size of 65 lb"
+    },
+    {
+     "id": 396530482,
+     "why": "paper weight '65lb' of cardstock bookmarks parsed as a size of 65 lb"
+    },
+    {
+     "id": 448610269,
+     "why": "razor, 4 blades, shave gel and body wash gift pack at $1.48: implausible price"
+    },
+    {
+     "id": 449660059,
+     "why": "marketplace-style keyword name (miniature guitar model) at $31.84"
+    },
+    {
+     "id": 459021436,
+     "why": "paper weight '65lb' of cardstock bookmarks parsed as a size of 65 lb"
+    },
+    {
+     "id": 493457083,
+     "why": "'Plush In Latte Asmt1' at $29.88: assortment listing priced like a case, not one plush"
+    },
+    {
+     "id": 5166665737,
+     "why": "music album (vinyl LP): media"
+    },
+    {
+     "id": 560775377,
+     "why": "apparel (skirt/skort), marketplace-style keyword name"
+    },
+    {
+     "id": 582614208,
+     "why": "'MTech USA Gift Sets & Promo's': a catalogue line, names no product"
+    },
+    {
+     "id": 706059842,
+     "why": "video game (Nintendo Switch software): media"
+    },
+    {
+     "id": 718754872,
+     "why": "6-piece toy gift basket at $95.88: implausible price, looks priced per case"
+    },
+    {
+     "id": 732418362,
+     "why": "pen set at $71.28: implausible price, looks priced per case"
+    },
+    {
+     "id": 8044421,
+     "why": "Harry Potter Years 1-5 film box set, no brand: media"
+    },
+    {
+     "id": 954980165,
+     "why": "film on DVD: media"
+    },
+    {
+     "id": 965122309,
+     "why": "paper weight '65lb' of cardstock bookmarks parsed as a size of 65 lb"
+    },
+    {
+     "id": 990664823,
+     "why": "'MTech USA Gift Sets & Promo's': a catalogue line, names no product"
+    }
+   ],
+   "notes": "All rows are Seasonal. Three classes repeat: media under Seasonal paths (a vinyl LP under Easter Music, a DVD under Ramadan, a Switch game, a film box set), cardstock paper weight '65lb' parsed as a 65 lb size (4 rows), and the catalogue line 'MTech USA Gift Sets & Promo's' (3 rows); also two case-like prices, two implausibly low prices, one apparel row. Some abbreviated internal names (BHG ACRY GEM NKLHOOK, brand 'VENDOR LABELLING') are real items and were not counted.",
+   "miscategorized_rate": 0.1067,
+   "miscategorized_examples": [
+    {
+     "id": 20843122935,
+     "category": "Seasonal & Party",
+     "should_be": "Beauty"
+    },
+    {
+     "id": 20859408065,
+     "category": "Seasonal & Party",
+     "should_be": "Beauty"
+    },
+    {
+     "id": 20868550680,
+     "category": "Jewelry & Accessories",
+     "should_be": "Beauty"
+    },
+    {
+     "id": 20913020610,
+     "category": "Home",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 21175071381,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 21197561400,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 21217655864,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 21343167054,
+     "category": "Household Supplies",
+     "should_be": "Toys, Books & Games"
+    },
+    {
+     "id": 2259326548,
+     "category": "Seasonal & Party",
+     "should_be": "Canned & Jarred Foods"
+    },
+    {
+     "id": 2296204906,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 2580166452,
+     "category": "Seasonal & Party",
+     "should_be": "Canned & Jarred Foods"
+    },
+    {
+     "id": 26683503,
+     "category": "Toys, Books & Games",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 312405935,
+     "category": "Home",
+     "should_be": "Beverages"
+    },
+    {
+     "id": 3670448705,
+     "category": "Seasonal & Party",
+     "should_be": "Canned & Jarred Foods"
+    },
+    {
+     "id": 3780504010,
+     "category": "Seasonal & Party",
+     "should_be": "Electronics"
+    },
+    {
+     "id": 48454274,
+     "category": "Seasonal & Party",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 488691839,
+     "category": "Jewelry & Accessories",
+     "should_be": "Seasonal & Party"
+    },
+    {
+     "id": 502189694,
+     "category": "Jewelry & Accessories",
+     "should_be": "Personal Care"
+    },
+    {
+     "id": 5212491486,
+     "category": "Home",
+     "should_be": "Kitchen & Dining"
+    },
+    {
+     "id": 5413345445,
+     "category": "Seasonal & Party",
+     "should_be": "Beauty"
+    },
+    {
+     "id": 5492234351,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 5501233626,
+     "category": "Lawn, Garden & Floral",
+     "should_be": "School, Office & Crafts"
+    },
+    {
+     "id": 56034300,
+     "category": "School, Office & Crafts",
+     "should_be": "Sports & Outdoors"
+    },
+    {
+     "id": 56034304,
+     "category": "School, Office & Crafts",
+     "should_be": "Sports & Outdoors"
+    },
+    {
+     "id": 5626471757,
+     "category": "Seasonal & Party",
+     "should_be": "School, Office & Crafts"
+    }
+   ]
+  }
+ ]
+}
